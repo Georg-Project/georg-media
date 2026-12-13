@@ -4,8 +4,8 @@ This is the runbook for the single-instance deployment in `deploy/aws/` (archite
 One EC2 instance runs Docker Compose (`deploy/compose.yaml`): `georg-web`, `georg-worker`,
 `caddy` (automatic HTTPS) and `litestream` (SQLite → S3). It powers itself off when idle.
 CloudFront answers `georg.stpaulaustin.org` whether the instance is running or not: the
-instance is the primary origin and a wake-page Lambda is the failover origin, so the
-browser only ever sees that one name.
+instance is the default origin and a wake-page Lambda answers as a custom error page
+when the instance does not, so the browser only ever sees that one name.
 
 | Piece | Where |
 | --- | --- |
@@ -73,12 +73,13 @@ Store, writes them to `/run/georg`, updates the Route 53 record (if configured),
    ```
 
 4. **DNS and CloudFront** — see the next section. With `CertificateArn` set the stack
-   creates a CloudFront distribution whose alias is `Hostname`, whose primary origin is
-   `OriginHostname` on the instance, and whose failover origin is the wake page. The
-   instance keeps the `OriginHostname` A record in `HostedZoneId` pointing at itself
-   (no Elastic IP, so nothing is billed while stopped; while stopped the record points
-   at a released IP, and the TLS handshake or connection failure is exactly what makes
-   CloudFront fail over).
+   creates a CloudFront distribution whose alias is `Hostname`, whose default origin is
+   `OriginHostname` on the instance, and which serves the wake page as its custom error
+   response when the instance does not answer. The instance keeps the `OriginHostname`
+   A record in `HostedZoneId` pointing at itself (no Elastic IP, so nothing is billed
+   while stopped; while stopped the record points at a released IP, and the TLS
+   handshake or connection failure is exactly what produces the 502/504 that makes
+   CloudFront serve the wake page).
 
 5. **Configuration.** Connect with Session Manager (no SSH port is open):
 
@@ -259,15 +260,18 @@ The instance starts again:
 
 - on the schedule (`WakeSchedule`, `WakeTimezone`; default hourly 17:00–21:00 on Sundays,
   Chicago time, after the morning services are uploaded);
-- when someone opens `https://georg.stpaulaustin.org/` while it is stopped: CloudFront
-  fails over (GET/HEAD/OPTIONS only) to the wake page, which starts the instance, shows
-  "Starting Georg; this takes about a minute" and reloads the same URL until the
-  instance origin answers;
+- when someone opens `https://georg.stpaulaustin.org/` while it is stopped: the
+  connection failure makes CloudFront serve the wake page as its custom error response
+  (502/503/504 → the `/_georg_wake` page, at the original URL), which starts the
+  instance, shows "Starting Georg; this takes about a minute" and reloads the same URL
+  until the instance origin answers;
 - manually: `aws ec2 start-instances --region us-east-2 --instance-ids i-…`.
 
-POST forms in the review UI do not fail over (CloudFront only fails over GET, HEAD and
-OPTIONS), so a submit while the instance is stopped shows an error; submit again once
-the wake page has brought it up.
+Unlike an origin group (which fails over GET/HEAD/OPTIONS only and forbids POST in the
+behavior entirely), the custom error page covers POST forms too: a submit while the
+instance is stopped gets the wake page instead of a raw error, and reloading after the
+instance is up shows the form again — but the submitted data is not replayed, so submit
+again once Georg is up.
 
 **Always-on hosting:** remove `idle_shutdown_minutes` (and `idle_shutdown_command`) from
 `/srv/georg/config/georg.toml` and `sudo systemctl restart georg`. Optionally set

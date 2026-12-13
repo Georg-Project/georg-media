@@ -144,18 +144,37 @@ def test_cloudfront_distribution(template: dict[str, Any]) -> None:
     wake_domain = origins["wake"]["DomainName"]
     assert wake_domain["Fn::Select"][0] == 2
     assert wake_domain["Fn::Select"][1]["Fn::Split"][1] == {"Fn::GetAtt": "WakeUrl.FunctionUrl"}
-    (group,) = config["OriginGroups"]["Items"]
-    members = [m["OriginId"] for m in group["Members"]["Items"]]
-    assert members == ["instance", "wake"]
-    codes = group["FailoverCriteria"]["StatusCodes"]["Items"]
-    assert {503, 504} <= set(codes)
+    # No origin group: CloudFront forbids POST/PUT/PATCH/DELETE in a behavior
+    # that targets one, and the review UI needs POST.
+    assert "OriginGroups" not in config
     behavior = config["DefaultCacheBehavior"]
-    assert behavior["TargetOriginId"] == group["Id"]
+    assert behavior["TargetOriginId"] == "instance"
     assert "POST" in behavior["AllowedMethods"]
     # CachingDisabled; AllViewerExceptHostHeader.
     assert behavior["CachePolicyId"] == "4135ea2d-6df8-44a3-9df3-4b5a84be39ad"
     assert behavior["OriginRequestPolicyId"] == "b689b0a8-53d0-40ab-baf2-68738e2966ac"
+    # Reserved wake path, GET/HEAD only, uncached so every hit starts the instance.
+    (wake_behavior,) = config["CacheBehaviors"]
+    assert wake_behavior["PathPattern"] == "/_georg_wake*"
+    assert wake_behavior["TargetOriginId"] == "wake"
+    assert set(wake_behavior["AllowedMethods"]) == {"GET", "HEAD"}
+    assert wake_behavior["CachePolicyId"] == "4135ea2d-6df8-44a3-9df3-4b5a84be39ad"
+    assert wake_behavior["OriginRequestPolicyId"] == "b689b0a8-53d0-40ab-baf2-68738e2966ac"
+    # Stopped instance: CloudFront's own 502/504 (and any 503) serve the wake
+    # page at the original URL, as a 503, with the error response uncached.
+    errors = {e["ErrorCode"]: e for e in config["CustomErrorResponses"]}
+    assert {502, 503, 504} <= set(errors)
+    for error in errors.values():
+        assert error["ResponsePagePath"] == "/_georg_wake"
+        assert error["ResponseCode"] == "503"
+        assert error["ErrorCachingMinTTL"] == 0
     assert template["Outputs"]["DistributionDomainName"]["Condition"] == "HasCertificate"
+
+
+def test_wake_path_does_not_collide_with_georg_routes() -> None:
+    routes = (ROOT / "src/georg/web").rglob("*.py")
+    paths = [p.read_text() for p in routes]
+    assert not any("_georg_wake" in text for text in paths)
 
 
 def test_user_data_files_exist(template: dict[str, Any]) -> None:

@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Wake origin (Lambda function URL): start the Georg instance, then keep reloading.
 
-CloudFront fails over here when the instance origin does not answer. This page
-never redirects: it starts the instance if needed and reloads the same URL, so a
-later reload reaches the primary origin once Georg is healthy. The health check
-uses ORIGIN_URL (the origin hostname, which resolves only while the instance is
-running). Inlined into deploy/aws/georg.yaml; keep under 4096 chars.
+CloudFront serves this page as its custom error response when the instance
+does not answer, at the original URL, so the meta-refresh reloads the page the
+browser asked for. This page never redirects: it starts the instance if needed
+and reloads until the instance origin answers and CloudFront stops serving it.
+The health check uses ORIGIN_URL (the origin hostname, which resolves only
+while the instance is running). Inlined into deploy/aws/georg.yaml; keep under 4096 chars.
 """
 
 import html
