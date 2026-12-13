@@ -252,8 +252,12 @@ the last minute. An open tab nobody touches sends nothing, so it does not keep t
 on. Each page also polls `GET /idle-status` (which, like `/healthz`, does not count as
 activity) every 30 seconds; in the last minute it shows a banner "Georg will shut down in
 N s because nothing is happening." with a **Keep it on** button. If the host then goes
-away, the banner says "Georg has shut down. Reload the page to start it again."; reloading
-goes through the wake page. With idle shutdown off there is no banner.
+away, the page replaces itself with a client-side **Georg turned off** screen. It says
+that nothing was happening, warns that unsaved changes on the previous page were not
+saved, and offers **Start Georg again**. That link reloads the same URL when the page was
+the response to a GET request (otherwise `/`), so on AWS it goes through CloudFront's wake
+page. A failed poll before the countdown starts does not show the screen. With idle
+shutdown off there is no banner.
 
 The instance starts again:
 
