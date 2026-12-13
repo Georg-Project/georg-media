@@ -431,11 +431,12 @@ Resources:
           # SPDX-License-Identifier: AGPL-3.0-only
           """Wake origin (Lambda function URL): start the Georg instance, then keep reloading.
 
-          CloudFront fails over here when the instance origin does not answer. This page
-          never redirects: it starts the instance if needed and reloads the same URL, so a
-          later reload reaches the primary origin once Georg is healthy. The health check
-          uses ORIGIN_URL (the origin hostname, which resolves only while the instance is
-          running). Inlined into deploy/aws/georg.yaml; keep under 4096 chars.
+          CloudFront serves this page as its custom error response when the instance
+          does not answer, at the original URL, so the meta-refresh reloads the page the
+          browser asked for. This page never redirects: it starts the instance if needed
+          and reloads until the instance origin answers and CloudFront stops serving it.
+          The health check uses ORIGIN_URL (the origin hostname, which resolves only
+          while the instance is running). Inlined into deploy/aws/georg.yaml; keep under 4096 chars.
           """
 
           import html
@@ -487,7 +488,6 @@ Resources:
               if state == "stopping":
                   return page("Georg is shutting down after being idle; it will start again shortly.")
               return page(f"Georg cannot be started (instance state: {state}).", 503)
-
   WakeLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:
@@ -516,9 +516,14 @@ Resources:
       Principal: "*"
       InvokedViaFunctionUrl: true
 
-  # CloudFront answers Hostname always: the running instance is the primary origin
-  # and the wake page the failover origin, so the browser never sees another name.
-  # Failover only applies to GET/HEAD/OPTIONS; POSTs reach the instance only.
+  # CloudFront answers Hostname always, so the browser never sees another name:
+  # the running instance is the default origin and the wake page answers
+  # /_georg_wake*, which Georg never routes. CustomErrorResponses serve the wake
+  # page at the original URL when the instance does not answer (502/503/504),
+  # for every method including POST; its meta-refresh reloads the original URL
+  # once Georg is up. ErrorCachingMinTTL 0 keeps the error response itself
+  # uncached, and the wake behavior uses CachingDisabled, so every error page
+  # fetch reaches the Lambda and actually starts the instance.
   Distribution:
     Type: AWS::CloudFront::Distribution
     Condition: HasCertificate
@@ -533,9 +538,10 @@ Resources:
         Origins:
           - Id: instance
             DomainName: !Ref OriginHostname
-            # Fail over to the wake page fast when the instance is stopped: its
-            # stale record either does not connect or presents a certificate for
-            # a different name, both counted as connection failures.
+            # Fail fast when the instance is stopped, so the custom error page
+            # answers quickly: its stale record either does not connect or
+            # presents a certificate for a different name, both counted as
+            # connection failures.
             ConnectionAttempts: 2
             ConnectionTimeout: 5
             CustomOriginConfig:
@@ -549,36 +555,53 @@ Resources:
               HTTPSPort: 443
               OriginProtocolPolicy: https-only
               OriginReadTimeout: 10
-        OriginGroups:
-          Quantity: 1
-          Items:
-            - Id: failover
-              FailoverCriteria:
-                StatusCodes:
-                  Quantity: 4
-                  Items: [500, 502, 503, 504]
-              Members:
-                Quantity: 2
-                Items:
-                  - OriginId: instance
-                  - OriginId: wake
+        # When the instance is stopped the origin does not answer at all, so
+        # CloudFront itself produces 502/504; serve the wake page instead, at
+        # the original URL, as a 503 so nothing mistakes it for content. The
+        # error page fetch goes to the /_georg_wake* behavior (the wake origin)
+        # and the page's meta-refresh reloads the original URL.
+        CustomErrorResponses:
+          - ErrorCode: 502
+            ResponsePagePath: /_georg_wake
+            ResponseCode: "503"
+            ErrorCachingMinTTL: 0
+          - ErrorCode: 503
+            ResponsePagePath: /_georg_wake
+            ResponseCode: "503"
+            ErrorCachingMinTTL: 0
+          - ErrorCode: 504
+            ResponsePagePath: /_georg_wake
+            ResponseCode: "503"
+            ErrorCachingMinTTL: 0
         DefaultCacheBehavior:
-          TargetOriginId: failover
+          TargetOriginId: instance
           ViewerProtocolPolicy: redirect-to-https
           Compress: true
           AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
           CachedMethods: [GET, HEAD]
           # CachingDisabled; AllViewerExceptHostHeader forwards cookies, query
           # strings and headers but replaces Host with the origin's domain name
-          # (the Lambda function URL breaks on the viewer's Host).
+          # (Caddy only serves OriginHostname, not the viewer's Host).
           CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
           OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
+        CacheBehaviors:
+          # Reserved prefix Georg never routes: fetches of the custom error page
+          # (and direct hits) go to the wake Lambda. CachingDisabled means every
+          # hit invokes the Lambda, so a stopped instance is always started.
+          - PathPattern: /_georg_wake*
+            TargetOriginId: wake
+            ViewerProtocolPolicy: redirect-to-https
+            Compress: true
+            AllowedMethods: [GET, HEAD]
+            CachedMethods: [GET, HEAD]
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+            OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
 
 Outputs:
   InstanceId:
     Value: !Ref Instance
   WakeUrl:
-    Description: Failover origin behind the distribution; on its own it still starts the instance.
+    Description: Wake origin behind the distribution; on its own it still starts the instance.
     Value: !GetAtt WakeUrl.FunctionUrl
   DistributionDomainName:
     Condition: HasCertificate
