@@ -7,7 +7,7 @@
   var KEEPALIVE_MS = 60000, POLL_MS = 30000, WARNING_POLL_MS = 10000, WARN_S = 60;
   var csrf = document.querySelector('meta[name="csrf-token"]');
   if (!csrf || !window.fetch) return;
-  var lastInput = 0, lastKeepalive = 0, deadline = null, gone = false, banner, message;
+  var lastInput = 0, lastKeepalive = 0, deadline = null, missed = false, gone = false, banner, message;
 
   function playing() {
     return Array.prototype.some.call(document.querySelectorAll("audio"), function (a) {
@@ -22,6 +22,7 @@
   }
   function hide() {
     deadline = null;
+    missed = false;
     if (banner) banner.hidden = true;
   }
   function countdown() {
@@ -95,6 +96,7 @@
       })
       .then(function (s) {
         if (s === null) return;
+        missed = false;
         if (!s.enabled || s.busy || s.seconds_left === null || s.seconds_left > WARN_S) {
           hide();
         } else {
@@ -105,7 +107,16 @@
         schedule();
       })
       .catch(function () {
-        if (deadline !== null) shutDown(); else schedule();
+        if (deadline !== null && Date.now() >= deadline) {
+          if (missed) {
+            shutDown();
+          } else {
+            missed = true;
+            setTimeout(poll, 1000);
+          }
+        } else {
+          schedule();
+        }
       })
       .then(function () { if (timer) clearTimeout(timer); });
   }

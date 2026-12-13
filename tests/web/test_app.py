@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -954,17 +955,20 @@ def test_idle_shutdown_replaces_the_page_in_a_browser(env: Env, post_page: bool)
     _login(env)
     base = "http://testserver"
     offline: list[bool] = []
+    status_polls = 0
 
     def serve(route: Any) -> None:
+        nonlocal status_polls
         url = urlsplit(route.request.url)
         if url.path == "/idle-status":
-            if offline:
+            status_polls += 1
+            if offline or status_polls == 2:
                 route.abort()
             else:
                 route.fulfill(
                     status=200,
                     headers={"Content-Type": "application/json"},
-                    body=json.dumps({"enabled": True, "busy": False, "seconds_left": 30}),
+                    body=json.dumps({"enabled": True, "busy": False, "seconds_left": 0}),
                 )
             return
         target = url.path + (f"?{url.query}" if url.query else "")
@@ -989,7 +993,7 @@ def test_idle_shutdown_replaces_the_page_in_a_browser(env: Env, post_page: bool)
         page.add_init_script(
             "const realSetTimeout = window.setTimeout;"
             "window.setTimeout = function(fn, delay, ...args) {"
-            "  if (delay === 10000) delay = 10;"
+            "  if (delay === 10000 || delay === 1000) delay = 10;"
             "  return realSetTimeout(fn, delay, ...args);"
             "};"
         )
@@ -1001,7 +1005,12 @@ def test_idle_shutdown_replaces_the_page_in_a_browser(env: Env, post_page: bool)
             page.wait_for_url(f"{base}/sermons/{env.sermon_id}/revisions")
             assert page.locator("meta[name=georg-page-method]").get_attribute("content") == "POST"
         page.wait_for_selector("#idle-banner:not([hidden])")
+        wait_until = time.monotonic() + 2
+        while status_polls < 3 and time.monotonic() < wait_until:
+            page.wait_for_timeout(10)
+        assert status_polls >= 3, "the poll after the transient failure did not recover"
         assert page.locator("form").count() > 0
+        assert page.locator("h1").inner_text() != "Georg turned off"
 
         offline.append(True)
         page.wait_for_selector("text=Unsaved changes on the previous page were not saved.")
