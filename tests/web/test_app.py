@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -944,6 +945,83 @@ def test_unsaved_edits_disable_approve_in_a_browser(env: Env) -> None:
         assert page.locator("#f-transcript").input_value() != "New words"
         assert page.locator("input[name=service_date]").input_value() == service_date
         assert approve.is_enabled() and note.is_hidden()
+        browser.close()
+
+
+@pytest.mark.parametrize("post_page", [False, True])
+def test_idle_shutdown_replaces_the_page_in_a_browser(env: Env, post_page: bool) -> None:
+    """Drives idle.js in headless Chromium (see the browser test above for running it)."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    _login(env)
+    base = "http://testserver"
+    offline: list[bool] = []
+    status_polls = 0
+
+    def serve(route: Any) -> None:
+        nonlocal status_polls
+        url = urlsplit(route.request.url)
+        if url.path == "/idle-status":
+            status_polls += 1
+            if offline or status_polls == 2:
+                route.abort()
+            else:
+                route.fulfill(
+                    status=200,
+                    headers={"Content-Type": "application/json"},
+                    body=json.dumps({"enabled": True, "busy": False, "seconds_left": 0}),
+                )
+            return
+        target = url.path + (f"?{url.query}" if url.query else "")
+        if route.request.method == "POST":
+            response = env.client.post(
+                target,
+                content=route.request.post_data or "",
+                headers={"Content-Type": route.request.headers.get("content-type", "")},
+            )
+        else:
+            response = env.client.get(target)
+        route.fulfill(
+            status=response.status_code, headers=dict(response.headers), body=response.content
+        )
+
+    with sync_api.sync_playwright() as pw:
+        try:
+            browser = pw.chromium.launch(executable_path=os.environ.get("GEORG_TEST_CHROME"))
+        except sync_api.Error as exc:
+            pytest.skip(f"no Chromium for Playwright: {exc}")
+        page = browser.new_page()
+        page.add_init_script(
+            "const realSetTimeout = window.setTimeout;"
+            "window.setTimeout = function(fn, delay, ...args) {"
+            "  if (delay === 10000 || delay === 1000) delay = 10;"
+            "  return realSetTimeout(fn, delay, ...args);"
+            "};"
+        )
+        page.route("**/*", serve)
+        page.goto(f"{base}/sermons/{env.sermon_id}")
+        if post_page:
+            page.locator("input[name=base_revision_id]").evaluate("field => field.value = '0'")
+            page.locator("#review-form button[type=submit]").click()
+            page.wait_for_url(f"{base}/sermons/{env.sermon_id}/revisions")
+            assert page.locator("meta[name=georg-page-method]").get_attribute("content") == "POST"
+        page.wait_for_selector("#idle-banner:not([hidden])")
+        wait_until = time.monotonic() + 2
+        while status_polls < 3 and time.monotonic() < wait_until:
+            page.wait_for_timeout(10)
+        assert status_polls >= 3, "the poll after the transient failure did not recover"
+        assert page.locator("form").count() > 0
+        assert page.locator("h1").inner_text() != "Georg turned off"
+
+        offline.append(True)
+        page.wait_for_selector("text=Unsaved changes on the previous page were not saved.")
+        assert page.locator("h1").inner_text() == "Georg turned off"
+        assert "because nothing was happening" in page.locator("main").inner_text()
+        assert page.locator("form").count() == 0
+        restart = page.locator("a.restart")
+        target = "/" if post_page else f"/sermons/{env.sermon_id}"
+        assert restart.inner_text() == "Start Georg again"
+        assert restart.get_attribute("href") == (target if post_page else f"{base}{target}")
+        assert page.url == f"{base}{target}"
         browser.close()
 
 

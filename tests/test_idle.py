@@ -339,4 +339,6 @@ def test_idle_status_disabled(engine: Engine, tmp_path: Path, clock: Clock) -> N
         "seconds_left": None,
     }
     assert client.post("/keepalive", headers={"X-CSRF-Token": token}).status_code == 204
-    assert 'id="idle-banner"' in client.get("/").text
+    html = client.get("/").text
+    assert 'id="idle-banner"' in html
+    assert '<meta name="georg-page-method" content="GET">' in html
