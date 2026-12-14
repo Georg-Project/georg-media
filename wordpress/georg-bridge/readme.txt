@@ -85,7 +85,8 @@ exceed the largest sermon MP3.
 = 0.6.0 =
 * `admin-post.php?action=georg_sign_out` accepts a short-lived Georg-signed assertion with
   audience `georg_sign_out`, ends the WordPress session, and returns the browser to the
-  configured Georg instance. Invalid or expired requests do not log anyone out.
+  configured Georg instance. Invalid or expired requests do not log anyone out, and a
+  valid request names the WordPress user it may sign out.
 * Sign-in assertions now carry audience `georg_sign_in`, so sign-in and sign-out
   assertions cannot be replayed in each other's endpoints.
 
