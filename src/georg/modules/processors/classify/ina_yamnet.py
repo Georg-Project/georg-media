@@ -7,6 +7,11 @@ segment becomes `music`. ina calls organ postludes `noise` while YAMNet calls th
 music, which is exactly the rescue wanted for service ends; ina's other labels
 (including its `noise` for pre-service congregation talk, which YAMNet hears as
 speech) are left untouched, and noise is never created.
+
+A quiet prelude is the exception to whole-segment relabeling: ina often calls its
+soft opening `noise`, joined to the pre-service chatter before it, so the segment as
+a whole stays noise. Where a `noise` segment runs straight into music, the music
+start moves back over the unbroken YAMNet music at the end of that noise segment.
 """
 
 import gc
@@ -33,7 +38,7 @@ from georg.modules.processors.classify.yamnet import YamnetModel, YamnetOptions
 log = logging.getLogger(__name__)
 
 TYPE_NAME = "ina_yamnet"
-_REVISION = 1
+_REVISION = 2
 
 
 class InaYamnetOptions(BaseModel):
@@ -42,6 +47,10 @@ class InaYamnetOptions(BaseModel):
     music_fraction: float = Field(default=0.5, ge=0.0, le=1.0)
     """Relabel an ina `noise` segment `music` when this fraction of the YAMNet
     frames inside it are music."""
+    lead_in_gap_frames: int = Field(default=2, ge=0)
+    """Non-music YAMNet frames tolerated inside a music lead-in before it ends."""
+    lead_in_quiet_frames: int = Field(default=8, ge=0)
+    """YAMNet noise/silence frames just before a lead-in that join it (soft first notes)."""
     ina: InaOptions = Field(default_factory=InaOptions)
     """Options passed through to the inaSpeechSegmenter classifier."""
     yamnet: YamnetOptions = Field(default_factory=YamnetOptions)
@@ -72,7 +81,8 @@ class InaYamnetClassifier:
         o = self.options
         y = o.yamnet
         self.version = (
-            f"{TYPE_NAME}-r{_REVISION}-f{o.music_fraction}-{self._ina.version}"
+            f"{TYPE_NAME}-r{_REVISION}-f{o.music_fraction}"
+            f"-lg{o.lead_in_gap_frames}-lq{o.lead_in_quiet_frames}-{self._ina.version}"
             f"-yu{y.url_key()}-c{y.chunk_s}-o{y.overlap_s}"
             f"-n{y.noise_score}-m{y.majority_frames}"
         )
@@ -107,6 +117,8 @@ class InaYamnetClassifier:
                     len(inside),
                 )
             raw.append((label, s.range.start_ms, s.range.end_ms))
+        o = self.options
+        raw = extend_music_lead_ins(raw, frames, o.lead_in_gap_frames, o.lead_in_quiet_frames)
         return normalize_segments(raw, duration_ms)
 
     def release(self) -> None:
@@ -117,3 +129,47 @@ class InaYamnetClassifier:
         self._model = None
         yamnet.release_model()
         gc.collect()
+
+
+def _lead_in_start(
+    frames: list[SegmentLabel], start_ms: int, end_ms: int, gap: int, quiet: int
+) -> int:
+    lo = start_ms // yamnet.HOP_MS
+    first: int | None = None
+    misses = 0
+    for k in range(min((end_ms - 1) // yamnet.HOP_MS, len(frames) - 1), lo - 1, -1):
+        if frames[k] == "music":
+            first, misses = k, 0
+            continue
+        misses += 1
+        if misses > gap:
+            break
+    if first is None:
+        return end_ms
+    joined = 0
+    while joined < quiet and first - 1 >= lo and frames[first - 1] in ("noise", "silence"):
+        first -= 1
+        joined += 1
+    return max(first * yamnet.HOP_MS, start_ms)
+
+
+def extend_music_lead_ins(
+    raw: list[tuple[SegmentLabel, int, int]],
+    frames: list[SegmentLabel],
+    gap: int,
+    quiet: int,
+) -> list[tuple[SegmentLabel, int, int]]:
+    """Move each music start back over YAMNet music at the end of the noise before it."""
+    out: list[tuple[SegmentLabel, int, int]] = []
+    for i, (label, start, end) in enumerate(raw):
+        following = raw[i + 1] if i + 1 < len(raw) else None
+        if label == "noise" and following and following[0] == "music" and following[1] == end:
+            cut = _lead_in_start(frames, start, end, gap, quiet)
+            if cut < end:
+                if cut > start:
+                    out.append(("noise", start, cut))
+                log.info("music lead-in moved music start from %d to %d", end, cut)
+                out.append(("music", cut, end))
+                continue
+        out.append((label, start, end))
+    return out
