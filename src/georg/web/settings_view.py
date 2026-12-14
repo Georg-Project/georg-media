@@ -58,6 +58,8 @@ class EditableSetting:
     overridden: bool
     nullable: bool = False
     choices: tuple[str, ...] = ()
+    advanced: bool = True
+    """Hidden until the user asks for advanced settings."""
 
 
 def env_reference(value: str) -> str:
@@ -357,6 +359,7 @@ def editable_settings(
         *,
         nullable: bool = False,
         choices: tuple[str, ...] = (),
+        advanced: bool = True,
     ) -> None:
         rows.append(
             EditableSetting(
@@ -368,10 +371,13 @@ def editable_settings(
                 key in overrides,
                 nullable=nullable,
                 choices=choices,
+                advanced=advanced,
             )
         )
 
-    def direct(key: str, label: str, kind: str, *, nullable: bool = False) -> None:
+    def direct(
+        key: str, label: str, kind: str, *, nullable: bool = False, advanced: bool = True
+    ) -> None:
         add(
             key,
             label,
@@ -379,12 +385,13 @@ def editable_settings(
             value_at_data(effective_data, key),
             value_at_data(file_data, key),
             nullable=nullable,
+            advanced=advanced,
         )
 
-    direct("review.notify", "Review email recipients", "emails")
+    direct("review.notify", "Review email recipients", "emails", advanced=False)
+    direct("review.preachers", "Always-offered preacher names", "strings", advanced=False)
+    direct("retention.days", "Retention days", "int", advanced=False)
     direct("idle_shutdown_minutes", "Idle power-off minutes", "int", nullable=True)
-    direct("retention.days", "Retention days", "int")
-    direct("review.preachers", "Always-offered preacher names", "strings")
     direct("discovery.start_date", "Discovery start date", "date", nullable=True)
     direct("processors.sermon_transcribe_pad_ms", "Sermon transcription padding (ms)", "int")
 
@@ -444,6 +451,7 @@ def editable_settings(
             "bool",
             effective_output["transcript"],
             file_output["transcript"],
+            advanced=False,
         )
         file_options = _scalar_options(WordPressOptions, file_output["options"])
         effective_options = _scalar_options(WordPressOptions, effective_output["options"])
@@ -457,6 +465,7 @@ def editable_settings(
                 file_value,
                 nullable=nullable,
                 choices=("draft", "private", "publish") if option == "status" else (),
+                advanced=option != "status",
             )
 
     rendition_fields = ("channels", "sample_rate", "bitrate_kbps", "vbr_quality")
