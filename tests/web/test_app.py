@@ -641,7 +641,7 @@ def test_htmx_is_served_locally(env: Env) -> None:
 def test_review_page_plays_one_player_at_a_time(env: Env) -> None:
     _login(env)
     html = env.client.get(f"/sermons/{env.sermon_id}").text
-    assert '<script src="http://testserver/static/review.js" defer></script>' in html
+    assert '<script src="/static/review.js" defer></script>' in html
     script = env.client.get("/static/review.js")
     assert script.status_code == 200
     assert 'document.addEventListener("play", function (event) {' in script.text
