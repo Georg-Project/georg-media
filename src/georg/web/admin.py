@@ -542,6 +542,11 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
 
     # --- own account ------------------------------------------------------------------
 
+    def account_hidden() -> Response | None:
+        if wordpress_mode():
+            return PlainTextResponse("Not Found", status_code=404)
+        return None
+
     def account_page(request: Request, user: CurrentUser, error: str | None = None) -> Response:
         with readers() as session:
             email = UserRepository(session).get(user.id).email
@@ -552,7 +557,7 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
 
     @app.get("/account", response_class=HTMLResponse)
     def account(request: Request, user: User) -> Response:
-        return account_page(request, user)
+        return account_hidden() or account_page(request, user)
 
     @app.post("/account/password", response_class=HTMLResponse)
     def change_own_password(
@@ -562,6 +567,8 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
         new: Annotated[str, Form()],
         confirm: Annotated[str, Form()],
     ) -> Response:
+        if hidden := account_hidden():
+            return hidden
         try:
             if new != confirm:
                 raise FormProblem("The new passwords don't match.")
@@ -582,6 +589,8 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
     def change_own_email(
         request: Request, user: User, email: Annotated[str, Form()] = ""
     ) -> Response:
+        if hidden := account_hidden():
+            return hidden
         try:
             address = _email(email)
             with sessions.begin() as session:

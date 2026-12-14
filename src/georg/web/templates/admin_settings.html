@@ -85,6 +85,7 @@
   {% if section.check == "smtp" %}
   <p>{{ check_button("email", "smtp") }}</p>
   <p>{% if my_email %}{{ check_button("email", "me", "Send test email to me") }} <span class="hint">to {{ my_email }}</span>
+    {% elif wordpress_mode %}<span class="hint">Add your email address to your website profile, then sign in again, to send yourself a test email.</span>
     {% else %}<span class="hint">Add your email address on the <a href="/account">Account</a> page to send yourself a test email.</span>{% endif %}</p>
   {% endif %}
   {% for m in section.modules %}
