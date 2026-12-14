@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="htmx-config" content='{"includeIndicatorStyles": false}'>
   {% if user %}<meta name="csrf-token" content="{{ csrf_token }}">
-  <meta name="georg-page-method" content="{{ request.method }}">{% endif %}
+  <meta name="georg-page-method" content="{{ request.method }}">
+  {% if page_rejected %}<meta name="georg-page-rejected">{% endif %}{% endif %}
   <title>{% block title %}Georg{% endblock %} · Georg</title>
   <link rel="icon" type="image/svg+xml" href="{{ url_for('static', path='georg-icon.svg').path }}">
   <link rel="stylesheet" href="{{ url_for('static', path='fonts/fonts.css').path }}">
