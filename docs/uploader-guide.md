@@ -83,7 +83,9 @@ Windows, macOS and Linux. Whatever you use:
   upload. rclone can do this; the AWS CLI can't.
 
 The examples use the service of December 20, 2026, with its videos in a local folder
-named `service`, and an empty file named `_complete` created beforehand.
+named `service`, and an empty file named `_complete` created beforehand. Run the second
+command only after the first has finished without errors; if the first fails, run it
+again until it succeeds.
 
 ### rclone
 
@@ -92,18 +94,18 @@ provider "AWS", your access key ID, secret access key and region. Then, for each
 service:
 
 ```sh
-rclone copy service "georg:BUCKET/incoming/2026-12-20" \
+rclone copy service "georg:BUCKET/incoming/2026-12-20/" \
   --s3-storage-class STANDARD_IA --s3-no-check-bucket --s3-no-head \
   --bwlimit 5M --progress
 
-rclone copy _complete "georg:BUCKET/incoming/2026-12-20" \
-  --s3-no-check-bucket --s3-no-head
+rclone copy _complete "georg:BUCKET/incoming/2026-12-20/" \
+  --s3-no-check-bucket --s3-no-head --no-check-dest
 ```
 
 Replace `BUCKET` with the bucket name. `--bwlimit 5M` caps the upload at 5 megabytes
-per second; change or remove it as needed. The `--s3-no-check-bucket` and
-`--s3-no-head` options are needed because the key can't read: without them rclone
-reports errors even when the upload worked.
+per second; change or remove it as needed. Keep the `/` at the end of the destination
+and the `--s3-no-…` and `--no-check-dest` options: the key can't read, and without them
+rclone reports errors even when the upload would have worked.
 
 ### AWS CLI
 
@@ -124,5 +126,6 @@ aws s3 cp _complete "s3://BUCKET/incoming/2026-12-20/_complete"
 - **You can't open or download files from the bucket.** A command that finishes without
   errors means the upload worked.
 - **"Access Denied" errors** usually mean a wrong bucket name, a folder outside
-  `incoming/`, or an rclone command missing the two `--s3-no-…` options.
+  `incoming/`, or an rclone command missing the final `/` or one of the extra options
+  shown above.
 - **Questions or problems:** contact your Georg administrator.

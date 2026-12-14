@@ -73,7 +73,7 @@ rclone config    # an "s3" remote named georg, provider AWS, region us-east-2,
 
 # --s3-upload-cutoff and chunked multipart are rclone defaults;
 # --bwlimit keeps the upload from saturating the church's connection during the week.
-rclone copy ./service-files georg:georg-ingest-123456789012-us-east-2/incoming/2026-12-20 \
+rclone copy ./service-files georg:georg-ingest-123456789012-us-east-2/incoming/2026-12-20/ \
   --bwlimit 5M --s3-storage-class STANDARD_IA --progress \
   --s3-no-check-bucket --s3-no-head
 
@@ -99,7 +99,9 @@ list the prefix exactly so this works). If an upload is interrupted mid-file, th
 abandoned multipart parts are cleaned up by the bucket after 7 days; re-running the
 command starts that file over.
 
-The two extra rclone flags are required by the credential's least-privilege policy:
+The destination's trailing `/` and the two extra rclone flags are required by the
+credential's least-privilege policy (without the `/`, rclone first HEADs the path to
+check whether it is a file, which the uploader may not do):
 `--s3-no-check-bucket` skips rclone's bucket-existence probe (the uploader may list only
 the `incoming/` prefix, not head the bucket) and `--s3-no-head` skips the post-upload
 verification HEAD, which needs the `GetObject` permission the uploader deliberately does
