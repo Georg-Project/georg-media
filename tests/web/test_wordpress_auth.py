@@ -235,3 +235,86 @@ def test_logout_page_links_website(client: TestClient) -> None:
     response = client.post("/logout", data={"csrf_token": token.group(1)})
     assert response.status_code == 200
     assert "wp-login.php?action=logout" in response.text
+
+
+def test_role_recheck_ends_session_when_removed(
+    client: TestClient, engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A session older than an hour is re-checked against the bridge; 'none' ends it."""
+    import httpx
+
+    state = _state(client)
+    assert _callback(client, state).status_code == 303
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self) -> dict[str, object]:
+            return {"georg_role": "none"}
+
+        def raise_for_status(self) -> None:
+            pass
+
+    class FakeClient:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def __enter__(self) -> "FakeClient":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+        def get(self, url: str) -> FakeResponse:
+            assert url.endswith("/wp-json/georg/v1/users/7/role")
+            return FakeResponse()
+
+    monkeypatch.setattr(httpx, "Client", FakeClient)
+    # simulate more than an hour passing since the sign-in's role check
+    import georg.web.app as web_app
+
+    real_time = time.time
+    monkeypatch.setattr(web_app.time, "time", lambda: real_time() + 3700)
+    response = client.get("/", follow_redirects=False)
+    assert response.status_code == 303  # session ended: back to login
+    assert response.headers["location"].startswith("/login")
+
+
+def test_role_recheck_applies_changed_role(
+    client: TestClient, engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+
+    state = _state(client)
+    assert _callback(client, state).status_code == 303  # reviewer
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self) -> dict[str, object]:
+            return {"georg_role": "admin"}
+
+        def raise_for_status(self) -> None:
+            pass
+
+    class FakeClient:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        def __enter__(self) -> "FakeClient":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+        def get(self, url: str) -> FakeResponse:
+            return FakeResponse()
+
+    monkeypatch.setattr(httpx, "Client", FakeClient)
+    import georg.web.app as web_app
+
+    real_time = time.time
+    monkeypatch.setattr(web_app.time, "time", lambda: real_time() + 3700)
+    assert client.get("/", follow_redirects=False).status_code == 200
+    with session_factory(engine).begin() as s:
+        assert UserRepository(s).by_external_id("7").role == "admin"  # type: ignore[union-attr]
