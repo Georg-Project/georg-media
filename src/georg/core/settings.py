@@ -66,8 +66,6 @@ def apply_overrides(config: GeorgConfig, overrides: Mapping[str, Any]) -> GeorgC
     data = config.model_dump(mode="json")
     for key, value in sorted(overrides.items()):
         parts = key.split(".")
-        if len(parts) < 2:
-            raise ConfigError(f"invalid setting override key {key!r}")
         try:
             # Outside module `options` tables the schema is closed, so the path
             # must already exist in the file-backed configuration (null included).

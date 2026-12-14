@@ -23,6 +23,7 @@ def test_apply_overrides_to_plain_and_named_settings(tmp_path: Path) -> None:
     effective = apply_overrides(
         config(tmp_path),
         {
+            "idle_shutdown_minutes": 15,
             "retention.days": 30,
             "review.notify": ["reviewer@example.org"],
             "inputs.drive.options.stable_minutes": 2.5,
@@ -30,6 +31,7 @@ def test_apply_overrides_to_plain_and_named_settings(tmp_path: Path) -> None:
             "renditions.sermon.channels": 2,
         },
     )
+    assert effective.idle_shutdown_minutes == 15
     assert effective.retention.days == 30
     assert effective.review.notify == ("reviewer@example.org",)
     assert effective.inputs[0].options["stable_minutes"] == 2.5
