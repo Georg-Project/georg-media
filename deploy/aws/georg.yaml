@@ -29,7 +29,7 @@ Metadata:
           - SnapshotRetainCount
           - BackupNoncurrentDays
       - Label: { default: S3 ingest }
-        Parameters: [EnableS3Ingest, IngestRetentionDays]
+        Parameters: [EnableS3Ingest, IngestRetentionDays, UploaderAccountId, UploaderExternalId]
 
 Parameters:
   InstanceType:
@@ -140,10 +140,28 @@ Parameters:
     Description: >-
       Days uploads stay in the ingest bucket before the lifecycle rule deletes
       them. Georg never deletes them itself.
+  UploaderAccountId:
+    Type: String
+    Default: ""
+    AllowedPattern: ^(|\d{12})$
+    Description: >-
+      AWS account id an uploading service runs in. When set (with EnableS3Ingest),
+      the stack creates a role that account can assume for write-only ingest
+      access, instead of handing out IAM user keys. Empty: no role.
+  UploaderExternalId:
+    Type: String
+    Default: ""
+    Description: >-
+      ExternalId the uploader must present to assume the role; recommended when
+      the uploading service is run by a third party. Empty: no ExternalId required.
 
 Conditions:
   HasDns: !Not [!Equals [!Ref HostedZoneId, ""]]
   HasIngest: !Equals [!Ref EnableS3Ingest, "true"]
+  HasUploaderAccount: !And
+    - !Equals [!Ref EnableS3Ingest, "true"]
+    - !Not [!Equals [!Ref UploaderAccountId, ""]]
+  HasExternalId: !Not [!Equals [!Ref UploaderExternalId, ""]]
   HasCertificate: !Not [!Equals [!Ref CertificateArn, ""]]
 
 Resources:
@@ -447,6 +465,39 @@ Resources:
                 Condition:
                   StringLike: { s3:prefix: ["incoming", "incoming/*"] }
 
+  # Cross-account alternative to the IAM user's long-lived key: the uploading
+  # service assumes this role with its own AWS credentials (docs/s3-ingest.md).
+  IngestUploaderRole:
+    Type: AWS::IAM::Role
+    Condition: HasUploaderAccount
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Sub arn:${AWS::Partition}:iam::${UploaderAccountId}:root
+            Action: sts:AssumeRole
+            Condition: !If
+              - HasExternalId
+              - StringEquals: { sts:ExternalId: !Ref UploaderExternalId }
+              - !Ref AWS::NoValue
+      Policies:
+        - PolicyName: georg-ingest-upload
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: WriteIncoming
+                Effect: Allow
+                Action: [s3:PutObject, s3:AbortMultipartUpload, s3:ListMultipartUploadParts]
+                Resource: !Sub arn:${AWS::Partition}:s3:::georg-ingest-${AWS::AccountId}-${AWS::Region}/incoming/*
+              - Sid: ListIncoming
+                Effect: Allow
+                Action: [s3:ListBucket, s3:ListBucketMultipartUploads]
+                Resource: !Sub arn:${AWS::Partition}:s3:::georg-ingest-${AWS::AccountId}-${AWS::Region}
+                Condition:
+                  StringLike: { s3:prefix: ["incoming", "incoming/*"] }
+
   WakeS3Permission:
     Type: AWS::Lambda::Permission
     Condition: HasIngest
@@ -639,9 +690,12 @@ Resources:
                   if probe(origin_url):
                       return page("Georg is up; reloading to hand you over to it.")
                   return page(STARTING)
-              if state == "stopping":
-                  message = "Georg is shutting down after being idle; it will start again shortly."
-                  return answer("stopping", False) if by_upload else page(message)
+              if state in ("stopping", "shutting-down"):
+                  if by_upload:
+                      # Lambda retries the async invocation, and the retry starts the
+                      # instance once it has stopped; answering success would lose the wake.
+                      raise RuntimeError(f"instance is {state}; retry later")
+                  return page("Georg is shutting down after being idle; it will start again shortly.")
               if by_upload:
                   return answer(f"cannot start (state: {state})", False)
               return page(f"Georg cannot be started (instance state: {state}).", 503)
@@ -650,6 +704,14 @@ Resources:
     Properties:
       LogGroupName: !Sub /aws/lambda/${WakeFunction}
       RetentionInDays: 30
+
+  WakeInvokeConfig:
+    Type: AWS::Lambda::EventInvokeConfig
+    Properties:
+      FunctionName: !Ref WakeFunction
+      Qualifier: $LATEST
+      MaximumRetryAttempts: 2
+      MaximumEventAgeInSeconds: 300
 
   WakeUrl:
     Type: AWS::Lambda::Url
@@ -777,3 +839,7 @@ Outputs:
     Condition: HasIngest
     Description: Create an access key for this user in the console and give it to the church.
     Value: !Ref IngestUploader
+  IngestUploaderRoleArn:
+    Condition: HasUploaderAccount
+    Description: Role an uploading service in UploaderAccountId assumes instead of using keys.
+    Value: !GetAtt IngestUploaderRole.Arn

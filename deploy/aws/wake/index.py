@@ -76,9 +76,12 @@ def handler(event, context, ec2=None, probe=healthy):
         if probe(origin_url):
             return page("Georg is up; reloading to hand you over to it.")
         return page(STARTING)
-    if state == "stopping":
-        message = "Georg is shutting down after being idle; it will start again shortly."
-        return answer("stopping", False) if by_upload else page(message)
+    if state in ("stopping", "shutting-down"):
+        if by_upload:
+            # Lambda retries the async invocation, and the retry starts the
+            # instance once it has stopped; answering success would lose the wake.
+            raise RuntimeError(f"instance is {state}; retry later")
+        return page("Georg is shutting down after being idle; it will start again shortly.")
     if by_upload:
         return answer(f"cannot start (state: {state})", False)
     return page(f"Georg cannot be started (instance state: {state}).", 503)

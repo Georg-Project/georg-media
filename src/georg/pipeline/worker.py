@@ -130,11 +130,21 @@ class Worker:
             self.watchdog = self._watchdog_factory(self.config)
         if self.watchdog is not None and minutes is not None:
             self.watchdog.idle_after = timedelta(minutes=minutes)
+        if self.watchdog is not None:
+            self.watchdog.before_shutdown = self._discover_before_shutdown
 
     def _discover(self, _: dict[str, Any]) -> list[int]:
         found = discover(self.config, self.sessions, self.queue)
         maybe_enqueue_cleanup(self.config, self.queue)
         return found
+
+    def _discover_before_shutdown(self) -> bool:
+        """Final discovery pass before the watchdog powers off; True if it queued work.
+
+        Not `_discover`: queueing the daily cleanup job here would restart the idle
+        period every time it runs, and cleanup can wait for the next time the host is up.
+        """
+        return bool(discover(self.config, self.sessions, self.queue))
 
     def _process(self, payload: dict[str, Any]) -> int | None:
         service_id = int(payload["service_id"])

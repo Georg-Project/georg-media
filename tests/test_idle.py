@@ -342,3 +342,72 @@ def test_idle_status_disabled(engine: Engine, tmp_path: Path, clock: Clock) -> N
     html = client.get("/").text
     assert 'id="idle-banner"' in html
     assert '<meta name="georg-page-method" content="GET">' in html
+
+
+def test_before_shutdown_hook_canceling_shutdown(
+    engine: Engine, marker: ActivityMarker, clock: Clock
+) -> None:
+    shutdown = FakeShutdown()
+    watchdog = _watchdog(engine, marker, clock, shutdown)
+    calls = []
+
+    def hook() -> bool:
+        calls.append(1)
+        return True
+
+    watchdog.before_shutdown = hook
+    clock.advance(hours=1)
+    assert not watchdog.check()
+    assert shutdown.calls == 0
+    assert len(calls) == 1
+
+
+def test_before_shutdown_hook_queuing_a_job_is_caught_in_transaction(
+    engine: Engine, marker: ActivityMarker, clock: Clock, queue: JobQueue
+) -> None:
+    shutdown = FakeShutdown()
+    watchdog = _watchdog(engine, marker, clock, shutdown)
+
+    def hook() -> bool:
+        queue.enqueue("process", {"service_id": 1})
+        return False  # even a wrong answer cannot shut the host down over a queued job
+
+    watchdog.before_shutdown = hook
+    clock.advance(hours=1)
+    assert not watchdog.check()
+    assert shutdown.calls == 0
+
+
+def test_before_shutdown_hook_failure_does_not_block_shutdown(
+    engine: Engine, marker: ActivityMarker, clock: Clock
+) -> None:
+    shutdown = FakeShutdown()
+    watchdog = _watchdog(engine, marker, clock, shutdown)
+
+    def hook() -> bool:
+        raise RuntimeError("input unreachable")
+
+    watchdog.before_shutdown = hook
+    clock.advance(hours=1)
+    assert watchdog.check()
+    assert shutdown.calls == 1
+
+
+def test_before_shutdown_hook_finding_nothing_lets_shutdown_through(
+    engine: Engine, marker: ActivityMarker, clock: Clock
+) -> None:
+    shutdown = FakeShutdown()
+    watchdog = _watchdog(engine, marker, clock, shutdown)
+    watchdog.before_shutdown = lambda: False
+    clock.advance(hours=1)
+    assert watchdog.check()
+    assert shutdown.calls == 1
+
+
+def test_worker_wires_discovery_as_before_shutdown(
+    engine: Engine, marker: ActivityMarker, clock: Clock, tmp_path: Path
+) -> None:
+    shutdown = FakeShutdown()
+    watchdog = _watchdog(engine, marker, clock, shutdown)
+    worker = Worker(_config(tmp_path), engine, watchdog=watchdog, worker_id="w1")
+    assert watchdog.before_shutdown == worker._discover_before_shutdown

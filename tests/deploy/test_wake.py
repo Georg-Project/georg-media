@@ -122,3 +122,13 @@ def test_s3_event_on_running_instance_does_not_probe() -> None:
 def test_s3_event_on_pending_instance_reports_starting() -> None:
     result = _call(FakeEc2("pending"), **_s3_event())
     assert "starting" in result["body"]
+
+
+def test_s3_event_on_stopping_instance_raises_for_async_retry() -> None:
+    with pytest.raises(RuntimeError, match="stopping"):
+        _call(FakeEc2("stopping"), **_s3_event())
+
+
+def test_s3_event_on_shutting_down_instance_raises_for_async_retry() -> None:
+    with pytest.raises(RuntimeError, match="shutting-down"):
+        _call(FakeEc2("shutting-down"), **_s3_event())

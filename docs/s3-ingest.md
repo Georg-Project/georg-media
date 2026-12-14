@@ -147,11 +147,19 @@ ever lost or leaked, deactivate it in the console and create a new one; nothing 
 needs to change.
 
 Alternative, for an uploader that runs as a service in another AWS account: a
-cross-account role. Create a role in the uploader's account and give it the same
-permissions on the bucket (the actions above), then have the uploader use that role's
-credentials instead of the IAM user. This avoids long-lived keys entirely; it is the
-better option when the uploader itself runs on AWS, and unnecessary complexity when it
-runs on a church office PC.
+cross-account role, which avoids long-lived keys entirely. The role lives in Georg's
+account, not the uploader's — creating it in the uploader's account would still need a
+matching grant in the bucket policy on Georg's side, two moving pieces in two accounts.
+With `UploaderAccountId` set on the stack, the role `IngestUploaderRole` (its ARN is a
+stack output) carries the same write-only policy as the IAM user, and its trust policy
+lets exactly that account assume it. Set `UploaderExternalId` too when the uploading
+service is run by a third party: the uploader must then present that shared secret when
+assuming the role, so no other customer of theirs can use the role by knowing its ARN.
+The uploader calls `sts:AssumeRole` with its own AWS credentials and uses the temporary
+credentials it gets back — in rclone, `env_auth` with the assumed credentials in the
+environment, or any SDK's standard assume-role provider. This is the better option when
+the uploader itself runs on AWS, and unnecessary complexity when it runs on a church
+office PC.
 
 ## Georg-side configuration
 

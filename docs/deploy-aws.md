@@ -240,8 +240,10 @@ Off by default; existing stacks are unchanged. With `EnableS3Ingest=true` the st
   Georg never deletes them; the retention expiry is the only deletion.
 - **An uploader IAM user** (write-only under `incoming/`, no access key — an admin
   creates one in the console and hands it to the church) and instance-role read access
-  to the bucket. A cross-account role is the alternative for an uploader running in
-  another AWS account; both are documented in docs/s3-ingest.md.
+  to the bucket. With `UploaderAccountId` set (optionally `UploaderExternalId`), the
+  stack instead also creates an **assumable cross-account role** with the same policy —
+  the keyless alternative for an uploader running in another AWS account. Both
+  credential paths are documented in docs/s3-ingest.md.
 - **A bucket notification** that invokes the wake Lambda when an object whose key ends
   with `_complete` is created under `incoming/`: a finished upload starts the instance
   hours after it began, without keeping it running while a slow upload trickles in.
