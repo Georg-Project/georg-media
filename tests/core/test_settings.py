@@ -45,6 +45,7 @@ def test_invalid_override_is_refused(tmp_path: Path) -> None:
         apply_overrides(config(tmp_path), {"retention.days": -1})
     with pytest.raises(ConfigError, match="unknown setting"):
         apply_overrides(config(tmp_path), {"review.nope": True})
+    assert apply_overrides(config(tmp_path), {"renditions.sermon.sample_rate": 0})
     with pytest.raises(ConfigError, match="sample_rate"):
         apply_overrides(config(tmp_path), {"renditions.sermon.sample_rate": 12345})
 

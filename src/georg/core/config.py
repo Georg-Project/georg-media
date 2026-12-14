@@ -46,6 +46,7 @@ class RenditionSpec(_Section):
     span: Literal["service", "sermon"]
     channels: Literal[1, 2] = 1
     sample_rate: int = 44100
+    """Output sample rate; 0 lets FFmpeg choose a rate the MP3 encoder supports."""
     bitrate_kbps: int | None = None
     """Constant bitrate; mutually exclusive with `vbr_quality`."""
     vbr_quality: int | None = Field(default=None, ge=0, le=9)
@@ -53,9 +54,9 @@ class RenditionSpec(_Section):
     @field_validator("sample_rate")
     @classmethod
     def _mp3_sample_rate(cls, value: int) -> int:
-        if value not in MP3_SAMPLE_RATES:
+        if value != 0 and value not in MP3_SAMPLE_RATES:
             rates = ", ".join(str(rate) for rate in sorted(MP3_SAMPLE_RATES))
-            raise ValueError(f"sample_rate must be one of {rates} for MP3 encoding")
+            raise ValueError(f"sample_rate must be 0 (automatic) or one of {rates}")
         return value
 
     @model_validator(mode="after")
