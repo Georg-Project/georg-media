@@ -115,6 +115,57 @@ def test_relabels_ina_noise_to_music(tmp_path: Path) -> None:
     ]
 
 
+def test_music_start_moves_back_over_quiet_prelude(tmp_path: Path) -> None:
+    """Chatter, then a soft prelude ina still calls noise, then music ina hears."""
+    ina = FakeSegmenter([("noise", 0.0, 40.0), ("music", 40.0, 50.0)])
+    # Frames 0-4 stray music, 5-59 chatter, 60-63 too quiet to score, 64+ music:
+    # under half the noise segment is music, so only its end becomes music.
+    rows = (
+        [row({MUSIC: 0.9})] * 5
+        + [row({SPEECH: 0.9})] * 55
+        + [row({BARK: 0.05})] * 4
+        + [row({MUSIC: 0.9})] * 50
+    )
+    c, _ = classifier(ina, FakeYamnet([rows]), yamnet={"majority_frames": 1})
+    assert spans(c.classify(tone(tmp_path / "a.flac", 50))) == [
+        ("noise", 0, 60 * yamnet.HOP_MS),
+        ("music", 60 * yamnet.HOP_MS, 50000),
+    ]
+
+
+def test_music_lead_in_options() -> None:
+    from georg.modules.processors.classify.ina_yamnet import extend_music_lead_ins
+
+    hop = yamnet.HOP_MS
+    frames: list[SegmentLabel] = (
+        ["speech"] * 10 + ["noise"] * 3 + ["music", "speech"] * 3 + ["music"]
+    )
+    raw: list[tuple[SegmentLabel, int, int]] = [("noise", 0, 20 * hop), ("music", 20 * hop, 20000)]
+
+    def moved(cut: int) -> list[tuple[SegmentLabel, int, int]]:
+        return [("noise", 0, cut), ("music", cut, 20 * hop), ("music", 20 * hop, 20000)]
+
+    assert extend_music_lead_ins(raw, frames, 1, 8) == moved(10 * hop)
+    assert extend_music_lead_ins(raw, frames, 0, 8) == moved(19 * hop)
+    assert extend_music_lead_ins(raw, frames, 1, 0) == moved(13 * hop)
+    assert extend_music_lead_ins(raw, ["speech"] * 20, 2, 8) == raw
+    assert extend_music_lead_ins(raw, frames, 1, 8, min_frames=4) == moved(10 * hop)
+    assert extend_music_lead_ins(raw, frames, 1, 8, min_frames=5) == raw
+
+
+def test_patch_straddling_music_start_is_not_a_lead_in() -> None:
+    """A brief clip after the service: one crossing patch must not stretch it."""
+    from georg.modules.processors.classify.ina_yamnet import extend_music_lead_ins
+
+    hop = yamnet.HOP_MS
+    frames: list[SegmentLabel] = ["noise"] * 18 + ["music"] * 2 + ["music"] * 4
+    raw: list[tuple[SegmentLabel, int, int]] = [
+        ("noise", 0, 20 * hop),
+        ("music", 20 * hop, 24 * hop),
+    ]
+    assert extend_music_lead_ins(raw, frames, 2, 8, min_frames=4) == raw
+
+
 def test_noise_scoring_as_speech_stays_noise(tmp_path: Path) -> None:
     """Congregation chatter: ina says noise, YAMNet says speech -> stays noise."""
     ina = FakeSegmenter([("music", 0.0, 5.0), ("noise", 5.0, 15.0)])
