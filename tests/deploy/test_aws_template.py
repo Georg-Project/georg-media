@@ -110,11 +110,18 @@ def test_instance_role_permissions(template: dict[str, Any]) -> None:
         s["Action"] for s in statements if isinstance(s.get("Action"), str)
     }
     assert {"ssm:GetParametersByPath", "s3:PutObject", "ses:SendRawEmail"} <= actions
-    (dns,) = [s for s in statements if "Fn::If" in s]
-    condition, allowed, otherwise = dns["Fn::If"]
-    assert condition == "HasDns"
-    assert allowed["Action"] == "route53:ChangeResourceRecordSets"
-    assert otherwise == {"Ref": "AWS::NoValue"}
+    conditional = [s["Fn::If"] for s in statements if "Fn::If" in s]
+    by_condition = {}
+    for condition, allowed, otherwise in conditional:
+        by_condition.setdefault(condition, []).append(allowed)
+        assert otherwise == {"Ref": "AWS::NoValue"}
+    (dns,) = by_condition["HasDns"]
+    assert dns["Action"] == "route53:ChangeResourceRecordSets"
+    ingest = by_condition["HasIngest"]
+    assert {tuple(sorted(s["Action"])) for s in ingest} == {
+        ("s3:GetBucketLocation", "s3:ListBucket"),
+        ("s3:GetObject",),
+    }
     for s in statements:
         if "Action" in s:
             assert s["Resource"] != "*", s

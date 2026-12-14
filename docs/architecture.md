@@ -45,7 +45,7 @@ Key structural rules:
 | `publish` | Publication records, idempotency, invoking outputs, retry | Decide *what* is approved |
 | `media` | FFmpeg/ffprobe wrapper (probe, extract, cut, fade, loudnorm, encode, tag) | — |
 | `llm` | Thin provider-neutral chat/completion client used by formatter + metadata modules | — |
-| `modules/inputs/*` | `google_drive` (first), `upload`, `local_dir`; later `youtube`, `s3` | — |
+| `modules/inputs/*` | `google_drive` (first), `upload`, `local_dir`, `s3`; later `youtube` | — |
 | `modules/processors/*` | `classify` (audio state segmentation), `detect` (sermon boundaries), `transcribe`, `format`, `metadata` | — |
 | `modules/outputs/*` | `wordpress` (first), later `s3_podcast`, `filesystem` | — |
 | `web` | FastAPI app: server-rendered Jinja2 + htmx pages, JSON API, auth, audio streaming | Run long work inline (enqueues jobs) |
@@ -305,7 +305,7 @@ Verified against the Church Content 2.7 plugin source and the live site (WordPre
 ├── src/georg/
 │   ├── core/  db/  storage/  jobs/  pipeline/  review/  publish/  media/  llm/
 │   ├── modules/
-│   │   ├── inputs/      google_drive.py  upload.py  local_dir.py
+│   │   ├── inputs/      google_drive.py  upload.py  local_dir.py  s3.py
 │   │   ├── processors/  classify/  detect/  transcribe/  format/  metadata/
 │   │   └── outputs/     wordpress/  (+ wordpress-plugin/ companion PHP plugin, see §5.4)
 │   ├── web/             app.py  routes/  templates/  static/

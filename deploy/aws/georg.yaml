@@ -28,6 +28,8 @@ Metadata:
           - SnapshotSchedule
           - SnapshotRetainCount
           - BackupNoncurrentDays
+      - Label: { default: S3 ingest }
+        Parameters: [EnableS3Ingest, IngestRetentionDays]
 
 Parameters:
   InstanceType:
@@ -123,9 +125,25 @@ Parameters:
     Default: 90
     MinValue: 1
     Description: Days to keep superseded object versions in the backup bucket.
+  EnableS3Ingest:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: >-
+      Create the ingest bucket, uploader user and wake trigger churches upload
+      recordings into (docs/s3-ingest.md). Off by default; existing stacks are
+      unchanged.
+  IngestRetentionDays:
+    Type: Number
+    Default: 60
+    MinValue: 1
+    Description: >-
+      Days uploads stay in the ingest bucket before the lifecycle rule deletes
+      them. Georg never deletes them itself.
 
 Conditions:
   HasDns: !Not [!Equals [!Ref HostedZoneId, ""]]
+  HasIngest: !Equals [!Ref EnableS3Ingest, "true"]
   HasCertificate: !Not [!Equals [!Ref CertificateArn, ""]]
 
 Resources:
@@ -201,6 +219,20 @@ Resources:
                 Effect: Allow
                 Action: [s3:GetObject, s3:PutObject, s3:DeleteObject]
                 Resource: !Sub "${BackupBucket.Arn}/*"
+              - !If
+                - HasIngest
+                - Sid: IngestBucketList
+                  Effect: Allow
+                  Action: [s3:ListBucket, s3:GetBucketLocation]
+                  Resource: !Sub arn:${AWS::Partition}:s3:::georg-ingest-${AWS::AccountId}-${AWS::Region}
+                - !Ref AWS::NoValue
+              - !If
+                - HasIngest
+                - Sid: IngestBucketRead
+                  Effect: Allow
+                  Action: [s3:GetObject]
+                  Resource: !Sub arn:${AWS::Partition}:s3:::georg-ingest-${AWS::AccountId}-${AWS::Region}/*
+                - !Ref AWS::NoValue
               - Sid: SendMail
                 Effect: Allow
                 Action: [ses:SendEmail, ses:SendRawEmail]
@@ -324,6 +356,107 @@ Resources:
       VolumeId: !Ref DataVolume
       Device: /dev/sdf
 
+  # The ingest bucket has a predictable, account-unique name so the Lambda
+  # permission can name its ARN without referencing the bucket: that breaks the
+  # circular dependency between the bucket's notification configuration, the
+  # permission, and the bucket. The bucket itself DependsOn the permission,
+  # which must exist before the notification can be saved.
+  IngestBucket:
+    Type: AWS::S3::Bucket
+    Condition: HasIngest
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    DependsOn: WakeS3Permission
+    Properties:
+      BucketName: !Sub georg-ingest-${AWS::AccountId}-${AWS::Region}
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+            BucketKeyEnabled: true
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-incoming
+            Status: Enabled
+            Prefix: incoming/
+            ExpirationInDays: !Ref IngestRetentionDays
+          - Id: abort-incomplete-multipart
+            Status: Enabled
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 7 }
+      NotificationConfiguration:
+        LambdaConfigurations:
+          - Event: s3:ObjectCreated:Put
+            Function: !GetAtt WakeFunction.Arn
+            Filter:
+              S3Key:
+                Rules:
+                  - { Name: prefix, Value: incoming/ }
+                  - { Name: suffix, Value: _complete }
+          - Event: s3:ObjectCreated:CompleteMultipartUpload
+            Function: !GetAtt WakeFunction.Arn
+            Filter:
+              S3Key:
+                Rules:
+                  - { Name: prefix, Value: incoming/ }
+                  - { Name: suffix, Value: _complete }
+      Tags: [{ Key: application, Value: georg }]
+
+  IngestBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Condition: HasIngest
+    Properties:
+      Bucket: !Ref IngestBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - !Sub arn:${AWS::Partition}:s3:::georg-ingest-${AWS::AccountId}-${AWS::Region}
+              - !Sub arn:${AWS::Partition}:s3:::georg-ingest-${AWS::AccountId}-${AWS::Region}/*
+            Condition: { Bool: { aws:SecureTransport: "false" } }
+
+  # The uploader can write only under incoming/: enough for a resumable multipart
+  # upload, nothing more. No access key is created here; an admin creates one in
+  # the console and hands it to the church. No GetObject, no DeleteObject.
+  IngestUploader:
+    Type: AWS::IAM::User
+    Condition: HasIngest
+    Properties:
+      Policies:
+        - PolicyName: georg-ingest-upload
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: WriteIncoming
+                Effect: Allow
+                Action: [s3:PutObject, s3:AbortMultipartUpload, s3:ListMultipartUploadParts]
+                Resource: !Sub arn:${AWS::Partition}:s3:::georg-ingest-${AWS::AccountId}-${AWS::Region}/incoming/*
+              - Sid: ListIncoming
+                Effect: Allow
+                Action: [s3:ListBucket, s3:ListBucketMultipartUploads]
+                Resource: !Sub arn:${AWS::Partition}:s3:::georg-ingest-${AWS::AccountId}-${AWS::Region}
+                Condition:
+                  StringLike: { s3:prefix: ["incoming", "incoming/*"] }
+
+  WakeS3Permission:
+    Type: AWS::Lambda::Permission
+    Condition: HasIngest
+    Properties:
+      FunctionName: !Ref WakeFunction
+      Action: lambda:InvokeFunction
+      Principal: s3.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub arn:${AWS::Partition}:s3:::georg-ingest-${AWS::AccountId}-${AWS::Region}
+
   SnapshotRole:
     Type: AWS::IAM::Role
     Properties:
@@ -429,17 +562,20 @@ Resources:
         # Copy of deploy/aws/wake/index.py (tests/deploy checks they match).
         ZipFile: |
           # SPDX-License-Identifier: AGPL-3.0-only
-          """Wake origin (Lambda function URL): start the Georg instance, then keep reloading.
+          """Wake origin (Lambda function URL) and S3 ingest trigger: start the Georg instance.
 
           CloudFront serves this page as its custom error response when the instance
           does not answer, at the original URL, so the meta-refresh reloads the page the
           browser asked for. This page never redirects: it starts the instance if needed
           and reloads until the instance origin answers and CloudFront stops serving it.
           The health check uses ORIGIN_URL (the origin hostname, which resolves only
-          while the instance is running). Inlined into deploy/aws/georg.yaml; keep under 4096 chars.
+          while the instance is running). S3 event notifications (an upload's done marker)
+          skip the page and the probe: they only start the instance and return a small
+          JSON body. Inlined into deploy/aws/georg.yaml; keep under 4096 chars.
           """
 
           import html
+          import json
           import os
           import urllib.request
 
@@ -467,6 +603,21 @@ Resources:
               }
 
 
+          def s3_event(event):
+              records = event.get("Records") if isinstance(event, dict) else None
+              return bool(records) and all(
+                  r.get("eventSource") == "aws:s3" for r in records if isinstance(r, dict)
+              )
+
+
+          def answer(message, started):
+              return {
+                  "statusCode": 200,
+                  "headers": {"Content-Type": "application/json"},
+                  "body": json.dumps({"message": message, "started": started}),
+              }
+
+
           def handler(event, context, ec2=None, probe=healthy):
               instance_id = os.environ["INSTANCE_ID"]
               origin_url = os.environ["ORIGIN_URL"].rstrip("/")
@@ -474,19 +625,25 @@ Resources:
                   import boto3
 
                   ec2 = boto3.client("ec2")
+              by_upload = s3_event(event)
               reservations = ec2.describe_instances(InstanceIds=[instance_id])["Reservations"]
               state = reservations[0]["Instances"][0]["State"]["Name"]
               if state == "stopped":
                   ec2.start_instances(InstanceIds=[instance_id])
-                  return page(STARTING)
+                  return answer("started", True) if by_upload else page(STARTING)
               if state == "pending":
-                  return page(STARTING)
+                  return answer("starting", False) if by_upload else page(STARTING)
               if state == "running":
+                  if by_upload:
+                      return answer("already running", False)
                   if probe(origin_url):
                       return page("Georg is up; reloading to hand you over to it.")
                   return page(STARTING)
               if state == "stopping":
-                  return page("Georg is shutting down after being idle; it will start again shortly.")
+                  message = "Georg is shutting down after being idle; it will start again shortly."
+                  return answer("stopping", False) if by_upload else page(message)
+              if by_upload:
+                  return answer(f"cannot start (state: {state})", False)
               return page(f"Georg cannot be started (instance state: {state}).", 503)
   WakeLogGroup:
     Type: AWS::Logs::LogGroup
@@ -613,3 +770,10 @@ Outputs:
     Value: !Ref BackupBucket
   DataVolumeId:
     Value: !Ref DataVolume
+  IngestBucket:
+    Condition: HasIngest
+    Value: !Sub georg-ingest-${AWS::AccountId}-${AWS::Region}
+  IngestUploaderUser:
+    Condition: HasIngest
+    Description: Create an access key for this user in the console and give it to the church.
+    Value: !Ref IngestUploader

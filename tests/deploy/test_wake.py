@@ -88,3 +88,37 @@ def test_terminated_instance_is_an_error() -> None:
 
 def test_healthy_probe_handles_connection_errors() -> None:
     assert wake.healthy("http://127.0.0.1:9", timeout=0.5) is False
+
+
+def _s3_event() -> dict[str, Any]:
+    return {
+        "Records": [
+            {
+                "eventSource": "aws:s3",
+                "s3": {
+                    "bucket": {"name": "georg-ingest-test"},
+                    "object": {"key": "incoming/SPX 12.20.26/_complete"},
+                },
+            }
+        ]
+    }
+
+
+def test_s3_event_starts_stopped_instance_without_probing() -> None:
+    ec2 = FakeEc2("stopped")
+    result = _call(ec2, **_s3_event())
+    assert ec2.started == [["i-0123"]]
+    assert result["headers"]["Content-Type"] == "application/json"
+    assert '"started": true' in result["body"]
+
+
+def test_s3_event_on_running_instance_does_not_probe() -> None:
+    ec2 = FakeEc2("running")
+    result = _call(ec2, healthy=False, **_s3_event())
+    assert ec2.started == []
+    assert "already running" in result["body"]
+
+
+def test_s3_event_on_pending_instance_reports_starting() -> None:
+    result = _call(FakeEc2("pending"), **_s3_event())
+    assert "starting" in result["body"]

@@ -1,15 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Wake origin (Lambda function URL): start the Georg instance, then keep reloading.
+"""Wake origin (Lambda function URL) and S3 ingest trigger: start the Georg instance.
 
 CloudFront serves this page as its custom error response when the instance
 does not answer, at the original URL, so the meta-refresh reloads the page the
 browser asked for. This page never redirects: it starts the instance if needed
 and reloads until the instance origin answers and CloudFront stops serving it.
 The health check uses ORIGIN_URL (the origin hostname, which resolves only
-while the instance is running). Inlined into deploy/aws/georg.yaml; keep under 4096 chars.
+while the instance is running). S3 event notifications (an upload's done marker)
+skip the page and the probe: they only start the instance and return a small
+JSON body. Inlined into deploy/aws/georg.yaml; keep under 4096 chars.
 """
 
 import html
+import json
 import os
 import urllib.request
 
@@ -37,6 +40,21 @@ def page(message, status=200):
     }
 
 
+def s3_event(event):
+    records = event.get("Records") if isinstance(event, dict) else None
+    return bool(records) and all(
+        r.get("eventSource") == "aws:s3" for r in records if isinstance(r, dict)
+    )
+
+
+def answer(message, started):
+    return {
+        "statusCode": 200,
+        "headers": {"Content-Type": "application/json"},
+        "body": json.dumps({"message": message, "started": started}),
+    }
+
+
 def handler(event, context, ec2=None, probe=healthy):
     instance_id = os.environ["INSTANCE_ID"]
     origin_url = os.environ["ORIGIN_URL"].rstrip("/")
@@ -44,17 +62,23 @@ def handler(event, context, ec2=None, probe=healthy):
         import boto3
 
         ec2 = boto3.client("ec2")
+    by_upload = s3_event(event)
     reservations = ec2.describe_instances(InstanceIds=[instance_id])["Reservations"]
     state = reservations[0]["Instances"][0]["State"]["Name"]
     if state == "stopped":
         ec2.start_instances(InstanceIds=[instance_id])
-        return page(STARTING)
+        return answer("started", True) if by_upload else page(STARTING)
     if state == "pending":
-        return page(STARTING)
+        return answer("starting", False) if by_upload else page(STARTING)
     if state == "running":
+        if by_upload:
+            return answer("already running", False)
         if probe(origin_url):
             return page("Georg is up; reloading to hand you over to it.")
         return page(STARTING)
     if state == "stopping":
-        return page("Georg is shutting down after being idle; it will start again shortly.")
+        message = "Georg is shutting down after being idle; it will start again shortly."
+        return answer("stopping", False) if by_upload else page(message)
+    if by_upload:
+        return answer(f"cannot start (state: {state})", False)
     return page(f"Georg cannot be started (instance state: {state}).", 503)
