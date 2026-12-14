@@ -232,10 +232,11 @@ and no "Sign in with WordPress" button.
    Users page.
 6. Sign-out ends the Georg session and, for a session that came from WordPress
    sign-in, redirects the browser to `admin-post.php?action=georg_sign_out` with a
-   short-lived Georg-signed assertion whose audience is `georg_sign_out` and whose
-   return is `<georg base URL>/logged-out`. The bridge verifies the signature,
-   expiry, audience and return URL; only then does it call `wp_logout()` and send the
-   browser back to Georg. `/logged-out` is reachable without a session and says the
+   short-lived Georg-signed assertion whose audience is `georg_sign_out`, whose
+   WordPress user id is the user whose session began the sign-in, and whose return is
+   `<georg base URL>/logged-out`. The bridge verifies the signature,
+   expiry, audience, user and return URL; only then does it call `wp_logout()` and
+   send the browser back to Georg. `/logged-out` is reachable without a session and says the
    browser is signed out of both Georg and the website. An invalid or expired
    sign-out assertion never ends the WordPress session; the bridge shows an error
    with a plain link to `wp-login.php?action=logout`.

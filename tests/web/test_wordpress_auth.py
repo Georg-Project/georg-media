@@ -128,6 +128,7 @@ def test_sign_out_url_roundtrip() -> None:
         return_url="https://georg.example.org/logged-out",
         key_id="test-key",
         secret=SECRET,
+        wp_user_id=7,
         now=1_700_000_000,
     )
     parts = urlsplit(url)
@@ -139,6 +140,7 @@ def test_sign_out_url_roundtrip() -> None:
     )
     assert payload["aud"] == "georg_sign_out"
     assert payload["return"] == "https://georg.example.org/logged-out"
+    assert payload["wp_user_id"] == 7
     assert payload["exp"] - payload["iat"] == 60
 
 
@@ -286,6 +288,7 @@ def test_logout_redirects_wordpress_session_to_bridge(client: TestClient) -> Non
     assertion = parse_qs(urlsplit(location).query)["assertion"][0]
     payload = verify_sign_out_assertion(assertion, key_id="test-key", secret=SECRET)
     assert payload["return"] == "http://testserver/logged-out"
+    assert payload["wp_user_id"] == 7
     assert client.get("/", follow_redirects=False).status_code == 303
 
 

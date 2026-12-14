@@ -54,6 +54,7 @@ function georg_signout_payload( $overrides = array() ) {
 			'iat'    => 1700000000,
 			'exp'    => 1700000060,
 			'return' => 'https://georg.example.org/logged-out',
+			'wp_user_id' => 7,
 			'jti'    => 'unique-value-1234567',
 		),
 		$overrides
@@ -61,9 +62,9 @@ function georg_signout_payload( $overrides = array() ) {
 }
 
 $assertion = georg_bridge_auth_sign( georg_signout_payload(), 'test-key', $georg_keys );
-$result    = georg_bridge_sign_out_verify( $assertion, $georg_keys, $georg_now );
-georg_check( true === $result['ok'], 'valid sign-out assertion verifies' );
-georg_check( 'https://georg.example.org/logged-out' === $result['payload']['return'], 'return URL round-trips' );
+$valid_result = georg_bridge_sign_out_verify( $assertion, $georg_keys, $georg_now );
+georg_check( true === $valid_result['ok'], 'valid sign-out assertion verifies' );
+georg_check( 'https://georg.example.org/logged-out' === $valid_result['payload']['return'], 'return URL round-trips' );
 
 $expired = georg_bridge_auth_sign( georg_signout_payload( array( 'iat' => $georg_now - 120, 'exp' => $georg_now - 60 ) ), 'test-key', $georg_keys );
 $result  = georg_bridge_sign_out_verify( $expired, $georg_keys, $georg_now );
@@ -77,6 +78,9 @@ $bad_return = georg_bridge_auth_sign( georg_signout_payload( array( 'return' => 
 georg_check( false === georg_bridge_sign_out_verify( $bad_return, $georg_keys, $georg_now )['ok'], 'foreign return URL rejected' );
 $bad_return = georg_bridge_auth_sign( georg_signout_payload( array( 'return' => 'https://georg.example.org.evil/logged-out' ) ), 'test-key', $georg_keys );
 georg_check( false === georg_bridge_sign_out_verify( $bad_return, $georg_keys, $georg_now )['ok'], 'lookalike return host rejected' );
+
+georg_check( true === georg_bridge_sign_out_user_matches( $valid_result['payload'], 7 ), 'matching WordPress user accepted' );
+georg_check( false === georg_bridge_sign_out_user_matches( $valid_result['payload'], 8 ), 'different WordPress user rejected' );
 
 list( $payload_b64, $signature ) = explode( '.', $assertion );
 georg_check( false === georg_bridge_sign_out_verify( $payload_b64 . '.' . strrev( $signature ), $georg_keys, $georg_now )['ok'], 'bad signature rejected' );

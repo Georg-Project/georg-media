@@ -151,6 +151,10 @@ function georg_bridge_auth_verify( $assertion, $keys, $now, $audience = 'georg_s
 			return $invalid;
 		}
 	}
+	if ( 'georg_sign_out' === $payload['aud']
+		&& ( ! isset( $payload['wp_user_id'] ) || ! is_int( $payload['wp_user_id'] ) ) ) {
+		return $invalid;
+	}
 	if ( strlen( $payload['jti'] ) < 16 ) {
 		return $invalid;
 	}

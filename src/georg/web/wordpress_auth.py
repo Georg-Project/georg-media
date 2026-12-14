@@ -19,6 +19,7 @@ AUTH_LIFETIME = 60
 AUTH_STATE = "wordpress_auth_state"
 AUTH_USED = "wordpress_auth_used"
 AUTH_ROLE = "wordpress_role"
+AUTH_WP_USER = "wordpress_user_id"
 AUTH_CHECKED = "wordpress_role_checked"
 
 
@@ -134,6 +135,8 @@ def verify_sign_out_assertion(
             raise ValueError("invalid assertion times")
         if not isinstance(payload.get("return"), str) or not isinstance(payload.get("jti"), str):
             raise ValueError("invalid assertion fields")
+        if not isinstance(payload.get("wp_user_id"), int):
+            raise ValueError("invalid assertion user")
         current = int(time.time()) if now is None else now
         if payload["exp"] <= current or payload["exp"] - payload["iat"] > AUTH_LIFETIME + 5:
             raise ValueError("assertion expired")
@@ -169,6 +172,7 @@ def sign_out_url(
     return_url: str,
     key_id: str,
     secret: str,
+    wp_user_id: int,
     now: int | None = None,
 ) -> str:
     """Build the bridge's browser sign-out URL with a short-lived signed request."""
@@ -179,6 +183,7 @@ def sign_out_url(
             "iat": issued,
             "exp": issued + AUTH_LIFETIME,
             "return": return_url,
+            "wp_user_id": wp_user_id,
             "jti": secrets.token_urlsafe(16),
         },
         key_id=key_id,

@@ -307,6 +307,17 @@ function georg_bridge_sign_out_verify( $assertion, $keys, $now ) {
 }
 
 /**
+ * Whether a verified sign-out payload names the currently logged-in WordPress user.
+ *
+ * @param array $payload         Verified sign-out payload.
+ * @param int   $current_user_id Current WordPress user id.
+ * @return bool
+ */
+function georg_bridge_sign_out_user_matches( $payload, $current_user_id ) {
+	return isset( $payload['wp_user_id'] ) && is_int( $payload['wp_user_id'] ) && $payload['wp_user_id'] === (int) $current_user_id;
+}
+
+/**
  * Shows the sign-out failure page. WordPress stays logged in on this path.
  */
 function georg_bridge_sign_out_error() {
@@ -334,6 +345,9 @@ function georg_bridge_sign_out() {
 		georg_bridge_sign_out_error();
 	}
 	if ( is_user_logged_in() ) {
+		if ( ! georg_bridge_sign_out_user_matches( $result['payload'], get_current_user_id() ) ) {
+			georg_bridge_sign_out_error();
+		}
 		wp_logout();
 	}
 	wp_redirect( $result['payload']['return'] );

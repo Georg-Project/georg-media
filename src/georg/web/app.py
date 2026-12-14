@@ -73,6 +73,7 @@ from georg.web.wordpress_auth import (
     AUTH_CHECKED,
     AUTH_ROLE,
     AUTH_STATE,
+    AUTH_WP_USER,
     new_state,
     sign_in_url,
     sign_out_url,
@@ -465,6 +466,7 @@ def create_app(
                 raise ValueError("assertion already used") from None
             log_in(request, user_id)
             request.session[AUTH_ROLE] = parsed.role
+            request.session[AUTH_WP_USER] = parsed.wp_user_id
             request.session[AUTH_CHECKED] = int(time.time())
             return _redirect(safe_next(next_target if isinstance(next_target, str) else "/"))
         except ValueError as exc:
@@ -523,11 +525,10 @@ def create_app(
     @app.post("/logout")
     def logout(request: Request) -> Response:
         auth = config.wordpress_auth
-        wordpress_session = isinstance(
-            request.session.get(AUTH_ROLE), str
-        ) and not request.session.get(SESSION_BREAK_GLASS)
+        wp_user_id = request.session.get(AUTH_WP_USER)
+        break_glass = bool(request.session.get(SESSION_BREAK_GLASS))
         request.session.clear()
-        if auth is not None and auth.enabled and wordpress_session:
+        if auth is not None and auth.enabled and isinstance(wp_user_id, int) and not break_glass:
             from georg.core.config import resolve_secret
 
             base = config.review.base_url or str(request.base_url).rstrip("/")
@@ -537,6 +538,7 @@ def create_app(
                     return_url=base.rstrip("/") + "/logged-out",
                     key_id=auth.key_id,
                     secret=resolve_secret(auth.key),
+                    wp_user_id=wp_user_id,
                 )
             )
         return render(
