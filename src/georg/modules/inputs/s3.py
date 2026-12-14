@@ -2,7 +2,7 @@
 """`InputSource` for recordings uploaded to an S3 bucket, e.g. by a church's uploader.
 
 Under `prefix` (default "incoming/") the bucket holds one key prefix ("folder") per
-service, named like "SPX 12.20.26" (see `georg.service_folders`). Every object in a
+service, named like "2026-12-20" (see `georg.service_folders`). Every object in a
 folder whose name ends in a video extension is one part of the recording, ordered by
 key name; other objects are companion documents (`hints["documents"]`). A folder is
 reported only once it is complete: with `require_marker` (the default) it must contain
@@ -55,9 +55,9 @@ class S3InputOptions(BaseModel):
     region: str | None = None
     endpoint_url: str | None = None
     """For S3-compatible storage; omit for AWS S3."""
-    folder_pattern: str = "SPX *"
+    folder_pattern: str = "????-??-??*"
     """Shell-style pattern for service folder names."""
-    date_format: str = "%m.%d.%y"
+    date_format: str = "%Y-%m-%d"
     """`strptime` format of the date that follows the pattern's literal prefix."""
     video_extensions: tuple[str, ...] = ("mp4", "mkv", "mov", "m4v")
     done_marker: str = "_complete"

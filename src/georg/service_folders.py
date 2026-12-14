@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Service-folder layout shared by folder-based inputs and archive outputs.
 
-A deployment keeps one subfolder per service (named like "SPX 11.01.26") under a
+A deployment keeps one subfolder per service (named like "2026-11-01") under a
 root folder and may later archive it into a year folder ("Services 2026") that
 also lives under the root. `ServiceFolderLayout` knows that naming and how to
 find or create a service's folder; a storage backend only implements the small
@@ -25,7 +25,7 @@ TEMPLATE_FIELDS = frozenset({"date", "mmddyy", "yyyy", "yy", "mm", "dd"})
 
 
 def template_values(service_date: date) -> dict[str, str]:
-    """{date} is YYYY-MM-DD and {mmddyy} is MM.DD.YY (the "SPX 11.01.26" style)."""
+    """{date} is YYYY-MM-DD and {mmddyy} is MM.DD.YY."""
     return {
         "date": service_date.isoformat(),
         "mmddyy": service_date.strftime("%m.%d.%y"),
@@ -120,13 +120,13 @@ class ServiceFolderLayout(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    folder_pattern: str = "SPX *"
+    folder_pattern: str = "????-??-??*"
     """Shell-style pattern for service folder names."""
-    date_format: str = "%m.%d.%y"
+    date_format: str = "%Y-%m-%d"
     """`strptime` format of the date after the pattern's literal prefix."""
     year_patterns: tuple[str, ...] = ("Services *",)
     """Patterns of top-level year folders to also look inside; empty disables it."""
-    service_template: str = "SPX {mmddyy}"
+    service_template: str = "{date}"
     """Name template used to locate or create a service's folder."""
     year_template: str = "Services {yyyy}"
     """Name template of the year folder a service date belongs to."""

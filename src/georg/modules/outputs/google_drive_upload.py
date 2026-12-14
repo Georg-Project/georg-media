@@ -65,7 +65,7 @@ class GoogleDriveUploadOptions(BaseModel):
     """Workspace user a service account impersonates (domain-wide delegation)."""
     filename: str = "{date}.mp3"
     subfolder: str | None = None
-    """Optional per-service subfolder of `folder_id`, e.g. "SPX {mmddyy}"."""
+    """Optional per-service subfolder of `folder_id`, e.g. "{date}"."""
     year_patterns: tuple[str, ...] = ("Services *",)
     """Top-level folders under `folder_id` the service subfolder may be archived into."""
     create_in: Literal["root", "year"] = "root"

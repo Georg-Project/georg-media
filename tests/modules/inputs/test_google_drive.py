@@ -49,23 +49,23 @@ def test_conforms_to_input_source(drive: FakeDrive) -> None:
 
 
 def test_folder_date_parsing() -> None:
+    assert folder_date("2026-11-01", "", "%Y-%m-%d") == date(2026, 11, 1)
+    assert folder_date("2026-10-25 Rally Day", "", "%Y-%m-%d") == date(2026, 10, 25)
     assert folder_date("SPX 11.01.26", "SPX ", "%m.%d.%y") == date(2026, 11, 1)
-    assert folder_date("SPX 10.25.26 (late)", "SPX ", "%m.%d.%y") == date(2026, 10, 25)
-    assert folder_date("SPX 2026-11-01", "SPX ", "%Y-%m-%d") == date(2026, 11, 1)
     assert folder_date("SPX notes", "SPX ", "%m.%d.%y") is None
-    assert folder_date("SPX 13.45.26", "SPX ", "%m.%d.%y") is None
+    assert folder_date("2026-13-45", "", "%Y-%m-%d") is None
 
 
 def test_discover_lists_complete_services_across_pages(drive: FakeDrive) -> None:
-    nov = service_folder(drive, "SPX 11.01.26", ("service.mp4", b"video"))
+    nov = service_folder(drive, "2026-11-01", ("service.mp4", b"video"))
     drive.add("2026-11-01_All_Saints__Day_-_DS1-Eric.docx", nov, b"doc", mime="application/msword")
     drive.add("bulletin.pdf", nov, b"pdf", mime="application/pdf")
     drive.folder("extras", nov)
-    service_folder(drive, "SPX 10.25.26", ("A.MOV", b"older"))
+    service_folder(drive, "2026-10-25", ("A.MOV", b"older"))
     service_folder(drive, "Choir rehearsal 11.01.26", ("x.mp4", b"x"))
-    service_folder(drive, "SPX misc", ("x.mp4", b"x"))
-    service_folder(drive, "SPX 11.08.26")
-    drive.add("SPX 11.15.26.mp4", ROOT, b"loose file, not a folder")
+    service_folder(drive, "2026-13-40", ("x.mp4", b"x"))
+    service_folder(drive, "2026-11-08")
+    drive.add("2026-11-15.mp4", ROOT, b"loose file, not a folder")
     drive.page_size = 2
 
     items = list(make_input(drive).discover(None))
@@ -73,7 +73,7 @@ def test_discover_lists_complete_services_across_pages(drive: FakeDrive) -> None
     assert [i.service_date for i in items] == [date(2026, 10, 25), date(2026, 11, 1)]
     item = items[1]
     assert item.source_type == "google_drive" and item.source_ref == nov
-    assert item.title == "SPX 11.01.26"
+    assert item.title == "2026-11-01"
     assert item.url == f"https://drive.google.com/drive/folders/{nov}"
     assert item.hints["documents"] == ["2026-11-01_All_Saints__Day_-_DS1-Eric.docx", "bulletin.pdf"]
     (part,) = item.parts
@@ -87,38 +87,38 @@ def test_discover_lists_complete_services_across_pages(drive: FakeDrive) -> None
 
 
 def test_discover_finds_services_archived_into_year_folders(drive: FakeDrive) -> None:
-    service_folder(drive, "SPX 11.01.26", ("service.mp4", b"video"))
-    archived = drive.folder("SPX 10.25.26", drive.folder("Services 2026", ROOT).id)
+    service_folder(drive, "2026-11-01", ("service.mp4", b"video"))
+    archived = drive.folder("2026-10-25", drive.folder("Services 2026", ROOT).id)
     drive.add("a.mp4", archived.id, b"archived", modified=OLD)
-    old = drive.folder("SPX 12.28.25", drive.folder("Services 2025", ROOT).id)
+    old = drive.folder("2025-12-28", drive.folder("Services 2025", ROOT).id)
     drive.add("b.mp4", old.id, b"older", modified=OLD)
     drive.folder("Misc", ROOT)
     drive.folder("Assets Audio", ROOT)
     drive.folder("Services of interest", ROOT)  # no matching service folders inside
-    drive.add("SPX 11.08.26.mp4", ROOT, b"loose file, not a folder")
+    drive.add("2026-11-08.mp4", ROOT, b"loose file, not a folder")
 
     items = list(make_input(drive).discover(None))
 
-    assert [i.title for i in items] == ["SPX 12.28.25", "SPX 10.25.26", "SPX 11.01.26"]
+    assert [i.title for i in items] == ["2025-12-28", "2026-10-25", "2026-11-01"]
     assert items[1].source_ref == archived.id
     assert items[0].service_date == date(2025, 12, 28)
 
 
 def test_discover_year_patterns_disabled_or_custom(drive: FakeDrive) -> None:
     year = drive.folder("Services 2026", ROOT)
-    archived = drive.folder("SPX 10.25.26", year.id)
+    archived = drive.folder("2026-10-25", year.id)
     drive.add("a.mp4", archived.id, b"archived", modified=OLD)
     by_year = drive.folder("2026", ROOT)
-    other = drive.folder("SPX 11.01.26", by_year.id)
+    other = drive.folder("2026-11-01", by_year.id)
     drive.add("b.mp4", other.id, b"other scheme", modified=OLD)
 
     assert [i.title for i in make_input(drive, year_patterns=[]).discover(None)] == []
     custom = make_input(drive, year_patterns=["Services *", "20??"])
-    assert [i.title for i in custom.discover(None)] == ["SPX 10.25.26", "SPX 11.01.26"]
+    assert [i.title for i in custom.discover(None)] == ["2026-10-25", "2026-11-01"]
 
 
 def test_discover_orders_parts_by_name_then_created_time(drive: FakeDrive) -> None:
-    folder = drive.folder("SPX 11.01.26", ROOT)
+    folder = drive.folder("2026-11-01", ROOT)
     t = OLD - timedelta(hours=1)
     drive.add("service.mp4", folder.id, b"3", created=t + timedelta(minutes=30), modified=OLD)
     drive.add("restart.mp4", folder.id, b"2", created=t + timedelta(minutes=40), modified=OLD)
@@ -131,36 +131,36 @@ def test_discover_orders_parts_by_name_then_created_time(drive: FakeDrive) -> No
 
 
 def test_discover_skips_folders_still_uploading(drive: FakeDrive) -> None:
-    recent = service_folder(drive, "SPX 11.01.26", ("part1.mp4", b"done"))
+    recent = service_folder(drive, "2026-11-01", ("part1.mp4", b"done"))
     drive.add("part2.mp4", recent, b"growing", modified=NOW - timedelta(minutes=3))
-    no_size = drive.folder("SPX 11.08.26", ROOT)
+    no_size = drive.folder("2026-11-08", ROOT)
     drive.add("v.mp4", no_size.id, modified=OLD, has_size=False)
-    service_folder(drive, "SPX 11.15.26", ("v.mkv", b"ok"))
+    service_folder(drive, "2026-11-15", ("v.mkv", b"ok"))
     items = list(make_input(drive).discover(None))
-    assert [i.title for i in items] == ["SPX 11.15.26"]
+    assert [i.title for i in items] == ["2026-11-15"]
     assert [i.title for i in make_input(drive, stable_minutes=2).discover(None)] == [
-        "SPX 11.01.26",
-        "SPX 11.15.26",
+        "2026-11-01",
+        "2026-11-15",
     ]
 
 
 def test_discover_since_filters_year_folders(drive: FakeDrive) -> None:
-    service_folder(drive, "SPX 11.01.26", ("v.mp4", b"new"))
-    archived = drive.folder("SPX 10.25.26", drive.folder("Services 2026", ROOT).id)
+    service_folder(drive, "2026-11-01", ("v.mp4", b"new"))
+    archived = drive.folder("2026-10-25", drive.folder("Services 2026", ROOT).id)
     drive.add("a.mp4", archived.id, b"archived", modified=OLD)
-    old = drive.folder("SPX 12.28.25", drive.folder("Services 2025", ROOT).id)
+    old = drive.folder("2025-12-28", drive.folder("Services 2025", ROOT).id)
     drive.add("b.mp4", old.id, b"older", modified=OLD)
 
     since = datetime(2026, 11, 1, tzinfo=UTC)
-    assert [i.title for i in make_input(drive).discover(since)] == ["SPX 11.01.26"]
+    assert [i.title for i in make_input(drive).discover(since)] == ["2026-11-01"]
 
 
 def test_discover_since_and_custom_naming(drive: FakeDrive) -> None:
-    service_folder(drive, "SPX 10.25.26", ("v.mp4", b"a"))
-    service_folder(drive, "SPX 11.01.26", ("v.mp4", b"b"))
+    service_folder(drive, "2026-10-25", ("v.mp4", b"a"))
+    service_folder(drive, "2026-11-01", ("v.mp4", b"b"))
     service_folder(drive, "Service 2026-11-08", ("v.webm", b"c"))
     since = datetime(2026, 11, 1, 9, 0, tzinfo=UTC)
-    assert [i.title for i in make_input(drive).discover(since)] == ["SPX 11.01.26"]
+    assert [i.title for i in make_input(drive).discover(since)] == ["2026-11-01"]
     custom = make_input(
         drive, folder_pattern="Service *", date_format="%Y-%m-%d", video_extensions=[".WEBM"]
     )
@@ -183,7 +183,7 @@ def test_invalid_options(drive: FakeDrive, options: dict[str, Any]) -> None:
 
 
 def discovered(drive: FakeDrive) -> SourceItem:
-    service_folder(drive, "SPX 11.01.26", ("b.mp4", b"second part"), ("a.mp4", b"first part"))
+    service_folder(drive, "2026-11-01", ("b.mp4", b"second part"), ("a.mp4", b"first part"))
     (item,) = make_input(drive).discover(None)
     return item
 
@@ -306,7 +306,7 @@ DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.docu
 
 
 def test_fetch_document_downloads_once_per_version(drive: FakeDrive, tmp_path: Path) -> None:
-    folder = service_folder(drive, "SPX 11.08.26", ("service.mp4", b"video"))
+    folder = service_folder(drive, "2026-11-08", ("service.mp4", b"video"))
     name = "2026-11-08_Twenty-third_Sunday_after_Trinity_-_DS1-Eric.docx"
     doc = drive.add(name, folder, b"docx bytes", mime=DOCX_MIME, modified=OLD)
     drive.add("Order of Service", folder, mime="application/vnd.google-apps.document")
@@ -333,7 +333,7 @@ class _BrokenTokens:
 
 def test_check_counts_the_folder_items(drive: FakeDrive) -> None:
     drive.folder("Recordings", id="check-root")
-    drive.folder("SPX 11.01.26", parent="check-root")
+    drive.folder("2026-11-01", parent="check-root")
     drive.add("notes.txt", "check-root", mime="text/plain")
     drive.add("deep.mp4", "elsewhere")
     result = make_input(drive, folder_id="check-root").check()
