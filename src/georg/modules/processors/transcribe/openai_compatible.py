@@ -14,7 +14,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from georg.core.config import RenditionSpec, resolve_secret
 from georg.core.errors import ConfigError, ModuleError
@@ -51,6 +51,15 @@ class TranscriberOptions(BaseModel):
     chunk_sample_rate: int = Field(default=16_000, gt=0)
     timeout_s: float = Field(default=600.0, gt=0)
     attempts: int = Field(default=3, ge=1)
+
+    @model_validator(mode="after")
+    def _chunk_exceeds_overlap(self) -> "TranscriberOptions":
+        chunk_ms = int(self.max_upload_bytes * _SIZE_MARGIN / (self.chunk_bitrate_kbps / 8))
+        if self.max_chunk_ms is not None:
+            chunk_ms = min(chunk_ms, self.max_chunk_ms)
+        if chunk_ms <= 2 * self.overlap_ms:
+            raise ValueError("chunk length must exceed twice overlap_ms")
+        return self
 
 
 def _ms(seconds: Any) -> int:
@@ -148,8 +157,6 @@ class OpenAICompatibleTranscriber:
         self._chunk_ms = int(opts.max_upload_bytes * _SIZE_MARGIN / (opts.chunk_bitrate_kbps / 8))
         if opts.max_chunk_ms is not None:
             self._chunk_ms = min(self._chunk_ms, opts.max_chunk_ms)
-        if self._chunk_ms <= 2 * opts.overlap_ms:
-            raise ConfigError("transcriber chunk length must exceed twice overlap_ms")
         self._url = opts.base_url.rstrip("/") + "/audio/transcriptions"
         self._provider = urlparse(opts.base_url).hostname or "openai_compatible"
         self._headers = {
