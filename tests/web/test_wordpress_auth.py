@@ -19,6 +19,7 @@ from georg.core.config import GeorgConfig
 from georg.db.engine import session_factory
 from georg.db.repositories import UserRepository
 from georg.web import create_app
+from georg.web.app import _csp_origin
 from georg.web.auth import hash_password
 from georg.web.wordpress_auth import (
     sign_in_url,
@@ -293,6 +294,12 @@ def test_logout_redirects_wordpress_session_to_bridge(client: TestClient) -> Non
     assert payload["return"] == "http://testserver/logged-out"
     assert payload["wp_user_id"] == 7
     assert client.get("/", follow_redirects=False).status_code == 303
+
+
+def test_csp_origin_keeps_ascii_hostname_hyphens() -> None:
+    assert _csp_origin("https://wp--staging.parish.example") == (
+        "https://wp--staging.parish.example"
+    )
 
 
 def test_unicode_wordpress_host_is_punycode_in_csp(engine: Engine, tmp_path: Path) -> None:

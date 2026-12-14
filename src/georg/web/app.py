@@ -154,9 +154,15 @@ def _csp_origin(url: str) -> str | None:
     if not site.scheme or site.hostname is None:
         return None
     try:
-        host = idna.encode(site.hostname, uts46=True).decode("ascii")
+        host = site.hostname.encode("ascii").decode("ascii")
+    except UnicodeEncodeError:
+        try:
+            host = idna.encode(site.hostname, uts46=True).decode("ascii")
+        except (UnicodeError, ValueError):
+            return None
+    try:
         port = site.port
-    except (UnicodeError, ValueError):
+    except ValueError:
         return None
     if ":" in host and not host.startswith("["):
         host = f"[{host}]"
