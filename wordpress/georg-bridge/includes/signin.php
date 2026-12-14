@@ -264,6 +264,7 @@ function georg_bridge_sign_in() {
 	$user = wp_get_current_user();
 	$now  = time();
 	$payload = array(
+		'aud'          => 'georg_sign_in',
 		'wp_user_id'   => (int) $user->ID,
 		'login'        => (string) $user->user_login,
 		'display_name' => (string) $user->display_name,
@@ -285,6 +286,75 @@ function georg_bridge_sign_in() {
 }
 add_action( 'admin_post_georg_sign_in', 'georg_bridge_sign_in' );
 add_action( 'admin_post_nopriv_georg_sign_in', 'georg_bridge_sign_in' );
+
+/**
+ * Verifies a Georg sign-out assertion and its return URL.
+ *
+ * @param string $assertion Assertion from Georg.
+ * @param array  $keys      Key id => raw secret bytes.
+ * @param int    $now       Current Unix time.
+ * @return array georg_bridge_auth_verify() result.
+ */
+function georg_bridge_sign_out_verify( $assertion, $keys, $now ) {
+	$result = georg_bridge_auth_verify( $assertion, $keys, $now, 'georg_sign_out' );
+	if ( ! $result['ok'] ) {
+		return $result;
+	}
+	if ( ! georg_bridge_valid_return( $result['payload']['return'] ) ) {
+		return array( 'ok' => false, 'error' => 'invalid return URL' );
+	}
+	return $result;
+}
+
+/**
+ * Whether a verified sign-out payload names the currently logged-in WordPress user.
+ *
+ * @param array $payload         Verified sign-out payload.
+ * @param int   $current_user_id Current WordPress user id.
+ * @return bool
+ */
+function georg_bridge_sign_out_user_matches( $payload, $current_user_id ) {
+	return isset( $payload['wp_user_id'] ) && is_int( $payload['wp_user_id'] ) && $payload['wp_user_id'] === (int) $current_user_id;
+}
+
+/**
+ * Shows the sign-out failure page. WordPress stays logged in on this path.
+ */
+function georg_bridge_sign_out_error() {
+	$login = site_url( 'wp-login.php?action=logout', 'login' );
+	wp_die(
+		esc_html__( 'The Georg sign-out request is invalid or expired.', 'georg-bridge' ) .
+		'<p><a href="' . esc_url( $login ) . '">' . esc_html__( 'Sign out of WordPress', 'georg-bridge' ) . '</a></p>',
+		'',
+		array( 'response' => 400 )
+	);
+}
+
+/**
+ * Browser sign-out for Georg: a valid signed request ends the WordPress session and
+ * returns the browser to Georg. No WordPress logout confirmation is shown on that path.
+ */
+function georg_bridge_sign_out() {
+	$keys = georg_bridge_keys();
+	if ( null === $keys || null === georg_bridge_georg_url() ) {
+		georg_bridge_sign_out_error();
+	}
+	$assertion = isset( $_GET['assertion'] ) ? sanitize_text_field( wp_unslash( $_GET['assertion'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+	$result    = georg_bridge_sign_out_verify( $assertion, $keys, time() );
+	if ( ! $result['ok'] ) {
+		georg_bridge_sign_out_error();
+	}
+	if ( is_user_logged_in() ) {
+		if ( ! georg_bridge_sign_out_user_matches( $result['payload'], get_current_user_id() ) ) {
+			georg_bridge_sign_out_error();
+		}
+		wp_logout();
+	}
+	wp_redirect( $result['payload']['return'] );
+	exit;
+}
+add_action( 'admin_post_georg_sign_out', 'georg_bridge_sign_out' );
+add_action( 'admin_post_nopriv_georg_sign_out', 'georg_bridge_sign_out' );
 
 /**
  * A user row for the signed users routes.

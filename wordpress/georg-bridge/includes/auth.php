@@ -1,13 +1,14 @@
 <?php
 // SPDX-License-Identifier: GPL-2.0-or-later
 /**
- * Sign-in assertions: short-lived, one-time, HMAC-SHA256-signed tokens the browser
- * carries from the WordPress site to Georg (docs/wordpress.md). Pure PHP with no
+ * Sign-in and sign-out assertions: short-lived, HMAC-SHA256-signed tokens the browser
+ * carries between the WordPress site and Georg (docs/wordpress.md). Pure PHP with no
  * WordPress calls, so tests/auth-test.php can run it from the command line.
  *
  * An assertion is "<base64url payload>.<hex signature>". The payload is a JSON object:
- * v, kid, wp_user_id, login, display_name, email, role, iat, exp, state, return, jti.
- * The signature is the HMAC of "GEORG-AUTH-SHA256\n<kid>\n<payload>", keyed with the
+ * v, kid, aud, iat, exp, return, jti, plus the user, role and state fields for a
+ * sign-in assertion. The signature is the HMAC of
+ * "GEORG-AUTH-SHA256\n<kid>\n<payload>", keyed with the
  * same shared secret as request signing (includes/signing.php).
  *
  * @package GeorgBridge
@@ -82,16 +83,17 @@ function georg_bridge_auth_sign( $payload, $key_id, $keys ) {
 }
 
 /**
- * Checks an assertion's shape and signature; the caller still checks state, replay,
- * and the return URL.
+ * Checks an assertion's shape, audience, and signature; the caller still checks state,
+ * replay, and the return URL.
  *
  * @param string $assertion The assertion as received.
  * @param array  $keys      Key id => raw secret bytes.
  * @param int    $now       Current Unix time.
+ * @param string $audience  Required "aud" value ("georg_sign_in" or "georg_sign_out").
  * @return array 'ok' => true with 'payload', or 'ok' => false with 'error' (a generic
  *               reason, safe to log) — expired assertions get 'error' => 'expired'.
  */
-function georg_bridge_auth_verify( $assertion, $keys, $now ) {
+function georg_bridge_auth_verify( $assertion, $keys, $now, $audience = 'georg_sign_in' ) {
 	$invalid = array( 'ok' => false, 'error' => 'invalid assertion' );
 	if ( ! is_string( $assertion ) || strlen( $assertion ) > 4096 ) {
 		return $invalid;
@@ -112,29 +114,48 @@ function georg_bridge_auth_verify( $assertion, $keys, $now ) {
 	if ( ! isset( $keys[ $key_id ] ) || GEORG_BRIDGE_AUTH_VERSION !== ( $payload['v'] ?? null ) ) {
 		return $invalid;
 	}
+	if ( ! isset( $payload['aud'] ) || $audience !== $payload['aud'] ) {
+		return $invalid;
+	}
 	$expected = hash_hmac( 'sha256', georg_bridge_auth_signed_message( $key_id, $parts[0] ), $keys[ $key_id ] );
 	if ( ! hash_equals( $expected, $parts[1] ) ) {
 		return $invalid;
 	}
-	$int_fields = array( 'wp_user_id', 'iat', 'exp' );
-	foreach ( $int_fields as $field ) {
+	foreach ( array( 'iat', 'exp' ) as $field ) {
 		if ( ! isset( $payload[ $field ] ) || ! is_int( $payload[ $field ] ) ) {
 			return $invalid;
 		}
 	}
-	$str_fields = array( 'login', 'display_name', 'role', 'state', 'return', 'jti' );
-	foreach ( $str_fields as $field ) {
+	foreach ( array( 'return', 'jti' ) as $field ) {
 		if ( ! isset( $payload[ $field ] ) || ! is_string( $payload[ $field ] ) ) {
 			return $invalid;
 		}
 	}
-	if ( isset( $payload['email'] ) && ! is_string( $payload['email'] ) ) {
+	if ( 'georg_sign_in' === $payload['aud'] ) {
+		if ( ! isset( $payload['wp_user_id'] ) || ! is_int( $payload['wp_user_id'] ) ) {
+			return $invalid;
+		}
+		$str_fields = array( 'login', 'display_name', 'role', 'state' );
+		foreach ( $str_fields as $field ) {
+			if ( ! isset( $payload[ $field ] ) || ! is_string( $payload[ $field ] ) ) {
+				return $invalid;
+			}
+		}
+		if ( isset( $payload['email'] ) && ! is_string( $payload['email'] ) ) {
+			return $invalid;
+		}
+		if ( ! in_array( $payload['role'], GEORG_BRIDGE_AUTH_ROLES, true ) ) {
+			return $invalid;
+		}
+		if ( strlen( $payload['state'] ) < 16 ) {
+			return $invalid;
+		}
+	}
+	if ( 'georg_sign_out' === $payload['aud']
+		&& ( ! isset( $payload['wp_user_id'] ) || ! is_int( $payload['wp_user_id'] ) ) ) {
 		return $invalid;
 	}
-	if ( ! in_array( $payload['role'], GEORG_BRIDGE_AUTH_ROLES, true ) ) {
-		return $invalid;
-	}
-	if ( strlen( $payload['state'] ) < 16 || strlen( $payload['jti'] ) < 16 ) {
+	if ( strlen( $payload['jti'] ) < 16 ) {
 		return $invalid;
 	}
 	if ( $payload['exp'] <= $now || $payload['exp'] - $payload['iat'] > GEORG_BRIDGE_AUTH_LIFETIME + 5 ) {

@@ -10,8 +10,10 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Final
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+import idna
 from fastapi import Depends, FastAPI, Form, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -73,8 +75,10 @@ from georg.web.wordpress_auth import (
     AUTH_CHECKED,
     AUTH_ROLE,
     AUTH_STATE,
+    AUTH_WP_USER,
     new_state,
     sign_in_url,
+    sign_out_url,
     valid_return_url,
     verify_assertion,
 )
@@ -145,6 +149,28 @@ def _redirect(path: str) -> RedirectResponse:
     return RedirectResponse(path, status_code=303)
 
 
+def _csp_origin(url: str) -> str | None:
+    site = urlsplit(url)
+    if not site.scheme or site.hostname is None:
+        return None
+    try:
+        host = site.hostname.encode("ascii").decode("ascii")
+    except UnicodeEncodeError:
+        try:
+            host = idna.encode(site.hostname, uts46=True).decode("ascii")
+        except (UnicodeError, ValueError):
+            return None
+    try:
+        port = site.port
+    except ValueError:
+        return None
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    if port is not None:
+        host += f":{port}"
+    return f"{site.scheme}://{host}"
+
+
 def create_app(
     config: GeorgConfig,
     engine: Engine,
@@ -193,6 +219,14 @@ def create_app(
     templates.env.filters["hms"] = format_hms
     templates.env.filters["tenths"] = format_tenths
 
+    content_security_headers = dict(_SECURITY_HEADERS)
+    if config.wordpress_auth is not None and config.wordpress_auth.enabled:
+        origin = _csp_origin(config.wordpress_auth.site_url)
+        if origin is not None:
+            content_security_headers["Content-Security-Policy"] = content_security_headers[
+                "Content-Security-Policy"
+            ].replace("form-action 'self'", f"form-action 'self' {origin}")
+
     @app.middleware("http")
     async def security_headers(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
@@ -204,7 +238,7 @@ def create_app(
         ):
             activity.touch()
         response = await call_next(request)
-        for name, value in _SECURITY_HEADERS.items():
+        for name, value in content_security_headers.items():
             response.headers.setdefault(name, value)
         return response
 
@@ -470,6 +504,7 @@ def create_app(
                 raise ValueError("assertion already used") from None
             log_in(request, user_id)
             request.session[AUTH_ROLE] = parsed.role
+            request.session[AUTH_WP_USER] = parsed.wp_user_id
             request.session[AUTH_CHECKED] = int(time.time())
             return _redirect(safe_next(next_target if isinstance(next_target, str) else "/"))
         except ValueError as exc:
@@ -527,12 +562,32 @@ def create_app(
 
     @app.post("/logout")
     def logout(request: Request) -> Response:
+        auth = config.wordpress_auth
+        wp_user_id = request.session.get(AUTH_WP_USER)
+        break_glass = bool(request.session.get(SESSION_BREAK_GLASS))
         request.session.clear()
+        if auth is not None and auth.enabled and isinstance(wp_user_id, int) and not break_glass:
+            from georg.core.config import resolve_secret
+
+            base = config.review.base_url or str(request.base_url).rstrip("/")
+            return _redirect(
+                sign_out_url(
+                    auth.site_url,
+                    return_url=base.rstrip("/") + "/logged-out",
+                    key_id=auth.key_id,
+                    secret=resolve_secret(auth.key),
+                    wp_user_id=wp_user_id,
+                )
+            )
         return render(
             request,
             "logout.html",
-            {"website_url": config.wordpress_auth.site_url if config.wordpress_auth else None},
+            {"website_url": auth.site_url if auth else None, "combined": False},
         )
+
+    @app.get("/logged-out", response_class=HTMLResponse)
+    def logged_out(request: Request) -> Response:
+        return render(request, "logout.html", {"website_url": None, "combined": True})
 
     # --- services -----------------------------------------------------------------
 
