@@ -148,34 +148,6 @@ user in the IAM console and hands it to whoever runs the uploader, once. If the 
 ever lost or leaked, deactivate it in the console and create a new one; nothing else
 needs to change.
 
-Alternative, for an uploader that runs as a service in another AWS account: a
-cross-account role, which avoids long-lived keys entirely. The role lives in Georg's
-account, not the uploader's — creating it in the uploader's account would still need a
-matching grant in the bucket policy on Georg's side, two moving pieces in two accounts.
-With `UploaderAccountId` set on the stack, the role `IngestUploaderRole` (its ARN is a
-stack output) carries the same write-only policy as the IAM user, and its trust policy
-lets exactly that account assume it. Set `UploaderExternalId` too when the uploading
-service is run by a third party: the uploader must then present that shared secret when
-assuming the role, so no other customer of theirs can use the role by knowing its ARN.
-The uploader assumes the role with its own AWS credentials. Configure it as a profile
-so the SDK renews the session automatically — exporting the assumed credentials once
-(e.g. into rclone's `env_auth`) gives a fixed one-hour session that dies in the middle
-of a multi-hour upload:
-
-```ini
-# ~/.aws/config on the uploading machine
-[profile georg-ingest]
-role_arn = arn:aws:iam::<georg-account-id>:role/IngestUploaderRole
-# the uploader account's own credentials:
-source_profile = default
-# or, on EC2/ECS, omit source_profile and use: credential_source = Ec2InstanceMetadata
-# with UploaderExternalId set, also: external_id = <the agreed secret>
-```
-
-and set `profile = georg-ingest` in the rclone remote (or `AWS_PROFILE` for the AWS
-CLI). This is the better option when the uploader itself runs on AWS, and unnecessary
-complexity when it runs on a church office PC.
-
 ## Georg-side configuration
 
 ```toml

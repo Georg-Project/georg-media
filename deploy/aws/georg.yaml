@@ -29,7 +29,7 @@ Metadata:
           - SnapshotRetainCount
           - BackupNoncurrentDays
       - Label: { default: S3 ingest }
-        Parameters: [EnableS3Ingest, IngestRetentionDays, UploaderAccountId, UploaderExternalId]
+        Parameters: [EnableS3Ingest, IngestRetentionDays]
 
 Parameters:
   InstanceType:
@@ -140,28 +140,10 @@ Parameters:
     Description: >-
       Days uploads stay in the ingest bucket before the lifecycle rule deletes
       them. Georg never deletes them itself.
-  UploaderAccountId:
-    Type: String
-    Default: ""
-    AllowedPattern: ^(|\d{12})$
-    Description: >-
-      AWS account id an uploading service runs in. When set (with EnableS3Ingest),
-      the stack creates a role that account can assume for write-only ingest
-      access, instead of handing out IAM user keys. Empty: no role.
-  UploaderExternalId:
-    Type: String
-    Default: ""
-    Description: >-
-      ExternalId the uploader must present to assume the role; recommended when
-      the uploading service is run by a third party. Empty: no ExternalId required.
 
 Conditions:
   HasDns: !Not [!Equals [!Ref HostedZoneId, ""]]
   HasIngest: !Equals [!Ref EnableS3Ingest, "true"]
-  HasUploaderAccount: !And
-    - !Equals [!Ref EnableS3Ingest, "true"]
-    - !Not [!Equals [!Ref UploaderAccountId, ""]]
-  HasExternalId: !Not [!Equals [!Ref UploaderExternalId, ""]]
   HasCertificate: !Not [!Equals [!Ref CertificateArn, ""]]
 
 Resources:
@@ -449,39 +431,6 @@ Resources:
     Type: AWS::IAM::User
     Condition: HasIngest
     Properties:
-      Policies:
-        - PolicyName: georg-ingest-upload
-          PolicyDocument:
-            Version: "2012-10-17"
-            Statement:
-              - Sid: WriteIncoming
-                Effect: Allow
-                Action: [s3:PutObject, s3:AbortMultipartUpload, s3:ListMultipartUploadParts]
-                Resource: !Sub arn:${AWS::Partition}:s3:::georg-ingest-${AWS::AccountId}-${AWS::Region}/incoming/*
-              - Sid: ListIncoming
-                Effect: Allow
-                Action: [s3:ListBucket, s3:ListBucketMultipartUploads]
-                Resource: !Sub arn:${AWS::Partition}:s3:::georg-ingest-${AWS::AccountId}-${AWS::Region}
-                Condition:
-                  StringLike: { s3:prefix: ["incoming", "incoming/*"] }
-
-  # Cross-account alternative to the IAM user's long-lived key: the uploading
-  # service assumes this role with its own AWS credentials (docs/s3-ingest.md).
-  IngestUploaderRole:
-    Type: AWS::IAM::Role
-    Condition: HasUploaderAccount
-    Properties:
-      AssumeRolePolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          - Effect: Allow
-            Principal:
-              AWS: !Sub arn:${AWS::Partition}:iam::${UploaderAccountId}:root
-            Action: sts:AssumeRole
-            Condition: !If
-              - HasExternalId
-              - StringEquals: { sts:ExternalId: !Ref UploaderExternalId }
-              - !Ref AWS::NoValue
       Policies:
         - PolicyName: georg-ingest-upload
           PolicyDocument:
@@ -839,7 +788,3 @@ Outputs:
     Condition: HasIngest
     Description: Create an access key for this user in the console and give it to the church.
     Value: !Ref IngestUploader
-  IngestUploaderRoleArn:
-    Condition: HasUploaderAccount
-    Description: Role an uploading service in UploaderAccountId assumes instead of using keys.
-    Value: !GetAtt IngestUploaderRole.Arn
