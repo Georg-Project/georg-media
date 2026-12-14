@@ -12,11 +12,12 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from georg.core.errors import ConfigError
 
 SECRET_PREFIX = "env:"
+MP3_SAMPLE_RATES: Final = frozenset({8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000})
 
 
 class _Section(BaseModel):
@@ -45,9 +46,18 @@ class RenditionSpec(_Section):
     span: Literal["service", "sermon"]
     channels: Literal[1, 2] = 1
     sample_rate: int = 44100
+    """Output sample rate; 0 lets FFmpeg choose a rate the MP3 encoder supports."""
     bitrate_kbps: int | None = None
     """Constant bitrate; mutually exclusive with `vbr_quality`."""
     vbr_quality: int | None = Field(default=None, ge=0, le=9)
+
+    @field_validator("sample_rate")
+    @classmethod
+    def _mp3_sample_rate(cls, value: int) -> int:
+        if value != 0 and value not in MP3_SAMPLE_RATES:
+            rates = ", ".join(str(rate) for rate in sorted(MP3_SAMPLE_RATES))
+            raise ValueError(f"sample_rate must be 0 (automatic) or one of {rates}")
+        return value
 
     @model_validator(mode="after")
     def _one_rate_mode(self) -> "RenditionSpec":

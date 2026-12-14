@@ -198,6 +198,16 @@ def _open(args: argparse.Namespace) -> tuple["GeorgConfig", "Engine"]:
     return config, create_engine(path)
 
 
+def _with_saved_settings(config: "GeorgConfig", engine: "Engine") -> "GeorgConfig":
+    from georg.core.settings import apply_overrides
+    from georg.db.engine import session_factory
+    from georg.db.repositories import SettingsRepository
+
+    with session_factory(engine)() as session:
+        overrides = SettingsRepository(session).values()
+    return apply_overrides(config, overrides)
+
+
 def _discover(args: argparse.Namespace) -> int:
     from georg.core.config import DiscoveryConfig
     from georg.db.engine import session_factory
@@ -205,6 +215,7 @@ def _discover(args: argparse.Namespace) -> int:
     from georg.pipeline import discover
 
     config, engine = _open(args)
+    config = _with_saved_settings(config, engine)
     if args.since is not None:
         config = config.model_copy(update={"discovery": DiscoveryConfig(start_date=args.since)})
     new = discover(config, session_factory(engine), JobQueue(engine))
@@ -233,6 +244,7 @@ def _cleanup(args: argparse.Namespace) -> int:
     from georg.pipeline.retention import cleanup
 
     config, engine = _open(args)
+    config = _with_saved_settings(config, engine)
     if args.days is not None:
         config = config.model_copy(update={"retention": RetentionConfig(days=args.days)})
     if config.retention.days <= 0:
@@ -504,20 +516,22 @@ def _worker(args: argparse.Namespace) -> int:
     from georg.pipeline import Worker
 
     config, engine = _open(args)
-    watchdog = None
-    if config.idle_shutdown_minutes is not None and not args.once:
-        watchdog = IdleWatchdog(
+
+    def make_watchdog(effective: "GeorgConfig") -> IdleWatchdog:
+        assert effective.idle_shutdown_minutes is not None
+        return IdleWatchdog(
             engine,
-            idle_after=timedelta(minutes=config.idle_shutdown_minutes),
-            marker=ActivityMarker.for_data_dir(config.data_dir),
-            shutdown=run_command(config.idle_shutdown_command),
+            idle_after=timedelta(minutes=effective.idle_shutdown_minutes),
+            marker=ActivityMarker.for_data_dir(effective.data_dir),
+            shutdown=run_command(effective.idle_shutdown_command),
         )
-    worker = Worker(config, engine, watchdog=watchdog)
+
+    worker = Worker(config, engine, watchdog_factory=None if args.once else make_watchdog)
     if args.once:
         while worker.run_once():
             pass
     else:
-        poll = args.poll if watchdog is None else min(args.poll, WATCHDOG_POLL_SECONDS)
+        poll = args.poll if worker.watchdog is None else min(args.poll, WATCHDOG_POLL_SECONDS)
         worker.run(poll_seconds=poll)
     return 0
 

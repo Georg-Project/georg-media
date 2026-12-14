@@ -14,7 +14,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidationInfo, field_validator
 
 from georg.core.config import RenditionSpec, resolve_secret
 from georg.core.errors import ConfigError, ModuleError
@@ -46,11 +46,26 @@ class TranscriberOptions(BaseModel):
     """Request word timestamps via `timestamp_granularities[]`."""
     max_upload_bytes: int = Field(default=24_000_000, gt=0)
     max_chunk_ms: int | None = Field(default=None, gt=0)
-    overlap_ms: int = Field(default=10_000, ge=0)
     chunk_bitrate_kbps: int = Field(default=48, gt=0)
+    overlap_ms: int = Field(default=10_000, ge=0, validate_default=True)
     chunk_sample_rate: int = Field(default=16_000, gt=0)
     timeout_s: float = Field(default=600.0, gt=0)
     attempts: int = Field(default=3, ge=1)
+
+    @field_validator("overlap_ms")
+    @classmethod
+    def _chunk_exceeds_overlap(cls, value: int, info: ValidationInfo) -> int:
+        max_upload = info.data.get("max_upload_bytes")
+        max_chunk = info.data.get("max_chunk_ms")
+        bitrate = info.data.get("chunk_bitrate_kbps")
+        if not isinstance(max_upload, int) or not isinstance(bitrate, int):
+            return value
+        chunk_ms = int(max_upload * _SIZE_MARGIN / (bitrate / 8))
+        if isinstance(max_chunk, int):
+            chunk_ms = min(chunk_ms, max_chunk)
+        if chunk_ms <= 2 * value:
+            raise ValueError("chunk length must exceed twice overlap_ms")
+        return value
 
 
 def _ms(seconds: Any) -> int:
@@ -148,8 +163,6 @@ class OpenAICompatibleTranscriber:
         self._chunk_ms = int(opts.max_upload_bytes * _SIZE_MARGIN / (opts.chunk_bitrate_kbps / 8))
         if opts.max_chunk_ms is not None:
             self._chunk_ms = min(self._chunk_ms, opts.max_chunk_ms)
-        if self._chunk_ms <= 2 * opts.overlap_ms:
-            raise ConfigError("transcriber chunk length must exceed twice overlap_ms")
         self._url = opts.base_url.rstrip("/") + "/audio/transcriptions"
         self._provider = urlparse(opts.base_url).hostname or "openai_compatible"
         self._headers = {

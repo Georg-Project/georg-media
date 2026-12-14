@@ -8,11 +8,16 @@ from typing import Any
 
 import httpx
 import pytest
+from pydantic import ValidationError
 
 from georg.core.contracts import Transcriber
 from georg.core.errors import ConfigError, ModuleError
 from georg.core.types import TimeRange
-from georg.modules.processors.transcribe import OpenAICompatibleTranscriber, parse_verbose_json
+from georg.modules.processors.transcribe import (
+    OpenAICompatibleTranscriber,
+    TranscriberOptions,
+    parse_verbose_json,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures"
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")
@@ -165,6 +170,13 @@ def test_missing_secret_and_bad_options() -> None:
         OpenAICompatibleTranscriber({"api_key": "k", "bogus": 1})
     with pytest.raises(ConfigError, match="overlap"):
         OpenAICompatibleTranscriber({"api_key": "k", "max_chunk_ms": 1000, "overlap_ms": 500})
+    with pytest.raises(ValidationError, match="overlap") as invalid:
+        TranscriberOptions.model_validate(
+            {"api_key": "literal-api-key-123", "max_chunk_ms": 1000, "overlap_ms": 500}
+        )
+    assert "literal-api-key-123" not in str(invalid.value)
+    with pytest.raises(ValidationError, match="overlap"):
+        TranscriberOptions.model_validate({"api_key": "k", "max_chunk_ms": 20_000})
 
 
 @needs_ffmpeg
