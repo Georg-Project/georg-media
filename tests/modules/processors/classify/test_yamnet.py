@@ -149,6 +149,21 @@ def test_music_lead_in_options() -> None:
     assert extend_music_lead_ins(raw, frames, 0, 8) == moved(19 * hop)
     assert extend_music_lead_ins(raw, frames, 1, 0) == moved(13 * hop)
     assert extend_music_lead_ins(raw, ["speech"] * 20, 2, 8) == raw
+    assert extend_music_lead_ins(raw, frames, 1, 8, min_frames=4) == moved(10 * hop)
+    assert extend_music_lead_ins(raw, frames, 1, 8, min_frames=5) == raw
+
+
+def test_patch_straddling_music_start_is_not_a_lead_in() -> None:
+    """A brief clip after the service: one crossing patch must not stretch it."""
+    from georg.modules.processors.classify.ina_yamnet import extend_music_lead_ins
+
+    hop = yamnet.HOP_MS
+    frames: list[SegmentLabel] = ["noise"] * 18 + ["music"] * 2 + ["music"] * 4
+    raw: list[tuple[SegmentLabel, int, int]] = [
+        ("noise", 0, 20 * hop),
+        ("music", 20 * hop, 24 * hop),
+    ]
+    assert extend_music_lead_ins(raw, frames, 2, 8, min_frames=4) == raw
 
 
 def test_noise_scoring_as_speech_stays_noise(tmp_path: Path) -> None:
