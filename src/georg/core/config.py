@@ -143,6 +143,13 @@ class WordPressAuthConfig(_Section):
     key: str
     allow_insecure_http: bool = False
 
+    @model_validator(mode="after")
+    def _https(self) -> "WordPressAuthConfig":
+        scheme = self.site_url.split(":", 1)[0].lower()
+        if scheme != "https" and not (scheme == "http" and self.allow_insecure_http):
+            raise ValueError("site_url must be https:// (allow_insecure_http is for local tests)")
+        return self
+
 
 class GeorgConfig(_Section):
     instance: str = Field(pattern=r"^[a-z][a-z0-9-]*$")

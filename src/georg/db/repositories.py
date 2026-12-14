@@ -169,7 +169,25 @@ class UserRepository:
         ).one_or_none()
 
     def by_email(self, email: str) -> User | None:
-        return self.session.scalars(select(User).where(User.email == email)).one_or_none()
+        """Some account with this address, preferring one not yet linked to WordPress.
+
+        Local accounts may share an email (the admin UI allows it), so this never
+        raises on duplicates.
+        """
+        rows = self.session.scalars(select(User).where(User.email == email)).all()
+        unlinked = [row for row in rows if row.external_id is None]
+        if unlinked:
+            return unlinked[0]
+        return rows[0] if rows else None
+
+    def _free_username(self, username: str) -> str:
+        """`username`, or with a numeric suffix when a local account already has it."""
+        candidate = username
+        suffix = 2
+        while self.by_username(candidate) is not None:
+            candidate = f"{username}-{suffix}"
+            suffix += 1
+        return candidate
 
     def sync_external(
         self,
@@ -180,12 +198,22 @@ class UserRepository:
         display_name: str,
         email: str | None,
     ) -> User:
-        """Create or update an assertion-backed user; password login remains unusable."""
+        """Create or update an assertion-backed user; password login remains unusable.
+
+        An existing account is linked by its external id, else by email — but only when
+        it is not linked to a different WordPress user already, so one WordPress user
+        inheriting another's email cannot take their account over. A linked account
+        keeps its username and its disabled state.
+        """
         _check_role(role)
-        user = self.by_external_id(external_id) or (self.by_email(email) if email else None)
+        user = self.by_external_id(external_id)
+        if user is None and email:
+            candidate = self.by_email(email)
+            if candidate is not None and candidate.external_id is None:
+                user = candidate
         if user is None:
             user = User(
-                username=username,
+                username=self._free_username(username),
                 password_hash="",
                 external_id=external_id,
                 role=role,
@@ -193,12 +221,10 @@ class UserRepository:
             )
             self.session.add(user)
         else:
-            # Linked accounts keep their local username: audit and revision history
-            # already refer to it.
             user.external_id = external_id
+            user.password_hash = ""
             user.role = role
             user.email = email
-            user.disabled_at = None
         user.last_login_at = utcnow()
         self.session.flush()
         return user

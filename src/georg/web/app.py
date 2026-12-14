@@ -16,7 +16,8 @@ from fastapi import Depends, FastAPI, Form, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import Engine
+from sqlalchemy import Engine, delete
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
@@ -72,7 +73,6 @@ from georg.web.wordpress_auth import (
     AUTH_CHECKED,
     AUTH_ROLE,
     AUTH_STATE,
-    AUTH_USED,
     new_state,
     sign_in_url,
     valid_return_url,
@@ -104,6 +104,13 @@ CUT_PREVIEW_LABELS: Final = {"sermon_preview": "Sermon", "service_preview": "Ser
 """Built-in low-quality copies of the cuts (`georg.pipeline.local.CUT_PREVIEWS`)."""
 AUDIO_KINDS: Final = ("sermon_audio", "rendition")
 SESSION_FLASH: Final = "flash"
+SESSION_BREAK_GLASS: Final = "break_glass"
+
+
+class _AccountDisabled(Exception):
+    pass
+
+
 _HERE = Path(__file__).parent
 _SECURITY_HEADERS: Final = {
     "Content-Security-Policy": (
@@ -229,8 +236,17 @@ def create_app(
             yield session
 
     def refresh_wordpress_role(request: Request, session: Session, user_id: int) -> str | None:
+        """Re-check a WordPress-linked user's role against the bridge about hourly.
+
+        Returns the current role when the bridge answered, "none" when access is gone
+        (the session is ended), and None when no check ran or it could not complete —
+        outages neither end sessions nor lock anyone out. Break-glass sessions are
+        never re-checked: they exist for when the bridge is broken.
+        """
         auth = config.wordpress_auth
         if auth is None or not auth.enabled:
+            return None
+        if request.session.get(SESSION_BREAK_GLASS):
             return None
         checked = request.session.get(AUTH_CHECKED)
         if isinstance(checked, int) and time.time() - checked < 3600:
@@ -254,8 +270,17 @@ def create_app(
             with httpx.Client(timeout=5.0, auth=signer) as client:
                 response = client.get(rest + "/georg/v1/users/" + row.external_id + "/role")
             if response.status_code == 404:
-                request.session.clear()
-                return "none"
+                # Only the bridge's own "no such user" ends the session; a 404 from a
+                # broken or missing bridge (rest_no_route, or the web server's own
+                # error page) is an outage, not a removal.
+                try:
+                    code = response.json().get("code")
+                except ValueError:
+                    code = None
+                if code == "georg_no_user":
+                    request.session.clear()
+                    return "none"
+                return None
             response.raise_for_status()
             role = str(response.json().get("georg_role", "none"))
             request.session[AUTH_CHECKED] = int(time.time())
@@ -265,6 +290,7 @@ def create_app(
             if role != row.role:
                 with sessions.begin() as writer:
                     UserRepository(writer).set_role(user_id, role)
+            return role
         except Exception:
             request.session[AUTH_CHECKED] = int(time.time())
         return None
@@ -281,11 +307,22 @@ def create_app(
         if user.disabled_at is not None:
             request.session.clear()
             raise LoginRequired
-        ended = refresh_wordpress_role(request, session, user_id)
-        if ended == "none":
+        # In WordPress mode only assertion-linked accounts (and break-glass
+        # sessions) authorize anything: a password session from before the mode
+        # was enabled does not.
+        if (
+            config.wordpress_auth is not None
+            and config.wordpress_auth.enabled
+            and user.external_id is None
+            and not request.session.get(SESSION_BREAK_GLASS)
+        ):
+            request.session.clear()
             raise LoginRequired
-        user = UserRepository(session).get(user_id)
-        return CurrentUser(user.id, user.username, user.role, user.email)
+        checked_role = refresh_wordpress_role(request, session, user_id)
+        if checked_role == "none":
+            raise LoginRequired
+        role = checked_role or user.role
+        return CurrentUser(user.id, user.username, role, user.email)
 
     def editor_user(user: Annotated[CurrentUser, Depends(current_user)]) -> CurrentUser:
         if not user.can_edit:
@@ -382,29 +419,51 @@ def create_app(
                 parsed.return_url, base
             ):
                 raise ValueError("invalid login return URL")
-            used = request.session.get(AUTH_USED)
-            if used == parsed.jti:
-                raise ValueError("assertion already used")
-            request.session[AUTH_USED] = parsed.jti
             if parsed.role == "none":
                 return PlainTextResponse(
                     "Your WordPress account has no Georg access. "
                     "Ask a website administrator to grant access.",
                     status_code=403,
                 )
-            with sessions.begin() as writer:
-                local = UserRepository(writer).sync_external(
-                    str(parsed.wp_user_id),
-                    parsed.login,
-                    parsed.role,
-                    display_name=parsed.display_name,
-                    email=parsed.email or None,
-                )
-                user_id = local.id
+            next_target = request.session.get("wordpress_login_next", "/")
+            try:
+                with sessions.begin() as writer:
+                    # One-time use is recorded server-side: the same assertion cannot
+                    # log in any other browser session either. Rows outlive their
+                    # usefulness after the 60 s expiry, so old ones are purged here.
+                    from georg.db.models import ConsumedAssertion
+
+                    writer.execute(
+                        delete(ConsumedAssertion).where(
+                            ConsumedAssertion.consumed_at < utcnow() - timedelta(minutes=10)
+                        )
+                    )
+                    writer.add(ConsumedAssertion(jti=parsed.jti[:64]))
+                    writer.flush()
+                    repo = UserRepository(writer)
+                    existing = repo.by_external_id(str(parsed.wp_user_id))
+                    if existing is None and parsed.email:
+                        candidate = repo.by_email(parsed.email)
+                        if candidate is not None and candidate.external_id is None:
+                            existing = candidate
+                    if existing is not None and existing.disabled_at is not None:
+                        raise _AccountDisabled
+                    local = repo.sync_external(
+                        str(parsed.wp_user_id),
+                        parsed.login,
+                        parsed.role,
+                        display_name=parsed.display_name,
+                        email=parsed.email or None,
+                    )
+                    user_id = local.id
+            except _AccountDisabled:
+                return PlainTextResponse("This Georg account is disabled.", status_code=403)
+            except IntegrityError:
+                raise ValueError("assertion already used") from None
             log_in(request, user_id)
             request.session[AUTH_ROLE] = parsed.role
             request.session[AUTH_CHECKED] = int(time.time())
-            return _redirect(safe_next(request.session.pop("wordpress_login_next", "/")))
+            return _redirect(safe_next(next_target if isinstance(next_target, str) else "/"))
         except ValueError as exc:
             return PlainTextResponse(str(exc), status_code=400)
 
@@ -455,6 +514,7 @@ def create_app(
             user_id = user.id
             UserRepository(writer).record_login(user_id, utcnow())
         log_in(request, user_id)
+        request.session[SESSION_BREAK_GLASS] = True
         return _redirect("/")
 
     @app.post("/logout")

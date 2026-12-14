@@ -95,6 +95,15 @@ class User(Base):
     disabled_at: Mapped[datetime | None]
 
 
+class ConsumedAssertion(Base):
+    """Ids of WordPress sign-in assertions already used, so each is single-use."""
+
+    __tablename__ = "consumed_assertions"
+
+    jti: Mapped[str] = mapped_column(String(64), primary_key=True)
+    consumed_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
 class LoginToken(Base):
     """One-time break-glass login links, created only by the server CLI."""
 

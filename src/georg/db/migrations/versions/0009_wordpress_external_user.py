@@ -32,9 +32,15 @@ def upgrade() -> None:
         sa.Column("expires_at", sa.DateTime(), nullable=False),
         sa.Column("created_at", sa.DateTime(), nullable=False),
     )
+    op.create_table(
+        "consumed_assertions",
+        sa.Column("jti", sa.String(length=64), primary_key=True),
+        sa.Column("consumed_at", sa.DateTime(), nullable=False),
+    )
 
 
 def downgrade() -> None:
+    op.drop_table("consumed_assertions")
     op.drop_table("login_tokens")
     with op.batch_alter_table("users") as batch:
         batch.drop_constraint(op.f("uq_users_external_id"), type_="unique")
