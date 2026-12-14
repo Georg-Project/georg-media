@@ -1,6 +1,6 @@
 # Georg trademarks
 
-"Georg", "Georg Cloud", and the Georg logo are trademarks of Alexander Charbonnet. This policy explains how you may use them.
+"Georg", "Georg Cloud", and the Georg logo are trademarks of Georg Church Media LLC. This policy explains how you may use them.
 
 The software licenses (AGPL-3.0-only for Georg, GPL-2.0-or-later for the georg-bridge WordPress plugin) let you use, change, and share the code. They do not grant any rights in these trademarks (see AGPL-3.0 section 7(e)). Nothing in this policy limits what the licenses allow you to do with the code itself.
 
@@ -28,7 +28,7 @@ The software licenses (AGPL-3.0-only for Georg, GPL-2.0-or-later for the georg-b
 
 **Substantially modified versions.** If your changes go beyond the list above, for example by changing how Georg reviews, approves, stores, or publishes material, you must not call the result Georg or use the Georg logo. You may say truthfully that it is "based on Georg" or "a fork of Georg", in text no more prominent than your own name.
 
-**Georg Cloud** names only the hosting service offered by Alexander Charbonnet. No one else may use it.
+**Georg Cloud** names only the hosting service offered by Georg Church Media LLC. No one else may use it.
 
 ## In every case
 
