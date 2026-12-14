@@ -135,6 +135,43 @@ def test_discover_since_overrides_config_start_date(
     assert dates == [date(2026, 10, 25), date(2026, 11, 1)]
 
 
+def test_discover_and_cleanup_use_saved_settings(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import os
+    import time
+
+    from georg.db import create_engine, upgrade
+    from georg.db.engine import database_path, session_factory
+    from georg.db.repositories import SettingsRepository, UserRepository
+
+    root = tmp_path / "drive"
+    folder = root / "SPX 11.01.26"
+    folder.mkdir(parents=True)
+    media = folder / "a.mp4"
+    media.write_bytes(b"x")
+    old = time.time() - 3600
+    os.utime(media, (old, old))
+    config = _config_file(tmp_path, discovery="start_date = 2026-10-01")
+    config.write_text(config.read_text() + "\n[retention]\ndays = 0\n")
+
+    db_path = database_path(tmp_path / "data")
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    upgrade(db_path)
+    engine = create_engine(db_path)
+    with session_factory(engine)() as s:
+        user = UserRepository(s).add("root", "hash", "admin")
+        SettingsRepository(s).set("discovery.start_date", "2026-11-15", user.id)
+        SettingsRepository(s).set("retention.days", 60, user.id)
+        s.commit()
+
+    assert main(["discover", "--config", str(config)]) == 0
+    assert "0 new service(s) queued" in capsys.readouterr().out
+    assert main(["cleanup", "--dry-run", "--config", str(config)]) == 0
+    assert "0 service(s), 0 bytes would be freed (dry run)" in capsys.readouterr().out
+    engine.dispose()
+
+
 def test_user_add_stores_an_argon2_hash(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

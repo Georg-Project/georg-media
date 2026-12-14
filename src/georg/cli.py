@@ -198,6 +198,16 @@ def _open(args: argparse.Namespace) -> tuple["GeorgConfig", "Engine"]:
     return config, create_engine(path)
 
 
+def _with_saved_settings(config: "GeorgConfig", engine: "Engine") -> "GeorgConfig":
+    from georg.core.settings import apply_overrides
+    from georg.db.engine import session_factory
+    from georg.db.repositories import SettingsRepository
+
+    with session_factory(engine)() as session:
+        overrides = SettingsRepository(session).values()
+    return apply_overrides(config, overrides)
+
+
 def _discover(args: argparse.Namespace) -> int:
     from georg.core.config import DiscoveryConfig
     from georg.db.engine import session_factory
@@ -205,6 +215,7 @@ def _discover(args: argparse.Namespace) -> int:
     from georg.pipeline import discover
 
     config, engine = _open(args)
+    config = _with_saved_settings(config, engine)
     if args.since is not None:
         config = config.model_copy(update={"discovery": DiscoveryConfig(start_date=args.since)})
     new = discover(config, session_factory(engine), JobQueue(engine))
@@ -233,6 +244,7 @@ def _cleanup(args: argparse.Namespace) -> int:
     from georg.pipeline.retention import cleanup
 
     config, engine = _open(args)
+    config = _with_saved_settings(config, engine)
     if args.days is not None:
         config = config.model_copy(update={"retention": RetentionConfig(days=args.days)})
     if config.retention.days <= 0:
