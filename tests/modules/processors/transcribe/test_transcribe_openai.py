@@ -170,8 +170,11 @@ def test_missing_secret_and_bad_options() -> None:
         OpenAICompatibleTranscriber({"api_key": "k", "bogus": 1})
     with pytest.raises(ConfigError, match="overlap"):
         OpenAICompatibleTranscriber({"api_key": "k", "max_chunk_ms": 1000, "overlap_ms": 500})
-    with pytest.raises(ValidationError, match="overlap"):
-        TranscriberOptions.model_validate({"api_key": "k", "max_chunk_ms": 1000, "overlap_ms": 500})
+    with pytest.raises(ValidationError, match="overlap") as invalid:
+        TranscriberOptions.model_validate(
+            {"api_key": "literal-api-key-123", "max_chunk_ms": 1000, "overlap_ms": 500}
+        )
+    assert "literal-api-key-123" not in str(invalid.value)
 
 
 @needs_ffmpeg
