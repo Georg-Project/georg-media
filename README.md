@@ -68,7 +68,8 @@ approve, publish, reprocess or run jobs. Admins also get `/admin`, which has:
 - health: disk space, jobs, and the version (commit from `$GEORG_GIT_COMMIT` if set);
 - an audit log.
 
-Everyone can change their own password and email address at `/account`.
+Everyone can change their own password and email address at `/account`. With WordPress
+sign-in there is no Account page: the email address comes from the website profile.
 
 The Services list shows services fetched in the last 30 days, plus older ones that need
 attention: needing review, edited since approval, publish failed, edited on the

@@ -24,7 +24,7 @@
       <a href="/jobs">Jobs</a>
       {% if user.is_admin %}<a href="/admin">Admin</a>{% endif %}
       <a href="/admin/settings">Settings</a>
-      <a href="/account">Account</a>
+      {% if not wordpress_mode %}<a href="/account">Account</a>{% endif %}
       <form method="post" action="/logout" class="inline">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <button type="submit" class="link">Log out {{ user.username }}</button>

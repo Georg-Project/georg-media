@@ -432,3 +432,24 @@ def test_role_recheck_applies_changed_role(
     assert client.get("/", follow_redirects=False).status_code == 200
     with session_factory(engine).begin() as s:
         assert UserRepository(s).by_external_id("7").role == "admin"  # type: ignore[union-attr]
+
+
+def test_account_page_is_gone(client: TestClient) -> None:
+    state = _state(client)
+    _callback(client, state, role="admin")
+    home = client.get("/")
+    assert home.status_code == 200
+    assert 'href="/account"' not in home.text
+    assert client.get("/account").status_code == 404
+    token = re.search(r'name="csrf-token" content="([^"]+)"', home.text)
+    assert token
+    csrf = token.group(1)
+    for path, data in (
+        ("/account/email", {"email": "x@example.org"}),
+        ("/account/password", {"current": "a", "new": "b" * 12, "confirm": "b" * 12}),
+    ):
+        response = client.post(path, data={"csrf_token": csrf, **data})
+        assert response.status_code == 404
+    settings = client.get("/admin/settings")
+    assert settings.status_code == 200
+    assert 'href="/account"' not in settings.text

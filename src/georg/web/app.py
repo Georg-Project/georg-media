@@ -386,6 +386,8 @@ def create_app(
                 "csrf_token": csrf_token(request),
                 "flashes": flashes,
                 "page_rejected": status_code >= 400,
+                "wordpress_mode": config.wordpress_auth is not None
+                and config.wordpress_auth.enabled,
                 **context,
             },
             status_code=status_code,
