@@ -283,6 +283,9 @@ def test_logout_redirects_wordpress_session_to_bridge(client: TestClient) -> Non
     location = response.headers["location"]
     assert location.startswith("https://www.example.org/wp-admin/admin-post.php?")
     assert "action=georg_sign_out" in location
+    assert (
+        "form-action 'self' https://www.example.org" in response.headers["content-security-policy"]
+    )
     from urllib.parse import parse_qs, urlsplit
 
     assertion = parse_qs(urlsplit(location).query)["assertion"][0]

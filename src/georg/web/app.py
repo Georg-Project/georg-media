@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Final
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, Form, Query, Request
@@ -195,6 +196,14 @@ def create_app(
     templates.env.filters["hms"] = format_hms
     templates.env.filters["tenths"] = format_tenths
 
+    content_security_headers = dict(_SECURITY_HEADERS)
+    if config.wordpress_auth is not None and config.wordpress_auth.enabled:
+        site = urlsplit(config.wordpress_auth.site_url)
+        if site.scheme and site.netloc:
+            content_security_headers["Content-Security-Policy"] = content_security_headers[
+                "Content-Security-Policy"
+            ].replace("form-action 'self'", f"form-action 'self' {site.scheme}://{site.netloc}")
+
     @app.middleware("http")
     async def security_headers(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
@@ -206,7 +215,7 @@ def create_app(
         ):
             activity.touch()
         response = await call_next(request)
-        for name, value in _SECURITY_HEADERS.items():
+        for name, value in content_security_headers.items():
             response.headers.setdefault(name, value)
         return response
 
