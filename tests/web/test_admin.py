@@ -543,3 +543,12 @@ def test_module_option_validation_uses_the_module_model(tmp_path: Path) -> None:
     })  # fmt: skip
     with pytest.raises(Exception, match="outline_interval_ms"):
         admin.validate_module_setting(config, "processors.detector.options.outline_interval_ms")
+
+    transcriber = config.processors.transcriber.model_copy(
+        update={"options": {"model": "/models/whisper"}}
+    )
+    config = config.model_copy(
+        update={"processors": config.processors.model_copy(update={"transcriber": transcriber})}
+    )
+    with pytest.raises(Exception, match="local model paths are server-only"):
+        admin.validate_module_setting(config, "processors.transcriber.options.model")

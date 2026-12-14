@@ -203,7 +203,19 @@ def validate_module_setting(config: GeorgConfig, key: str) -> None:
             if module is not None:
                 model = processor_options_model(role, module.type)
                 if model is not None:
-                    model.model_validate(module.options)
+                    options = model.model_validate(module.options)
+                    if (
+                        module.type == "faster_whisper"
+                        and parts[-1] == "model"
+                        and (
+                            not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", options.model)
+                            or Path(options.model).expanduser().exists()
+                        )
+                    ):
+                        raise ConfigError(
+                            "faster-whisper model must be a model name in Settings; "
+                            "local model paths are server-only"
+                        )
         elif parts[0] == "outputs":
             name = parts[1]
             found = next(o for o in config.outputs if o.name == name)
