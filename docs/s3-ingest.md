@@ -155,11 +155,24 @@ stack output) carries the same write-only policy as the IAM user, and its trust 
 lets exactly that account assume it. Set `UploaderExternalId` too when the uploading
 service is run by a third party: the uploader must then present that shared secret when
 assuming the role, so no other customer of theirs can use the role by knowing its ARN.
-The uploader calls `sts:AssumeRole` with its own AWS credentials and uses the temporary
-credentials it gets back — in rclone, `env_auth` with the assumed credentials in the
-environment, or any SDK's standard assume-role provider. This is the better option when
-the uploader itself runs on AWS, and unnecessary complexity when it runs on a church
-office PC.
+The uploader assumes the role with its own AWS credentials. Configure it as a profile
+so the SDK renews the session automatically — exporting the assumed credentials once
+(e.g. into rclone's `env_auth`) gives a fixed one-hour session that dies in the middle
+of a multi-hour upload:
+
+```ini
+# ~/.aws/config on the uploading machine
+[profile georg-ingest]
+role_arn = arn:aws:iam::<georg-account-id>:role/IngestUploaderRole
+# the uploader account's own credentials:
+source_profile = default
+# or, on EC2/ECS, omit source_profile and use: credential_source = Ec2InstanceMetadata
+# with UploaderExternalId set, also: external_id = <the agreed secret>
+```
+
+and set `profile = georg-ingest` in the rclone remote (or `AWS_PROFILE` for the AWS
+CLI). This is the better option when the uploader itself runs on AWS, and unnecessary
+complexity when it runs on a church office PC.
 
 ## Georg-side configuration
 
