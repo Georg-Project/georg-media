@@ -575,6 +575,43 @@ def _user_add(args: argparse.Namespace) -> int:
     return 0
 
 
+def _local_admin_link(args: argparse.Namespace) -> int:
+    """Print a one-time, short-lived break-glass login URL for a local admin."""
+    import hashlib
+    import secrets
+    from datetime import timedelta
+
+    from georg.db.engine import session_factory
+    from georg.db.models import LoginToken
+    from georg.db.repositories import UserRepository
+    from georg.db.types import utcnow
+
+    config, engine = _open(args)
+    with session_factory(engine).begin() as session:
+        users = UserRepository(session)
+        user = users.by_username(args.username)
+        if user is None:
+            raise GeorgError(f"no user named {args.username!r}")
+        if user.role != "admin":
+            raise GeorgError(f"{args.username!r} is not an admin")
+        if user.disabled_at is not None:
+            raise GeorgError(f"{args.username!r} is disabled")
+        token = secrets.token_urlsafe(32)
+        session.add(
+            LoginToken(
+                token_hash=hashlib.sha256(token.encode()).hexdigest(),
+                user_id=user.id,
+                expires_at=utcnow() + timedelta(minutes=args.minutes),
+            )
+        )
+    base = (args.base_url or config.review.base_url or "").rstrip("/")
+    if not base:
+        raise GeorgError("pass --base-url or set review.base_url in the configuration")
+    print(f"{base}/login/local/{token}")
+    print(f"valid once, for {args.minutes} minutes", file=sys.stderr)
+    return 0
+
+
 def _check_config(args: argparse.Namespace) -> int:
     """Load the configuration and construct every processor without running a job."""
     from georg.core.config import load_config
@@ -725,6 +762,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--password-stdin", action="store_true", help="read the password from standard input"
     )
     user_add.set_defaults(handler=_user_add)
+
+    auth = commands.add_parser("auth", help="break-glass access when sign-in is broken")
+    auth_commands = auth.add_subparsers(dest="auth_command", metavar="COMMAND", required=True)
+    link = auth_commands.add_parser(
+        "local-admin-link",
+        help="print a one-time, short-lived login URL for a local admin",
+    )
+    link.add_argument("username")
+    link.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    link.add_argument("--base-url", default=None)
+    link.add_argument("--minutes", type=int, default=10)
+    link.set_defaults(handler=_local_admin_link)
 
     drive = commands.add_parser(
         "drive-login",

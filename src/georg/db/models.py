@@ -87,11 +87,32 @@ class User(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     username: Mapped[str] = mapped_column(unique=True)
     password_hash: Mapped[str]
+    external_id: Mapped[str | None] = mapped_column(unique=True)
     role: Mapped[str]
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
     email: Mapped[str | None]
     last_login_at: Mapped[datetime | None]
     disabled_at: Mapped[datetime | None]
+
+
+class ConsumedAssertion(Base):
+    """Ids of WordPress sign-in assertions already used, so each is single-use."""
+
+    __tablename__ = "consumed_assertions"
+
+    jti: Mapped[str] = mapped_column(String(64), primary_key=True)
+    consumed_at: Mapped[datetime] = mapped_column(default=utcnow)
+
+
+class LoginToken(Base):
+    """One-time break-glass login links, created only by the server CLI."""
+
+    __tablename__ = "login_tokens"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    expires_at: Mapped[datetime]
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
 
 
 class AuditLog(Base):

@@ -134,6 +134,23 @@ class RetentionConfig(_Section):
     through Georg (or after discovery, if never published); 0 turns cleanup off."""
 
 
+class WordPressAuthConfig(_Section):
+    """Optional browser sign-in through a georg-bridge WordPress site."""
+
+    enabled: bool = False
+    site_url: str
+    key_id: str = Field(pattern=r"^[A-Za-z0-9._-]{1,64}$")
+    key: str
+    allow_insecure_http: bool = False
+
+    @model_validator(mode="after")
+    def _https(self) -> "WordPressAuthConfig":
+        scheme = self.site_url.split(":", 1)[0].lower()
+        if scheme != "https" and not (scheme == "http" and self.allow_insecure_http):
+            raise ValueError("site_url must be https:// (allow_insecure_http is for local tests)")
+        return self
+
+
 class GeorgConfig(_Section):
     instance: str = Field(pattern=r"^[a-z][a-z0-9-]*$")
     """Short stable name; part of every publication key, so never change it."""
@@ -145,6 +162,7 @@ class GeorgConfig(_Section):
     renditions: tuple[RenditionSpec, ...] = Field(default_factory=default_renditions)
     outputs: tuple[OutputConfig, ...] = ()
     review: ReviewConfig = ReviewConfig()
+    wordpress_auth: WordPressAuthConfig | None = None
     discovery: DiscoveryConfig = DiscoveryConfig()
     retention: RetentionConfig = RetentionConfig()
     calendar: CalendarConfig = CalendarConfig()

@@ -4,7 +4,7 @@ Tags: sermons, church, rest-api
 Requires at least: 5.6
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.4.2
+Stable tag: 0.5.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -40,6 +40,16 @@ sermons. This plugin is its WordPress side. It adds the REST namespace `georg/v1
   asking for `draft` leaves a sermon that has since been published, scheduled, or made
   private in that status; `private` and `publish` are always applied.
 
+* `GET /wp-json/georg/v1/users` and `GET /wp-json/georg/v1/users/<id>/role` - each user's
+  effective Georg role (the "Georg access" profile field, or the default from their
+  WordPress capabilities) for the optional WordPress sign-in mode.
+
+The plugin also provides the browser side of Georg's optional WordPress sign-in:
+`wp-admin/admin-post.php?action=georg_sign_in` sends a logged-in WordPress user back to
+Georg with a short-lived, single-use, signed assertion (see docs/wordpress.md). User
+profiles gain a "Georg access" field, editable only by users who can `edit_users`; the
+plugin refuses a change that would leave no user with effective Georg admin.
+
 Every request must be signed with HMAC-SHA256 using a key configured in wp-config.php
 (see docs/wordpress.md in the Georg repository for the protocol). Application Passwords,
 Basic auth and cookies are not accepted on these routes, and the key authenticates no
@@ -69,6 +79,15 @@ than five minutes are refused). PHP's `upload_max_filesize` and `post_max_size` 
 exceed the largest sermon MP3.
 
 == Changelog ==
+
+= 0.5.0 =
+* Optional WordPress sign-in for Georg: `admin-post.php?action=georg_sign_in` returns
+  the browser to Georg with a short-lived, single-use, HMAC-signed assertion (needs
+  `GEORG_BRIDGE_GEORG_URL` in wp-config.php).
+* "Georg access" field on user profiles (none/viewer/reviewer/admin, editable only by
+  users who can `edit_users`); a change leaving no effective Georg admin is refused.
+* Signed `GET /georg/v1/users` and `GET /georg/v1/users/<id>/role` routes for Georg's
+  hourly role re-check and read-only Users page.
 
 = 0.4.2 =
 * Relicensed from AGPL-3.0-only to GPL-2.0-or-later, the same as WordPress.

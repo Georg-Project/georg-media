@@ -105,6 +105,19 @@ type = "google_drive_upload"
 renditions = ["service_hq"]
 options = { folder_id = "env:GEORG_ARCHIVE_FOLDER_ID" }
 
+# Optional: sign in to the review UI through the church's WordPress site instead of
+# local Georg accounts (docs/wordpress.md, "WordPress sign-in"). When enabled it is the
+# only way in: /login redirects to the website, roles come from the "Georg access" field
+# on each WordPress user profile, and the Users admin page becomes read-only. Needs
+# georg-bridge 0.5.0 with GEORG_BRIDGE_GEORG_URL set on the site, and the same key as the
+# wordpress output (it may be the same output's site). If the website or bridge breaks,
+# `georg auth local-admin-link <admin>` prints a one-time break-glass login link.
+# [wordpress_auth]
+# enabled = true
+# site_url = "https://www.example.org"
+# key_id = "2026-11"
+# key = "env:GEORG_WP_KEY"
+
 [review]
 require_approval = true
 # Optional metadata fields left off the review form; saving keeps their values.
