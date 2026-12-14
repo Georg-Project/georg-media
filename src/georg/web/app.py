@@ -13,6 +13,7 @@ from typing import Annotated, Any, Final
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+import idna
 from fastapi import Depends, FastAPI, Form, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -153,7 +154,7 @@ def _csp_origin(url: str) -> str | None:
     if not site.scheme or site.hostname is None:
         return None
     try:
-        host = site.hostname.encode("idna").decode("ascii")
+        host = idna.encode(site.hostname, uts46=True).decode("ascii")
         port = site.port
     except (UnicodeError, ValueError):
         return None

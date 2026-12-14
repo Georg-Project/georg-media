@@ -298,14 +298,14 @@ def test_logout_redirects_wordpress_session_to_bridge(client: TestClient) -> Non
 def test_unicode_wordpress_host_is_punycode_in_csp(engine: Engine, tmp_path: Path) -> None:
     config = _wp_config(tmp_path)
     assert config.wordpress_auth is not None
-    auth = config.wordpress_auth.model_copy(update={"site_url": "https://bäcker.example"})
+    auth = config.wordpress_auth.model_copy(update={"site_url": "https://straße.example"})
     config = config.model_copy(update={"wordpress_auth": auth})
     app = create_app(config, engine, secret_key="test-secret")
     with TestClient(app) as test_client:
         response = test_client.get("/healthz")
     assert response.status_code == 200
     assert (
-        "form-action 'self' https://xn--bcker-gra.example"
+        "form-action 'self' https://xn--strae-oqa.example"
         in response.headers["content-security-policy"]
     )
 
