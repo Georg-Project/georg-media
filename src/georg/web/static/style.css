@@ -94,3 +94,5 @@ table.settings code { word-break: break-all; }
 .setting-form input[type="text"] { width: 24rem; }
 .setting-form textarea { width: 20rem; max-width: 45vw; }
 .editable-settings th { width: 22rem; }
+main:has(#show-advanced:not(:checked)) .advanced,
+main:has(#show-advanced:checked) .basic-only { display: none; }

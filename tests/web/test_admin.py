@@ -349,6 +349,19 @@ def test_settings_page_is_readable_by_a_viewer_without_edit_controls(env: Env) -
     assert ENV_SECRET not in response.text and LITERAL_SECRET not in response.text
 
 
+def test_settings_page_hides_advanced_settings_behind_a_toggle(env: Env) -> None:
+    _login(env.client, "root")
+    html = env.client.get("/admin/settings").text
+    assert 'id="show-advanced"' in html
+    assert "settings.js" in html
+    key = r'\s*<th scope="row"><code>([^<]+)</code>'
+    advanced = set(re.findall(r'<tr class="advanced">' + key, html))
+    plain = set(re.findall(r"<tr>" + key, html))
+    assert {"retention.days", "review.notify", "outputs.website.options.status"} <= plain
+    assert {"renditions.sermon.bitrate_kbps", "idle_shutdown_minutes"} <= advanced
+    assert '<section class="advanced" aria-labelledby="s-inputs">' in html
+
+
 def test_admin_changes_validates_reverts_and_audits_a_setting(env: Env) -> None:
     _login(env.client, "root")
     page = env.client.get("/admin/settings").text
@@ -526,6 +539,14 @@ def test_editable_settings_cover_processing_and_publishing_defaults(tmp_path: Pa
     assert rows["outputs.site.options.content_prefix"].nullable
     assert rows["outputs.site.options.status"].choices == ("draft", "private", "publish")
     assert not any("base_url" in key or "api_key" in key or "cache_dir" in key for key in rows)
+    basic = {key for key, row in rows.items() if not row.advanced}
+    assert basic == {
+        "review.notify",
+        "review.preachers",
+        "retention.days",
+        "outputs.site.transcript",
+        "outputs.site.options.status",
+    }
 
 
 def test_module_option_validation_uses_the_module_model(tmp_path: Path) -> None:
