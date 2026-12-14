@@ -20,6 +20,7 @@
       <a href="/">Services</a>
       <a href="/jobs">Jobs</a>
       {% if user.is_admin %}<a href="/admin">Admin</a>{% endif %}
+      <a href="/admin/settings">Settings</a>
       <a href="/account">Account</a>
       <form method="post" action="/logout" class="inline">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

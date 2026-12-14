@@ -11,9 +11,12 @@ import os
 import re
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
-from typing import Any, Final
+from types import UnionType
+from typing import Any, Final, Literal, Union, get_args, get_origin
 
 from georg.core.config import SECRET_PREFIX, GeorgConfig
+from georg.core.settings import value_at_data
+from georg.db.engine import DB_FILENAME
 
 SECRET_KEY: Final = re.compile(r"password|secret|token|key|credential|private", re.IGNORECASE)
 HIDDEN: Final = "(hidden)"
@@ -41,6 +44,20 @@ class SettingsSection:
     modules: list[ModuleView] = field(default_factory=list)
     check: str | None = None
     """Connection check id for the whole section (e.g. "smtp")."""
+
+
+@dataclass(frozen=True)
+class EditableSetting:
+    """One database-overridable value shown with its file value and provenance."""
+
+    key: str
+    label: str
+    kind: str
+    value: Any
+    file_value: Any
+    overridden: bool
+    nullable: bool = False
+    choices: tuple[str, ...] = ()
 
 
 def env_reference(value: str) -> str:
@@ -127,17 +144,38 @@ def _rendition(spec: Mapping[str, Any]) -> str:
     return f"{spec['span']} span, {channels}, {spec['sample_rate']} Hz, {rate}"
 
 
+def _annotated(rows: list[tuple[str, str]], label: str, reason: str) -> list[tuple[str, str]]:
+    return [(k, f"{v} — {reason}" if k == label else v) for k, v in rows]
+
+
 def settings_sections(config: GeorgConfig, checkable: Checkable) -> list[SettingsSection]:
     data = config.model_dump(mode="json")
     processors = data["processors"]
     review = dict(data["review"])
     smtp = review.pop("smtp")
-    return [
-        SettingsSection(
-            "general",
-            "Instance",
-            rows({k: data[k] for k in ("instance", "data_dir", "timezone", "language")}),
+    general = _annotated(
+        rows({k: data[k] for k in ("instance", "data_dir", "timezone", "language")}),
+        "data_dir",
+        "server-only: deployment path",
+    )
+    general.insert(
+        2,
+        (
+            "database",
+            f"{config.data_dir / DB_FILENAME} — server-only: local SQLite database",
         ),
+    )
+    wordpress_auth = (
+        [
+            *rows(data["wordpress_auth"]),
+            ("editable_in_georg", "no — server-only sign-in deployment switch"),
+        ]
+        if data.get("wordpress_auth")
+        else [("wordpress_auth", "not configured — server-only sign-in deployment switch")]
+    )
+    return [
+        SettingsSection("general", "Instance", general),
+        SettingsSection("sign-in", "WordPress sign-in", wordpress_auth),
         SettingsSection(
             "inputs",
             "Inputs",
@@ -190,11 +228,249 @@ def settings_sections(config: GeorgConfig, checkable: Checkable) -> list[Setting
         SettingsSection(
             "idle",
             "Idle shutdown",
-            rows(
-                {
-                    "idle_shutdown_minutes": data["idle_shutdown_minutes"],
-                    "idle_shutdown_command": data["idle_shutdown_command"],
-                }
+            _annotated(
+                rows(
+                    {
+                        "idle_shutdown_minutes": data["idle_shutdown_minutes"],
+                        "idle_shutdown_command": data["idle_shutdown_command"],
+                    }
+                ),
+                "idle_shutdown_command",
+                "server-only: host power-off command",
             ),
         ),
     ]
+
+
+SERVER_OPTION: Final = re.compile(
+    r"(^|\.)(base_url|rest_prefix|allow_insecure_http|api_key|key|key_id|credentials_file|key_file|"
+    r"cache_dir|download_root|model_path|prompt_file|results_dir|timeout_s|attempts)$",
+    re.IGNORECASE,
+)
+"""Connection, credential, and host-filesystem options stay server-only in phase 1."""
+
+
+def _kind(value: Any) -> str | None:
+    if isinstance(value, bool):
+        return "bool"
+    if isinstance(value, int) and not isinstance(value, bool):
+        return "int"
+    if isinstance(value, float):
+        return "float"
+    if isinstance(value, str):
+        return "text"
+    return None
+
+
+def _leaves(value: Any, prefix: str = "") -> Iterator[tuple[str, Any]]:
+    if isinstance(value, Mapping):
+        for k, v in value.items():
+            yield from _leaves(v, f"{prefix}.{k}" if prefix else str(k))
+    elif not isinstance(value, list):
+        yield prefix, value
+
+
+def _annotation_kind(annotation: Any) -> tuple[str | None, bool]:
+    """(scalar input kind, nullable) for a pydantic field annotation."""
+    origin = get_origin(annotation)
+    if origin in (Union, UnionType):
+        args = [a for a in get_args(annotation) if a is not type(None)]
+        nullable = len(args) != len(get_args(annotation))
+        if len(args) != 1:
+            return None, nullable
+        kind, _ = _annotation_kind(args[0])
+        return kind, nullable
+    if origin is Literal:
+        literal_args = get_args(annotation)
+        return (_kind(literal_args[0]) if literal_args else None), False
+    return _kind(annotation() if annotation in (bool, int, float, str) else None), False
+
+
+def _scalar_options(model: type[Any], raw: Mapping[str, Any]) -> dict[str, tuple[Any, str, bool]]:
+    """Scalar options after applying the module model's defaults.
+
+    The tuple is (JSON value, input kind, nullable). None-valued scalar fields are
+    included so deployment-independent defaults can be set without first editing TOML.
+    """
+    try:
+        merged = model.model_validate(dict(raw)).model_dump(mode="json")
+    except Exception:
+        merged = dict(raw)
+    found: dict[str, tuple[Any, str, bool]] = {}
+    model_fields = getattr(model, "model_fields", {})
+    for path, value in _leaves(merged):
+        if path.split(".", 1)[0] not in model_fields:
+            continue
+        if SECRET_KEY.search(path) or SERVER_OPTION.search(path):
+            continue
+        kind = _kind(value)
+        nullable = False
+        if "." not in path and path in model_fields:
+            annotation_kind, nullable = _annotation_kind(model_fields[path].annotation)
+            if kind is None:
+                kind = annotation_kind
+        if kind is not None:
+            found[path] = (value, kind, nullable or value is None)
+    return found
+
+
+def processor_options_model(role: str, type_name: str) -> type[Any] | None:
+    if role == "detector" and type_name == "llm":
+        from georg.modules.processors.detect.llm import LlmDetectorOptions
+
+        return LlmDetectorOptions
+    if role in ("transcriber", "sermon_transcriber"):
+        if type_name == "faster_whisper":
+            from georg.modules.processors.transcribe.faster_whisper import FasterWhisperOptions
+
+            return FasterWhisperOptions
+        if type_name == "openai_compatible":
+            from georg.modules.processors.transcribe.openai_compatible import TranscriberOptions
+
+            return TranscriberOptions
+    if role == "formatter":
+        if type_name == "llama_cpp":
+            from georg.modules.processors.format.llama_cpp import LlamaFormatterOptions
+
+            return LlamaFormatterOptions
+        if type_name == "openai_chat":
+            from georg.modules.processors.format.openai_chat import FormatterOptions
+
+            return FormatterOptions
+    return None
+
+
+def editable_settings(
+    file_config: GeorgConfig, effective: GeorgConfig, overrides: Mapping[str, Any]
+) -> list[EditableSetting]:
+    """Every phase-1 editable setting, with the value the TOML file would have."""
+    file_data = file_config.model_dump(mode="json")
+    effective_data = effective.model_dump(mode="json")
+    rows: list[EditableSetting] = []
+
+    def add(
+        key: str,
+        label: str,
+        kind: str,
+        value: Any,
+        file_value: Any,
+        *,
+        nullable: bool = False,
+        choices: tuple[str, ...] = (),
+    ) -> None:
+        rows.append(
+            EditableSetting(
+                key,
+                label,
+                kind,
+                value,
+                file_value,
+                key in overrides,
+                nullable=nullable,
+                choices=choices,
+            )
+        )
+
+    def direct(key: str, label: str, kind: str, *, nullable: bool = False) -> None:
+        add(
+            key,
+            label,
+            kind,
+            value_at_data(effective_data, key),
+            value_at_data(file_data, key),
+            nullable=nullable,
+        )
+
+    direct("review.notify", "Review email recipients", "emails")
+    direct("idle_shutdown_minutes", "Idle power-off minutes", "int", nullable=True)
+    direct("retention.days", "Retention days", "int")
+    direct("review.preachers", "Always-offered preacher names", "strings")
+    direct("discovery.start_date", "Discovery start date", "date", nullable=True)
+    direct("processors.sermon_transcribe_pad_ms", "Sermon transcription padding (ms)", "int")
+
+    for input_config in file_data["inputs"]:
+        if input_config["type"] != "google_drive":
+            continue
+        from georg.modules.inputs.google_drive import GoogleDriveInputOptions
+
+        name = input_config["name"]
+        effective_input = next(i for i in effective_data["inputs"] if i["name"] == name)
+        file_options = _scalar_options(GoogleDriveInputOptions, input_config["options"])
+        effective_options = _scalar_options(GoogleDriveInputOptions, effective_input["options"])
+        if "stable_minutes" in effective_options:
+            value, kind, nullable = effective_options["stable_minutes"]
+            file_value = file_options.get("stable_minutes", effective_options["stable_minutes"])[0]
+            add(
+                f"inputs.{name}.options.stable_minutes",
+                f"Drive input {name}: stable minutes",
+                kind,
+                value,
+                file_value,
+                nullable=nullable,
+            )
+
+    for role in ("detector", "transcriber", "sermon_transcriber", "formatter"):
+        file_module = file_data["processors"].get(role)
+        effective_module = effective_data["processors"].get(role)
+        if not isinstance(file_module, dict) or not isinstance(effective_module, dict):
+            continue
+        model = processor_options_model(role, str(file_module["type"]))
+        if model is None:
+            continue
+        file_options = _scalar_options(model, file_module["options"])
+        effective_options = _scalar_options(model, effective_module["options"])
+        for option, (value, kind, nullable) in sorted(effective_options.items()):
+            file_value = file_options.get(option, effective_options[option])[0]
+            add(
+                f"processors.{role}.options.{option}",
+                f"{role.replace('_', ' ').title()} option: {option}",
+                kind,
+                value,
+                file_value,
+                nullable=nullable,
+            )
+
+    for file_output, effective_output in zip(
+        file_data["outputs"], effective_data["outputs"], strict=True
+    ):
+        if file_output["type"] != "wordpress":
+            continue
+        from georg.modules.outputs.wordpress import WordPressOptions
+
+        name = file_output["name"]
+        add(
+            f"outputs.{name}.transcript",
+            f"WordPress output {name}: include transcript",
+            "bool",
+            effective_output["transcript"],
+            file_output["transcript"],
+        )
+        file_options = _scalar_options(WordPressOptions, file_output["options"])
+        effective_options = _scalar_options(WordPressOptions, effective_output["options"])
+        for option, (value, kind, nullable) in sorted(effective_options.items()):
+            file_value = file_options.get(option, effective_options[option])[0]
+            add(
+                f"outputs.{name}.options.{option}",
+                f"WordPress output {name}: {option}",
+                kind,
+                value,
+                file_value,
+                nullable=nullable,
+                choices=("draft", "private", "publish") if option == "status" else (),
+            )
+
+    rendition_fields = ("channels", "sample_rate", "bitrate_kbps", "vbr_quality")
+    file_renditions = {r["name"]: r for r in file_data["renditions"]}
+    for rendition in effective_data["renditions"]:
+        file_rendition = file_renditions[rendition["name"]]
+        for field_name in rendition_fields:
+            value = rendition[field_name]
+            add(
+                f"renditions.{rendition['name']}.{field_name}",
+                f"Rendition {rendition['name']}: {field_name}",
+                "int",
+                value,
+                file_rendition[field_name],
+                nullable=field_name in ("bitrate_kbps", "vbr_quality"),
+            )
+    return rows
