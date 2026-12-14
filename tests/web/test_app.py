@@ -950,7 +950,8 @@ def test_unsaved_edits_disable_approve_in_a_browser(env: Env) -> None:
 
 @pytest.mark.parametrize("post_page", [False, True])
 def test_idle_shutdown_replaces_the_page_in_a_browser(env: Env, post_page: bool) -> None:
-    """Drives idle.js in headless Chromium (see the browser test above for running it)."""
+    """Drives idle.js in headless Chromium (see the browser test above for running it).
+    The GET page gets an edit, so it warns about unsaved changes; the POST page has none."""
     sync_api = pytest.importorskip("playwright.sync_api")
     _login(env)
     base = "http://testserver"
@@ -1011,9 +1012,13 @@ def test_idle_shutdown_replaces_the_page_in_a_browser(env: Env, post_page: bool)
         assert status_polls >= 3, "the poll after the transient failure did not recover"
         assert page.locator("form").count() > 0
         assert page.locator("h1").inner_text() != "Georg turned off"
+        if not post_page:
+            page.locator("input[name=title]").fill("Edited")
 
         offline.append(True)
-        page.wait_for_selector("text=Unsaved changes on the previous page were not saved.")
+        page.wait_for_selector("text=Georg turned off")
+        unsaved = page.locator("text=Unsaved changes on the previous page were not saved.")
+        assert unsaved.count() == (0 if post_page else 1)
         assert page.locator("h1").inner_text() == "Georg turned off"
         assert "because nothing was happening" in page.locator("main").inner_text()
         assert page.locator("form").count() == 0

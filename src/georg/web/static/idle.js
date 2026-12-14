@@ -37,8 +37,19 @@
     var method = document.querySelector('meta[name="georg-page-method"]');
     return method && method.content === "GET" ? location.href : "/";
   }
+  function edited() {
+    return Array.prototype.some.call(document.querySelectorAll("input, textarea, select"), function (el) {
+      if (!el.name || el.type === "hidden") return false;
+      if (el.type === "checkbox" || el.type === "radio") return el.checked !== el.defaultChecked;
+      if (el.tagName === "SELECT") {
+        return Array.prototype.some.call(el.options, function (o) { return o.selected !== o.defaultSelected; });
+      }
+      return el.value.replace(/\r\n?/g, "\n") !== el.defaultValue.replace(/\r\n?/g, "\n");
+    });
+  }
   function shutDown() {
     gone = true;
+    var lost = edited();
     var target = restartUrl();
     if (window.stop) window.stop();
     try {
@@ -49,7 +60,7 @@
       "<title>Georg turned off</title>" +
       "</head><body><main><h1>Georg turned off</h1>" +
       "<p>Georg turned off because nothing was happening.</p>" +
-      "<p><strong>Unsaved changes on the previous page were not saved.</strong></p>" +
+      (lost ? "<p><strong>Unsaved changes on the previous page were not saved.</strong></p>" : "") +
       '<p><a class="restart" href="' + attribute(target) + '">Start Georg again</a></p>' +
       "</main></body></html>";
     document.open();
