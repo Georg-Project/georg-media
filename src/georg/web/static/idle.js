@@ -37,13 +37,12 @@
     var method = document.querySelector('meta[name="georg-page-method"]');
     return method && method.content === "GET" ? location.href : "/";
   }
-  // A page answering a POST that shows a form is a rejected submission: its draft is unsaved.
+  // A rejected submission (an error response) shows its unsaved draft as the field defaults.
   function edited() {
-    var method = document.querySelector('meta[name="georg-page-method"]');
-    var posted = method && method.content === "POST";
+    var rejected = !!document.querySelector('meta[name="georg-page-rejected"]');
     return Array.prototype.some.call(document.querySelectorAll("input, textarea, select"), function (el) {
       if (!el.name || el.type === "hidden") return false;
-      if (posted) return true;
+      if (rejected) return true;
       if (el.type === "checkbox" || el.type === "radio") return el.checked !== el.defaultChecked;
       if (el.tagName === "SELECT") {
         return Array.prototype.some.call(el.options, function (o) { return o.selected !== o.defaultSelected; });

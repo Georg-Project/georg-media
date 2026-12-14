@@ -347,7 +347,13 @@ def create_app(
         return templates.TemplateResponse(
             request,
             name,
-            {"user": user, "csrf_token": csrf_token(request), "flashes": flashes, **context},
+            {
+                "user": user,
+                "csrf_token": csrf_token(request),
+                "flashes": flashes,
+                "page_rejected": status_code >= 400,
+                **context,
+            },
             status_code=status_code,
         )
 
