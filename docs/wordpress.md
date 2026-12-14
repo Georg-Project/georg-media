@@ -215,10 +215,10 @@ and no "Sign in with WordPress" button.
    GET, so the `SameSite=Lax` session cookie is sent on the way back) to
    `<site>/wp-admin/admin-post.php?action=georg_sign_in&state=…&return=…&key_id=…`.
 2. Not logged in to WordPress, the browser is bounced through `wp-login.php` and back.
-3. The bridge builds a signed assertion: the WordPress user id, login, display name,
-   email, effective Georg role, issue/expiry times (60 s), the `state`, the validated
-   return URL, and a unique id, HMAC-SHA256-signed with the shared key, and redirects
-   the browser back to Georg with it.
+3. The bridge builds a signed assertion: audience `georg_sign_in`, the WordPress user
+   id, login, display name, email, effective Georg role, issue/expiry times (60 s),
+   the `state`, the validated return URL, and a unique id, HMAC-SHA256-signed with
+   the shared key, and redirects the browser back to Georg with it.
 4. Georg verifies the signature, expiry, `state` against the browser session (this binds
    the login to the browser that started it, preventing login CSRF), and that the
    assertion id has not been used (one-time). It creates or updates the local user row
@@ -230,8 +230,21 @@ and no "Sign in with WordPress" button.
    on the next request: a changed role is applied, `none` or a missing user ends the
    session. `GET /georg/v1/users` lists every user's effective role for the read-only
    Users page.
-6. Sign-out ends the Georg session and offers a link to also sign out of the website —
-   otherwise the next `/login` would sign the browser straight back in.
+6. Sign-out ends the Georg session and, for a session that came from WordPress
+   sign-in, redirects the browser to `admin-post.php?action=georg_sign_out` with a
+   short-lived Georg-signed assertion whose audience is `georg_sign_out` and whose
+   return is `<georg base URL>/logged-out`. The bridge verifies the signature,
+   expiry, audience and return URL; only then does it call `wp_logout()` and send the
+   browser back to Georg. `/logged-out` is reachable without a session and says the
+   browser is signed out of both Georg and the website. An invalid or expired
+   sign-out assertion never ends the WordPress session; the bridge shows an error
+   with a plain link to `wp-login.php?action=logout`.
+
+   Combined sign-out requires georg-bridge 0.6.0. Older bridges do not know
+   `georg_sign_out`: WordPress's `admin-post.php` answers the redirect with a blank
+   400, although the Georg session has still ended. Break-glass and password
+   sessions keep the old behavior: Georg renders its signed-out page with an "Also
+   sign out of the website" link.
 
 ### Roles and the "Georg access" profile field
 

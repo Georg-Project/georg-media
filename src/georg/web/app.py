@@ -75,6 +75,7 @@ from georg.web.wordpress_auth import (
     AUTH_STATE,
     new_state,
     sign_in_url,
+    sign_out_url,
     valid_return_url,
     verify_assertion,
 )
@@ -521,12 +522,32 @@ def create_app(
 
     @app.post("/logout")
     def logout(request: Request) -> Response:
+        auth = config.wordpress_auth
+        wordpress_session = isinstance(
+            request.session.get(AUTH_ROLE), str
+        ) and not request.session.get(SESSION_BREAK_GLASS)
         request.session.clear()
+        if auth is not None and auth.enabled and wordpress_session:
+            from georg.core.config import resolve_secret
+
+            base = config.review.base_url or str(request.base_url).rstrip("/")
+            return _redirect(
+                sign_out_url(
+                    auth.site_url,
+                    return_url=base.rstrip("/") + "/logged-out",
+                    key_id=auth.key_id,
+                    secret=resolve_secret(auth.key),
+                )
+            )
         return render(
             request,
             "logout.html",
-            {"website_url": config.wordpress_auth.site_url if config.wordpress_auth else None},
+            {"website_url": auth.site_url if auth else None, "combined": False},
         )
+
+    @app.get("/logged-out", response_class=HTMLResponse)
+    def logged_out(request: Request) -> Response:
+        return render(request, "logout.html", {"website_url": None, "combined": True})
 
     # --- services -----------------------------------------------------------------
 

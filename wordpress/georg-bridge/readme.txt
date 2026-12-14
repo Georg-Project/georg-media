@@ -4,7 +4,7 @@ Tags: sermons, church, rest-api
 Requires at least: 5.6
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.5.0
+Stable tag: 0.6.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -46,9 +46,11 @@ sermons. This plugin is its WordPress side. It adds the REST namespace `georg/v1
 
 The plugin also provides the browser side of Georg's optional WordPress sign-in:
 `wp-admin/admin-post.php?action=georg_sign_in` sends a logged-in WordPress user back to
-Georg with a short-lived, single-use, signed assertion (see docs/wordpress.md). User
-profiles gain a "Georg access" field, editable only by users who can `edit_users`; the
-plugin refuses a change that would leave no user with effective Georg admin.
+Georg with a short-lived, single-use, signed assertion (see docs/wordpress.md), and
+`action=georg_sign_out` accepts Georg's signed sign-out assertion, ends the WordPress
+session, and returns the browser to Georg. User profiles gain a "Georg access" field,
+editable only by users who can `edit_users`; the plugin refuses a change that would
+leave no user with effective Georg admin.
 
 Every request must be signed with HMAC-SHA256 using a key configured in wp-config.php
 (see docs/wordpress.md in the Georg repository for the protocol). Application Passwords,
@@ -79,6 +81,13 @@ than five minutes are refused). PHP's `upload_max_filesize` and `post_max_size` 
 exceed the largest sermon MP3.
 
 == Changelog ==
+
+= 0.6.0 =
+* `admin-post.php?action=georg_sign_out` accepts a short-lived Georg-signed assertion with
+  audience `georg_sign_out`, ends the WordPress session, and returns the browser to the
+  configured Georg instance. Invalid or expired requests do not log anyone out.
+* Sign-in assertions now carry audience `georg_sign_in`, so sign-in and sign-out
+  assertions cannot be replayed in each other's endpoints.
 
 = 0.5.0 =
 * Optional WordPress sign-in for Georg: `admin-post.php?action=georg_sign_in` returns

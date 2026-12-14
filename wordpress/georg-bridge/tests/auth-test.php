@@ -40,6 +40,7 @@ $georg_now    = 1700000000;
 function georg_payload( $overrides = array() ) {
 	return array_merge(
 		array(
+			'aud'          => 'georg_sign_in',
 			'wp_user_id'   => 7,
 			'login'        => 'editor',
 			'display_name' => 'The Editor',

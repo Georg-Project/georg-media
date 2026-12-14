@@ -44,6 +44,17 @@ def _b64decode(value: str) -> bytes:
     return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
 
 
+def sign_assertion(payload: dict[str, Any], *, key_id: str, secret: str) -> str:
+    """Sign an assertion payload in the bridge's format."""
+    body = {"v": AUTH_VERSION, "kid": key_id, **payload}
+    raw = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
+    payload_text = base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
+    raw_secret = decode_secret(secret)
+    message = f"{AUTH_ALGORITHM}\n{key_id}\n{payload_text}".encode()
+    signature = hmac.new(raw_secret, message, hashlib.sha256).hexdigest()
+    return f"{payload_text}.{signature}"
+
+
 def verify_assertion(
     assertion: str,
     *,
@@ -64,6 +75,10 @@ def verify_assertion(
             raise ValueError("invalid assertion signature")
         if payload.get("v") != AUTH_VERSION or payload.get("kid") != key_id:
             raise ValueError("unsupported assertion")
+        # Bridge 0.5.0 sign-in assertions predate aud and are still accepted here;
+        # a present but wrong audience (notably georg_sign_out) is not.
+        if payload.get("aud", "georg_sign_in") != "georg_sign_in":
+            raise ValueError("wrong assertion audience")
         fields = ("wp_user_id", "iat", "exp")
         if not all(isinstance(payload.get(field), int) for field in fields):
             raise ValueError("invalid assertion times")
@@ -91,6 +106,42 @@ def verify_assertion(
         raise ValueError("invalid WordPress assertion") from exc
 
 
+def verify_sign_out_assertion(
+    assertion: str,
+    *,
+    key_id: str,
+    secret: str,
+    now: int | None = None,
+) -> dict[str, Any]:
+    """Verify a sign-out assertion as the bridge does (used in round-trip tests)."""
+    try:
+        payload_text, signature = assertion.split(".", 1)
+        payload = json.loads(_b64decode(payload_text))
+        if not isinstance(payload, dict) or len(signature) != 64:
+            raise ValueError
+        raw_secret = decode_secret(secret)
+        message = f"{AUTH_ALGORITHM}\n{key_id}\n{payload_text}".encode()
+        expected = hmac.new(raw_secret, message, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(signature, expected):
+            raise ValueError("invalid assertion signature")
+        if (
+            payload.get("v") != AUTH_VERSION
+            or payload.get("kid") != key_id
+            or payload.get("aud") != "georg_sign_out"
+        ):
+            raise ValueError("unsupported assertion")
+        if not isinstance(payload.get("iat"), int) or not isinstance(payload.get("exp"), int):
+            raise ValueError("invalid assertion times")
+        if not isinstance(payload.get("return"), str) or not isinstance(payload.get("jti"), str):
+            raise ValueError("invalid assertion fields")
+        current = int(time.time()) if now is None else now
+        if payload["exp"] <= current or payload["exp"] - payload["iat"] > AUTH_LIFETIME + 5:
+            raise ValueError("assertion expired")
+        return payload
+    except (ValueError, UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError) as exc:
+        raise ValueError("invalid WordPress sign-out assertion") from exc
+
+
 def valid_return_url(return_url: str, base_url: str) -> bool:
     """Accept only a same-origin absolute URL under the configured Georg base URL."""
     base, target = urlsplit(base_url), urlsplit(return_url)
@@ -109,6 +160,33 @@ def sign_in_url(site_url: str, *, state: str, return_url: str, key_id: str) -> s
     query = urlencode(
         {"action": "georg_sign_in", "state": state, "return": return_url, "key_id": key_id}
     )
+    return urlunsplit((parsed.scheme, parsed.netloc, path, query, ""))
+
+
+def sign_out_url(
+    site_url: str,
+    *,
+    return_url: str,
+    key_id: str,
+    secret: str,
+    now: int | None = None,
+) -> str:
+    """Build the bridge's browser sign-out URL with a short-lived signed request."""
+    issued = int(time.time()) if now is None else now
+    assertion = sign_assertion(
+        {
+            "aud": "georg_sign_out",
+            "iat": issued,
+            "exp": issued + AUTH_LIFETIME,
+            "return": return_url,
+            "jti": secrets.token_urlsafe(16),
+        },
+        key_id=key_id,
+        secret=secret,
+    )
+    parsed = urlsplit(site_url)
+    path = parsed.path.rstrip("/") + "/wp-admin/admin-post.php"
+    query = urlencode({"action": "georg_sign_out", "assertion": assertion})
     return urlunsplit((parsed.scheme, parsed.netloc, path, query, ""))
 
 

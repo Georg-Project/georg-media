@@ -8,6 +8,7 @@ import json
 import re
 import time
 from collections.abc import Iterator
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -19,7 +20,13 @@ from georg.db.engine import session_factory
 from georg.db.repositories import UserRepository
 from georg.web import create_app
 from georg.web.auth import hash_password
-from georg.web.wordpress_auth import sign_in_url, valid_return_url, verify_assertion
+from georg.web.wordpress_auth import (
+    sign_in_url,
+    sign_out_url,
+    valid_return_url,
+    verify_assertion,
+    verify_sign_out_assertion,
+)
 
 SECRET = base64.urlsafe_b64encode(b"k" * 32).rstrip(b"=").decode()
 PASSWORD = "correct horse battery"
@@ -30,6 +37,7 @@ def _payload(**changes: object) -> dict[str, object]:
     payload: dict[str, object] = {
         "v": 1,
         "kid": "test-key",
+        "aud": "georg_sign_in",
         "wp_user_id": 7,
         "login": "editor",
         "display_name": "The Editor",
@@ -74,6 +82,13 @@ def test_verify_assertion_rejects(mutation: dict[str, object]) -> None:
         verify_assertion(_assertion(_payload(**mutation)), key_id="test-key", secret=SECRET)
 
 
+def test_verify_assertion_accepts_bridge_0_5_without_audience() -> None:
+    payload = _payload()
+    del payload["aud"]
+    parsed = verify_assertion(_assertion(payload), key_id="test-key", secret=SECRET)
+    assert parsed.wp_user_id == 7
+
+
 def test_verify_assertion_rejects_wrong_key() -> None:
     wrong = base64.urlsafe_b64encode(b"x" * 32).rstrip(b"=").decode()
     with pytest.raises(ValueError, match="invalid WordPress assertion"):
@@ -103,6 +118,35 @@ def test_sign_in_url() -> None:
     )
     assert url.startswith("https://www.example.org/wp-admin/admin-post.php?")
     assert "action=georg_sign_in" in url and "state=abc" in url and "key_id=k1" in url
+
+
+def test_sign_out_url_roundtrip() -> None:
+    from urllib.parse import parse_qs, urlsplit
+
+    url = sign_out_url(
+        "https://www.example.org",
+        return_url="https://georg.example.org/logged-out",
+        key_id="test-key",
+        secret=SECRET,
+        now=1_700_000_000,
+    )
+    parts = urlsplit(url)
+    assert parts.path == "/wp-admin/admin-post.php"
+    query = parse_qs(parts.query)
+    assert query["action"] == ["georg_sign_out"]
+    payload = verify_sign_out_assertion(
+        query["assertion"][0], key_id="test-key", secret=SECRET, now=1_700_000_000
+    )
+    assert payload["aud"] == "georg_sign_out"
+    assert payload["return"] == "https://georg.example.org/logged-out"
+    assert payload["exp"] - payload["iat"] == 60
+
+
+def test_sign_in_rejects_sign_out_audience() -> None:
+    with pytest.raises(ValueError, match="invalid WordPress assertion"):
+        verify_assertion(
+            _assertion(_payload(aud="georg_sign_out")), key_id="test-key", secret=SECRET
+        )
 
 
 def _wp_config(tmp_path: Path) -> GeorgConfig:
@@ -227,14 +271,56 @@ def test_admin_users_is_read_only(client: TestClient) -> None:
     assert response.status_code == 403
 
 
-def test_logout_page_links_website(client: TestClient) -> None:
+def test_logout_redirects_wordpress_session_to_bridge(client: TestClient) -> None:
     state = _state(client)
     _callback(client, state)
     token = re.search(r'name="csrf_token" value="([^"]+)"', client.get("/").text)
     assert token
-    response = client.post("/logout", data={"csrf_token": token.group(1)})
+    response = client.post("/logout", data={"csrf_token": token.group(1)}, follow_redirects=False)
+    assert response.status_code == 303
+    location = response.headers["location"]
+    assert location.startswith("https://www.example.org/wp-admin/admin-post.php?")
+    assert "action=georg_sign_out" in location
+    from urllib.parse import parse_qs, urlsplit
+
+    assertion = parse_qs(urlsplit(location).query)["assertion"][0]
+    payload = verify_sign_out_assertion(assertion, key_id="test-key", secret=SECRET)
+    assert payload["return"] == "http://testserver/logged-out"
+    assert client.get("/", follow_redirects=False).status_code == 303
+
+
+def test_logged_out_is_reachable_anonymously(client: TestClient) -> None:
+    response = client.get("/logged-out")
+    assert response.status_code == 200
+    assert "signed out of Georg and the website" in response.text
+    assert "Also sign out" not in response.text
+
+
+def test_break_glass_logout_keeps_local_behavior(client: TestClient, engine: Engine) -> None:
+    import hashlib
+    import secrets
+
+    from georg.db.models import LoginToken
+    from georg.db.types import utcnow
+
+    token = secrets.token_urlsafe(32)
+    with session_factory(engine).begin() as s:
+        user = UserRepository(s).by_username("legacy")
+        assert user is not None
+        s.add(
+            LoginToken(
+                token_hash=hashlib.sha256(token.encode()).hexdigest(),
+                user_id=user.id,
+                expires_at=utcnow() + timedelta(minutes=10),
+            )
+        )
+    assert client.get(f"/login/local/{token}", follow_redirects=False).status_code == 303
+    csrf = re.search(r'name="csrf_token" value="([^"]+)"', client.get("/").text)
+    assert csrf
+    response = client.post("/logout", data={"csrf_token": csrf.group(1)})
     assert response.status_code == 200
     assert "wp-login.php?action=logout" in response.text
+    assert "georg_sign_out" not in response.text
 
 
 def test_role_recheck_ends_session_when_removed(
