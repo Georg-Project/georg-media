@@ -160,18 +160,15 @@ def create_app(
     secret_key = secret_key or os.environ.get(SECRET_ENV)
     if not secret_key:
         raise ConfigError(f"environment variable {SECRET_ENV} is not set")
+    file_config = config.model_copy(deep=True)
     store = store or LocalStore.for_data_dir(config.data_dir)
     queue = queue or JobQueue(engine)
     sessions = session_factory(engine)
     readers = session_factory(engine, immediate=False)
     source_url = source_url or os.environ.get(SOURCE_URL_ENV, DEFAULT_SOURCE_URL)
-    if activity is None and config.idle_shutdown_minutes is not None:
+    explicit_activity = activity is not None
+    if activity is None:
         activity = ActivityMarker.for_data_dir(config.data_dir)
-    idle_after = (
-        None
-        if config.idle_shutdown_minutes is None
-        else timedelta(minutes=config.idle_shutdown_minutes)
-    )
     clock = activity.clock if activity is not None else utcnow
     started = clock()
 
@@ -200,7 +197,11 @@ def create_app(
     async def security_headers(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
-        if activity is not None and request.url.path not in EXEMPT_PATHS:
+        if (
+            activity is not None
+            and (explicit_activity or config.idle_shutdown_minutes is not None)
+            and request.url.path not in EXEMPT_PATHS
+        ):
             activity.touch()
         response = await call_next(request)
         for name, value in _SECURITY_HEADERS.items():
@@ -372,10 +373,11 @@ def create_app(
 
     @app.get("/idle-status")
     def idle_status(user: User, session: DB) -> dict[str, Any]:
-        if idle_after is None or activity is None:
+        minutes = config.idle_shutdown_minutes
+        if minutes is None:
             return {"enabled": False, "busy": False, "seconds_left": None}
         state = idle_state(session.connection(), activity, started)
-        left = state.remaining(idle_after, clock())
+        left = state.remaining(timedelta(minutes=minutes), clock())
         return {"enabled": True, "busy": state.busy, "seconds_left": int(left.total_seconds())}
 
     def wordpress_login_redirect(request: Request, next: str | None = None) -> RedirectResponse:
@@ -1035,7 +1037,7 @@ def create_app(
 
     admin.register(
         app,
-        admin.AdminDeps(config, sessions, readers, queue, render, _redirect, _flash),
+        admin.AdminDeps(config, file_config, sessions, readers, queue, render, _redirect, _flash),
         current_user,
     )
     return app

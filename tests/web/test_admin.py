@@ -154,6 +154,8 @@ def _admin_posts(env: Env) -> list[tuple[str, dict[str, str]]]:
         ("/admin/checks/output/website", {}),
         ("/admin/checks/email/smtp", {}),
         ("/admin/checks/email/me", {}),
+        ("/admin/settings", {"key": "retention.days", "value": "30"}),
+        ("/admin/settings/revert", {"key": "retention.days"}),
     ]
 
 
@@ -172,7 +174,7 @@ def test_viewer_gets_403_on_every_changing_route(env: Env) -> None:
 def test_reviewer_can_edit_but_not_administer(env: Env) -> None:
     _login(env.client, "rev")
     assert env.client.get("/admin").status_code == 403
-    assert env.client.get("/admin/settings").status_code == 403
+    assert env.client.get("/admin/settings").status_code == 200
     for path, data in _admin_posts(env):
         assert _post(env, path, **data).status_code == 403, path
     assert _post(env, "/jobs/discover").status_code == 200
@@ -336,6 +338,70 @@ def test_settings_page_never_shows_secrets(env: Env) -> None:
     assert "No test available." in html
 
 
+def test_settings_page_is_readable_by_a_viewer_without_edit_controls(env: Env) -> None:
+    _login(env.client, "view")
+    response = env.client.get("/admin/settings")
+    assert response.status_code == 200
+    assert "Editable settings" in response.text
+    assert "Only admins can change settings." in response.text
+    assert 'action="/admin/settings"' not in response.text
+    assert 'hx-post="/admin/checks/output/website"' not in response.text
+    assert ENV_SECRET not in response.text and LITERAL_SECRET not in response.text
+
+
+def test_admin_changes_validates_reverts_and_audits_a_setting(env: Env) -> None:
+    _login(env.client, "root")
+    page = env.client.get("/admin/settings").text
+    assert 'name="key" value="retention.days"' in page
+    assert 'name="key" value="outputs.website.options.status"' in page
+    assert 'name="key" value="inputs.drive.options.stable_minutes"' in page
+    assert "Rendition sermon: bitrate_kbps" in page
+
+    bad = _post(env, "/admin/settings", key="retention.days", value="-1")
+    assert bad.status_code == 400 and "Invalid value" in bad.text
+    assert ("settings.change", "retention.days") not in _audit(env)
+
+    ok = _post(env, "/admin/settings", key="retention.days", value="45")
+    assert ok.status_code == 200
+    page = env.client.get("/admin/settings").text
+    assert 'value="45"' in page and "changed in Georg" in page
+    assert ("settings.change", "retention.days") in _audit(env)
+    with session_factory(env.engine).begin() as s:
+        entry = next(
+            e
+            for e in AuditRepository(s).recent()
+            if e.action == "settings.change" and e.target == "retention.days"
+        )
+    assert entry.user_id == env.ids["root"]
+    assert entry.detail == {"old": 60, "new": 45}
+    assert env.queue.list() == []
+
+    status = _post(env, "/admin/settings", key="outputs.website.options.status", value="publish")
+    assert status.status_code == 200
+    assert 'option value="publish" selected' in env.client.get("/admin/settings").text
+
+    rate = _post(env, "/admin/settings", key="renditions.sermon.bitrate_kbps", value="64")
+    assert rate.status_code == 200
+    with session_factory(env.engine).begin() as s:
+        from georg.db.repositories import SettingsRepository
+
+        values = SettingsRepository(s).values()
+    assert values["renditions.sermon.bitrate_kbps"] == 64
+    assert values["renditions.sermon.vbr_quality"] is None
+
+    reverted_rate = _post(env, "/admin/settings/revert", key="renditions.sermon.bitrate_kbps")
+    assert reverted_rate.status_code == 200
+    with session_factory(env.engine).begin() as s:
+        values = SettingsRepository(s).values()
+    assert "renditions.sermon.bitrate_kbps" not in values
+    assert "renditions.sermon.vbr_quality" not in values
+
+    reverted = _post(env, "/admin/settings/revert", key="retention.days")
+    assert reverted.status_code == 200
+    assert ("settings.revert", "retention.days") in _audit(env)
+    assert 'name="key" value="retention.days"' in env.client.get("/admin/settings").text
+
+
 class _Fake:
     def __init__(self, result: CheckResult | None = None, delay: float = 0) -> None:
         self.result = result
@@ -430,3 +496,50 @@ def test_admin_home_shows_health_and_audit(env: Env) -> None:
     assert "Data directory" in html and "Root filesystem" in html
     assert "Last job finished: 20" in html
     assert "user.email" in html and ">root<" in html
+
+
+def test_editable_settings_cover_processing_and_publishing_defaults(tmp_path: Path) -> None:
+    config = GeorgConfig.model_validate({
+        "instance": "test",
+        "data_dir": tmp_path,
+        "inputs": [{"name": "drive", "type": "google_drive",
+                    "options": {"folder_id": "folder"}}],
+        "processors": {
+            "classifier": {"type": "unused"},
+            "detector": {"type": "llm"},
+            "transcriber": {"type": "faster_whisper"},
+            "formatter": {"type": "llama_cpp"},
+            "metadata": {"type": "unused"},
+        },
+        "outputs": [{"name": "site", "type": "wordpress",
+                     "options": {"base_url": "https://church.example",
+                                 "key_id": "2026-11", "key": "env:GEORG_TEST_KEY"}}],
+    })  # fmt: skip
+    from georg.web.settings_view import editable_settings
+
+    rows = {row.key: row for row in editable_settings(config, config, {})}
+    assert "processors.detector.options.temperature" in rows
+    assert "processors.transcriber.options.beam_size" in rows
+    assert "processors.formatter.options.mode" in rows
+    assert "inputs.drive.options.stable_minutes" in rows
+    assert rows["outputs.site.transcript"].kind == "bool"
+    assert rows["outputs.site.options.content_prefix"].nullable
+    assert rows["outputs.site.options.status"].choices == ("draft", "private", "publish")
+    assert not any("base_url" in key or "api_key" in key or "cache_dir" in key for key in rows)
+
+
+def test_module_option_validation_uses_the_module_model(tmp_path: Path) -> None:
+    config = GeorgConfig.model_validate({
+        "instance": "test",
+        "data_dir": tmp_path,
+        "inputs": [{"name": "local", "type": "local_folder", "options": {"root": tmp_path}}],
+        "processors": {
+            "classifier": {"type": "unused"},
+            "detector": {"type": "llm", "options": {"outline_interval_ms": -1}},
+            "transcriber": {"type": "faster_whisper"},
+            "formatter": {"type": "llama_cpp"},
+            "metadata": {"type": "unused"},
+        },
+    })  # fmt: skip
+    with pytest.raises(Exception, match="outline_interval_ms"):
+        admin.validate_module_setting(config, "processors.detector.options.outline_interval_ms")

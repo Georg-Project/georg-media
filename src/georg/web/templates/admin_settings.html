@@ -2,15 +2,77 @@
 {% block title %}Settings{% endblock %}
 {% block content %}
 <h1>Settings</h1>
-<p><a href="/admin">Admin</a> · Read-only: the effective configuration from the config file.
-  Secrets are never shown; <code>env:NAME</code> references show whether the variable is set.</p>
+<p>Every signed-in user can read the effective configuration. Secrets are never shown;
+  <code>env:NAME</code> references show whether the variable is set.</p>
+<p class="hint">Server-only settings stay read-only because they belong to this host or its
+  deployment: the data directory and database, <code>idle_shutdown_command</code>, AWS details,
+  the <code>[wordpress_auth]</code> sign-in switch, secrets, and connection endpoints/credentials.</p>
+{% if error %}<p class="flash error" role="alert">{{ error }}</p>{% endif %}
+
+<section aria-labelledby="s-editable">
+  <h2 id="s-editable">Editable settings</h2>
+  {% if not user.is_admin %}<p class="hint">Only admins can change settings.</p>{% endif %}
+  <table class="settings editable-settings">
+    <tbody>
+    {% for row in editable %}
+    <tr>
+      <th scope="row"><code>{{ row.key }}</code><br><span class="hint">{{ row.label }}</span></th>
+      <td>
+        {% set text_value = fmt(row.value) if row.value is not none else "" %}
+        {% if user.is_admin %}
+        <form method="post" action="/admin/settings" class="setting-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="key" value="{{ row.key }}">
+          {% if row.kind == "bool" %}
+          <select name="value">
+            <option value="true"{% if row.value == true %} selected{% endif %}>yes</option>
+            <option value="false"{% if row.value == false %} selected{% endif %}>no</option>
+          </select>
+          {% elif row.choices %}
+          <select name="value">
+            {% for choice in row.choices %}<option value="{{ choice }}"{% if row.value == choice %} selected{% endif %}>{{ choice }}</option>{% endfor %}
+          </select>
+          {% elif row.kind in ("strings", "emails") %}
+          <textarea name="value" rows="2" cols="42">{{ text_value }}</textarea>
+          {% elif row.kind == "date" %}
+          <input type="date" name="value" value="{{ row.value or "" }}">
+          {% elif row.kind == "float" %}
+          <input type="number" step="any" name="value" value="{{ row.value if row.value is not none else "" }}">
+          {% elif row.kind == "int" %}
+          <input type="number" step="1" name="value" value="{{ row.value if row.value is not none else "" }}">
+          {% else %}
+          <input type="text" name="value" value="{{ row.value or "" }}" size="36">
+          {% endif %}
+          <button type="submit" class="small">Save</button>
+        </form>
+        {% else %}
+        <strong>{{ fmt(row.value) }}</strong><br>
+        {% endif %}
+        <span class="badge{% if row.overridden %} warning{% endif %}">{{ "changed in Georg" if row.overridden else "from file" }}</span>
+        <span class="hint">file: {{ fmt(row.file_value) }}</span>
+        {% if row.overridden and user.is_admin %}
+        <form method="post" action="/admin/settings/revert" class="inline">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="key" value="{{ row.key }}">
+          <button type="submit" class="small">Revert to file</button>
+        </form>
+        {% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+
 {% macro check_button(kind, name, label="Test connection") %}
+{% if user.is_admin %}
 <form method="post" action="/admin/checks/{{ kind }}/{{ name }}" class="inline"
   hx-post="/admin/checks/{{ kind }}/{{ name }}" hx-target="#check-{{ kind }}-{{ name }}" hx-swap="innerHTML">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <button type="submit" class="small">{{ label }}</button>
 </form>
 <span id="check-{{ kind }}-{{ name }}" class="check-result" aria-live="polite"></span>
+{% endif %}
 {% endmacro %}
 {% for section in sections %}
 <section aria-labelledby="s-{{ section.id }}">

@@ -7,12 +7,15 @@ import smtplib
 import socket
 import threading
 from collections.abc import Callable
+from datetime import timedelta
 from typing import Any
 
 from sqlalchemy import Engine
 
 from georg.core.config import GeorgConfig
+from georg.core.settings import apply_overrides, fingerprint, replace_config
 from georg.db.engine import session_factory
+from georg.db.repositories import SettingsRepository
 from georg.idle import IdleWatchdog
 from georg.jobs.queue import JobQueue, LeasedJob, LeaseLostError
 from georg.notify import SmtpFactory, notify_job_failed, notify_review
@@ -71,15 +74,23 @@ class Worker:
         processors: Processors | None = None,
         worker_id: str | None = None,
         watchdog: IdleWatchdog | None = None,
+        watchdog_factory: Callable[[GeorgConfig], IdleWatchdog] | None = None,
         smtp_factory: SmtpFactory = smtplib.SMTP,
     ) -> None:
         self.config = config
+        self._file_config = config.model_copy(deep=True)
         self.sessions = session_factory(engine)
         self.queue = queue or JobQueue(engine)
         self.worker_id = worker_id or f"{socket.gethostname()}:{os.getpid()}"
         self._processors = processors
+        self._processors_injected = processors is not None
         self.watchdog = watchdog
+        self._watchdog_injected = watchdog is not None
+        self._watchdog_factory = watchdog_factory
         self.smtp_factory = smtp_factory
+        self._settings_fingerprint: str | None = None
+        self.refresh_settings()
+
         self.handlers: dict[str, Callable[[dict[str, Any]], object]] = {
             DISCOVER: self._discover,
             CLEANUP: lambda _: cleanup(self.config, self.sessions, self.queue),
@@ -99,6 +110,26 @@ class Worker:
                 overwrite=payload.get("overwrite") or (),
             ),
         }
+
+    def refresh_settings(self) -> None:
+        """Apply current database overrides before building modules or running a job."""
+        with self.sessions() as session:
+            overrides = SettingsRepository(session).values()
+        current = fingerprint(overrides)
+        if current == self._settings_fingerprint:
+            return
+        first = self._settings_fingerprint is None
+        replace_config(self.config, apply_overrides(self._file_config, overrides))
+        self._settings_fingerprint = current
+        if not first and not self._processors_injected:
+            self._processors = None
+        minutes = self.config.idle_shutdown_minutes
+        if minutes is None and not self._watchdog_injected:
+            self.watchdog = None
+        elif self.watchdog is None and self._watchdog_factory is not None:
+            self.watchdog = self._watchdog_factory(self.config)
+        if self.watchdog is not None and minutes is not None:
+            self.watchdog.idle_after = timedelta(minutes=minutes)
 
     def _discover(self, _: dict[str, Any]) -> list[int]:
         found = discover(self.config, self.sessions, self.queue)
@@ -128,6 +159,7 @@ class Worker:
 
     def run_once(self) -> bool:
         """Run the next due job; return False if there was none."""
+        self.refresh_settings()
         job = self.queue.lease(self.worker_id, kinds=list(self.handlers))
         if job is None:
             return False
@@ -185,6 +217,7 @@ class Worker:
         """
         stop = stop or threading.Event()
         while not stop.is_set():
+            self.refresh_settings()
             self.queue.reclaim_stale()
             self.notify_failures()
             if not self.run_once():

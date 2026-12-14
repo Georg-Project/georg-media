@@ -140,6 +140,9 @@ users            id, username, password_hash (argon2), role [admin|reviewer|view
 
 audit_log        id, at, user_id, action, target, detail (JSON)   -- admin actions, password changes
 
+setting_overrides key, value (JSON), updated_at, updated_by
+                 -- editable configuration layered over georg.toml
+
 services         id, source_type, source_ref  UNIQUE(source_type, source_ref),
                  title, service_date, duration_ms, discovered_at, status_summary
 
@@ -184,7 +187,7 @@ instance_identity  id (=1), church_id (uuid), created_at,
 Notes:
 - `field_origins_json` records per field whether the value is `machine` or `edited`. Regenerating a field never overwrites an `edited` value without an explicit user action.
 - `content_hash` covers everything that would be published (range, metadata, transcript, audio sha256). Approval applies to the revision; since edits create a new revision, a post-approval edit is automatically unapproved.
-- Configuration (inputs, outputs, detector parameters, `require_approval`) lives in a TOML file plus environment variables for secrets — not in the DB. Effective parameters are stored with each `stage_run` for reproducibility.
+- Configuration (inputs, outputs, detector parameters, `require_approval`) lives in a TOML file plus environment variables for secrets. Operator-editable settings may be overridden in the `setting_overrides` table; the effective configuration is always the validated TOML configuration with those overrides resolved in core before modules are built. Effective parameters are stored with each `stage_run` for reproducibility.
 
 ## 5. Workflows
 

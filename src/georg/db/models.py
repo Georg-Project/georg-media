@@ -128,6 +128,17 @@ class AuditLog(Base):
     detail: Mapped[dict[str, Any]] = mapped_column(default=dict)
 
 
+class SettingOverride(Base):
+    """One editable configuration value overriding the TOML file."""
+
+    __tablename__ = "setting_overrides"
+
+    key: Mapped[str] = mapped_column(primary_key=True)
+    value: Mapped[Any] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
+    updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+
+
 class Service(Base):
     __tablename__ = "services"
     __table_args__ = (UniqueConstraint("source_type", "source_ref"),)

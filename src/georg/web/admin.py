@@ -12,7 +12,7 @@ import smtplib
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import date, timedelta
 from importlib import import_module
 from pathlib import Path
 from typing import Annotated, Any, Final
@@ -26,8 +26,10 @@ from starlette.responses import Response
 from georg import __version__
 from georg.core.checks import CheckResult, ConnectionCheck
 from georg.core.config import GeorgConfig
+from georg.core.errors import ConfigError
+from georg.core.settings import apply_overrides, replace_config, value_at
 from georg.db.models import USER_ROLES
-from georg.db.repositories import AuditRepository, UserRepository
+from georg.db.repositories import AuditRepository, SettingsRepository, UserRepository
 from georg.db.types import utcnow
 from georg.jobs.queue import JobQueue
 from georg.notify import check_smtp, redact, send_test_email
@@ -40,7 +42,13 @@ from georg.web.auth import (
     hash_password,
     verify_password,
 )
-from georg.web.settings_view import secret_values, settings_sections
+from georg.web.settings_view import (
+    editable_settings,
+    fmt,
+    processor_options_model,
+    secret_values,
+    settings_sections,
+)
 
 CHECK_TIMEOUT_S: Final = 15.0
 FAILED_WINDOW: Final = timedelta(days=7)
@@ -55,6 +63,7 @@ EMAIL: Final = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 @dataclass(frozen=True)
 class AdminDeps:
     config: GeorgConfig
+    file_config: GeorgConfig
     sessions: sessionmaker[Session]
     readers: sessionmaker[Session]
     queue: JobQueue
@@ -163,8 +172,91 @@ def module_check(build: Callable[[], object]) -> CheckResult:
     return module.check()
 
 
+def rendition_rate_companion(key: str, value: Any) -> tuple[str, None] | None:
+    """The other bitrate field that must become null for a valid rendition rate."""
+    parts = key.split(".")
+    if (
+        len(parts) == 3
+        and parts[0] == "renditions"
+        and parts[2] in ("bitrate_kbps", "vbr_quality")
+        and value is not None
+    ):
+        other = "vbr_quality" if parts[2] == "bitrate_kbps" else "bitrate_kbps"
+        return ".".join([parts[0], parts[1], other]), None
+    return None
+
+
+def validate_module_setting(config: GeorgConfig, key: str) -> None:
+    """Validate the module options table touched by `key` with that module's model."""
+    parts = key.split(".")
+    try:
+        if parts[0] == "inputs":
+            name, option = parts[1], parts[3]
+            found = next(i for i in config.inputs if i.name == name)
+            if found.type == "google_drive" and option == "stable_minutes":
+                from georg.modules.inputs.google_drive import GoogleDriveInputOptions
+
+                GoogleDriveInputOptions.model_validate(found.options)
+        elif parts[0] == "processors" and len(parts) > 2 and parts[2] == "options":
+            role = parts[1]
+            module = getattr(config.processors, role)
+            if module is not None:
+                model = processor_options_model(role, module.type)
+                if model is not None:
+                    model.model_validate(module.options)
+        elif parts[0] == "outputs":
+            name = parts[1]
+            found = next(o for o in config.outputs if o.name == name)
+            if found.type == "wordpress":
+                from georg.modules.outputs.wordpress import WordPressOptions
+
+                options = WordPressOptions.model_validate(found.options)
+                if found.renditions and set(found.renditions) != {options.rendition}:
+                    raise ConfigError(
+                        f"output {found.name!r} uploads rendition {options.rendition!r} "
+                        f"but lists {list(found.renditions)}"
+                    )
+    except (StopIteration, AttributeError, IndexError) as exc:
+        raise ConfigError(f"unknown editable setting {key!r}") from exc
+
+
+def setting_value(row: Any, raw: str) -> Any:
+    """Parse one submitted setting according to its form kind; validation comes later."""
+    raw = raw.strip()
+    if row.kind == "bool":
+        if raw not in ("true", "false"):
+            raise FormProblem("Choose yes or no.")
+        return raw == "true"
+    if row.kind in ("strings", "emails") and not raw:
+        return []
+    if not raw and row.nullable:
+        return None
+    if not raw:
+        raise FormProblem(f"{row.label} must not be empty.")
+    try:
+        if row.kind == "int":
+            return int(raw)
+        if row.kind == "float":
+            return float(raw)
+        if row.kind == "date":
+            return date.fromisoformat(raw).isoformat()
+        if row.kind in ("strings", "emails"):
+            values = [v.strip() for v in re.split(r"[\n,]", raw) if v.strip()]
+            if row.kind == "emails":
+                for value in values:
+                    if not EMAIL.match(value):
+                        raise FormProblem(f"{value!r} doesn't look like an email address.")
+            return values
+    except ValueError as exc:
+        raise FormProblem(f"{row.label}: {exc}") from None
+    if row.choices and raw not in row.choices:
+        raise FormProblem(f"{row.label} must be one of {', '.join(row.choices)}.")
+    return raw
+
+
 def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentUser]) -> None:
     config, sessions, readers, queue = deps.config, deps.sessions, deps.readers, deps.queue
+    file_config = deps.file_config
     render, redirect, flash = deps.render, deps.redirect, deps.flash
     executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="georg-check")
     hidden = secret_values(config)
@@ -490,12 +582,152 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
 
     # --- settings and connection checks -----------------------------------------------
 
-    @app.get("/admin/settings", response_class=HTMLResponse)
-    def admin_settings(request: Request, user: Admin) -> HTMLResponse:
+    def load_overrides() -> dict[str, Any]:
+        with readers() as session:
+            return SettingsRepository(session).values()
+
+    def apply_database_settings() -> dict[str, Any]:
+        """Refresh the shared runtime config from file + rows; returns the rows."""
+        overrides = load_overrides()
+        replace_config(config, apply_overrides(file_config, overrides))
+        return overrides
+
+    def settings_page(
+        request: Request, user: CurrentUser, *, error: str | None = None
+    ) -> HTMLResponse:
+        overrides = load_overrides()
         with readers() as session:
             email = UserRepository(session).get(user.id).email
-        context = {"sections": settings_sections(config, has_check), "my_email": email}
-        return render(request, "admin_settings.html", context, user=user)
+        editable = editable_settings(file_config, config, overrides)
+        context = {
+            "sections": settings_sections(config, has_check),
+            "editable": editable,
+            "my_email": email,
+            "error": error,
+            "fmt": fmt,
+        }
+        return render(
+            request,
+            "admin_settings.html",
+            context,
+            user=user,
+            status_code=400 if error else 200,
+        )
+
+    apply_database_settings()
+
+    @app.get("/admin/settings", response_class=HTMLResponse)
+    def admin_settings(request: Request, user: User) -> HTMLResponse:
+        return settings_page(request, user)
+
+    def editable_row(key: str) -> Any:
+        overrides = load_overrides()
+        row = next(
+            (r for r in editable_settings(file_config, config, overrides) if r.key == key), None
+        )
+        if row is None:
+            raise FormProblem("That setting is not editable in Georg.")
+        return row
+
+    def validated_candidate(key: str, value: Any, overrides: dict[str, Any]) -> GeorgConfig:
+        proposed = dict(overrides)
+        proposed[key] = value
+        if (companion := rendition_rate_companion(key, value)) is not None:
+            proposed[companion[0]] = companion[1]
+        try:
+            candidate = apply_overrides(file_config, proposed)
+            validate_module_setting(candidate, key)
+        except Exception as exc:
+            message = str(exc)
+            if hasattr(exc, "errors"):
+                try:
+                    first = exc.errors()[0]
+                    message = f"{first.get('msg', message)}"
+                except Exception:
+                    pass
+            raise FormProblem(f"Invalid value for {key}: {message}") from None
+        return candidate
+
+    @app.post("/admin/settings", response_class=HTMLResponse)
+    def change_setting(
+        request: Request,
+        user: Admin,
+        key: Annotated[str, Form()],
+        value: Annotated[str, Form()] = "",
+    ) -> Response:
+        try:
+            row = editable_row(key)
+            parsed = setting_value(row, value)
+            overrides = load_overrides()
+            candidate = validated_candidate(key, parsed, overrides)
+            old = row.value
+            companion = rendition_rate_companion(key, parsed)
+            with sessions.begin() as session:
+                settings = SettingsRepository(session)
+                settings.set(key, parsed, user.id)
+                detail: dict[str, Any] = {"old": old, "new": parsed}
+                if companion is not None:
+                    companion_key, companion_value = companion
+                    settings.set(companion_key, companion_value, user.id)
+                    detail["companion"] = {
+                        companion_key: {
+                            "old": value_at(config, companion_key),
+                            "new": companion_value,
+                        }
+                    }
+                audit(session, user, "settings.change", key, **detail)
+        except FormProblem as exc:
+            return settings_page(request, user, error=str(exc))
+        replace_config(config, candidate)
+        flash(request, f"Saved {row.label}.")
+        return redirect("/admin/settings")
+
+    @app.post("/admin/settings/revert", response_class=HTMLResponse)
+    def revert_setting(request: Request, user: Admin, key: Annotated[str, Form()]) -> Response:
+        try:
+            row = editable_row(key)
+            overrides = load_overrides()
+            if key not in overrides:
+                raise FormProblem(f"{row.label} already uses the file value.")
+            removed = {key}
+            parts = key.split(".")
+            companion_key = None
+            if (
+                len(parts) == 3
+                and parts[0] == "renditions"
+                and parts[2]
+                in (
+                    "bitrate_kbps",
+                    "vbr_quality",
+                )
+            ):
+                other = "vbr_quality" if parts[2] == "bitrate_kbps" else "bitrate_kbps"
+                companion_key = ".".join([parts[0], parts[1], other])
+                removed.add(companion_key)
+            proposed = {k: v for k, v in overrides.items() if k not in removed}
+            try:
+                candidate = apply_overrides(file_config, proposed)
+            except Exception as exc:
+                raise FormProblem(f"Cannot revert {key}: {exc}") from None
+            old = row.value
+            detail: dict[str, Any] = {"old": old, "new": row.file_value}
+            if companion_key is not None and companion_key in overrides:
+                detail["companion"] = {
+                    companion_key: {
+                        "old": value_at(config, companion_key),
+                        "new": value_at(file_config, companion_key),
+                    }
+                }
+            with sessions.begin() as session:
+                settings = SettingsRepository(session)
+                for removed_key in removed:
+                    settings.delete(removed_key)
+                audit(session, user, "settings.revert", key, **detail)
+        except FormProblem as exc:
+            return settings_page(request, user, error=str(exc))
+        replace_config(config, candidate)
+        flash(request, f"Reverted {row.label} to the file value.")
+        return redirect("/admin/settings")
 
     def check_response(
         request: Request, user: CurrentUser, target: str, result: CheckResult

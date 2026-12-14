@@ -65,3 +65,10 @@ table.settings code { word-break: break-all; }
 .explanation { white-space: pre-wrap; }
 .idle-banner { position: sticky; top: 0; z-index: 10; display: flex; gap: .8rem; align-items: center; padding: .6rem .8rem; background: var(--warn); }
 .idle-banner[hidden] { display: none; }
+.setting-form { display: inline-flex; gap: .4rem; align-items: flex-start; flex-wrap: wrap; margin-right: .5rem; }
+.setting-form input { width: auto; max-width: 24rem; }
+.setting-form input[type="number"] { width: 8rem; }
+.setting-form input[type="date"] { width: 10.5rem; }
+.setting-form input[type="text"] { width: 24rem; }
+.setting-form textarea { width: 20rem; max-width: 45vw; }
+.editable-settings th { width: 22rem; }

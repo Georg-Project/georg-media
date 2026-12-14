@@ -30,6 +30,8 @@ from georg.db.repositories import (
     PublicationRepository,
     SermonRepository,
     ServiceRepository,
+    SettingsRepository,
+    UserRepository,
 )
 from georg.jobs.queue import JobQueue
 from georg.pipeline.service import discover, publish_sermon
@@ -132,6 +134,9 @@ def exported(tmp_path: Path):
     target = FakeTarget()
     statuses = publish_sermon(config, sessions, sermon_id, outputs=[target])
     assert statuses == {"website": "published"} and target.creates == 1
+    with sessions.begin() as session:
+        user = UserRepository(session).add("root", "not-a-password", "admin")
+        SettingsRepository(session).set("retention.days", 45, user.id)
     bundle = tmp_path / "church.georg"
     report = export_bundle(config, engine, db_path, bundle)
     return types.SimpleNamespace(
@@ -177,6 +182,7 @@ def test_import_roundtrip(exported) -> None:
             [pub] = s.scalars(select(Publication)).all()
             assert pub.status == "published" and pub.external_id == "post-1"
             assert not s.scalars(select(Job)).all()
+            assert SettingsRepository(s).values()["retention.days"] == 45
         # The artifact landed in the new store.
         shas = [a.sha256 for a in ArtifactRepository(session_factory(engine)()).for_service(1)]
         assert all(LocalStore.for_data_dir(dst).exists(sha) for sha in shas)
@@ -293,6 +299,7 @@ def test_resume_requeues_work_dropped_on_import(exported) -> None:
         sessions = session_factory(engine)
         with sessions() as s:
             assert not s.scalars(select(Job)).all()
+            assert SettingsRepository(s).values()["retention.days"] == 45
         new_queue = JobQueue(engine)
         target = FakeTarget(existing=ExternalRef(target="website", external_id="post-1"))
         report = resume(new_config, sessions, queue=new_queue, targets={"website": target})

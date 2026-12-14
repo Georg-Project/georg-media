@@ -29,7 +29,8 @@ is still in the bundle. A frozen instance may export again (recovery from a
 failed export) but can never resume.
 
 The bundle contains **no secrets and no `georg.toml`** — those never leave the
-source host. The manifest lists filesystem paths (input roots, model caches,
+source host. Database-backed setting overrides are ordinary database rows, so they
+do move with the bundle and are layered onto the new host's TOML file. The manifest lists filesystem paths (input roots, model caches,
 key files) it could not make relative; they are informational.
 
 ## On the new host

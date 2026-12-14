@@ -504,20 +504,22 @@ def _worker(args: argparse.Namespace) -> int:
     from georg.pipeline import Worker
 
     config, engine = _open(args)
-    watchdog = None
-    if config.idle_shutdown_minutes is not None and not args.once:
-        watchdog = IdleWatchdog(
+
+    def make_watchdog(effective: "GeorgConfig") -> IdleWatchdog:
+        assert effective.idle_shutdown_minutes is not None
+        return IdleWatchdog(
             engine,
-            idle_after=timedelta(minutes=config.idle_shutdown_minutes),
-            marker=ActivityMarker.for_data_dir(config.data_dir),
-            shutdown=run_command(config.idle_shutdown_command),
+            idle_after=timedelta(minutes=effective.idle_shutdown_minutes),
+            marker=ActivityMarker.for_data_dir(effective.data_dir),
+            shutdown=run_command(effective.idle_shutdown_command),
         )
-    worker = Worker(config, engine, watchdog=watchdog)
+
+    worker = Worker(config, engine, watchdog_factory=None if args.once else make_watchdog)
     if args.once:
         while worker.run_once():
             pass
     else:
-        poll = args.poll if watchdog is None else min(args.poll, WATCHDOG_POLL_SECONDS)
+        poll = args.poll if worker.watchdog is None else min(args.poll, WATCHDOG_POLL_SECONDS)
         worker.run(poll_seconds=poll)
     return 0
 

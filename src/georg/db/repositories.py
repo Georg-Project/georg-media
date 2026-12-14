@@ -40,6 +40,7 @@ from georg.db.models import (
     Sermon,
     SermonRevision,
     Service,
+    SettingOverride,
     SourcePart,
     User,
 )
@@ -254,6 +255,39 @@ class AuditRepository:
     def recent(self, limit: int = 50) -> Sequence[AuditLog]:
         stmt = select(AuditLog).order_by(AuditLog.id.desc()).limit(limit)
         return self.session.scalars(stmt).all()
+
+
+class SettingsRepository:
+    """Editable configuration overrides; keys are validated by the web layer."""
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def all(self) -> Sequence[SettingOverride]:
+        return self.session.scalars(select(SettingOverride).order_by(SettingOverride.key)).all()
+
+    def values(self) -> dict[str, Any]:
+        return {row.key: row.value for row in self.all()}
+
+    def set(self, key: str, value: Any, user_id: int) -> SettingOverride:
+        row = self.session.get(SettingOverride, key)
+        if row is None:
+            row = SettingOverride(key=key, value=value, updated_by=user_id)
+            self.session.add(row)
+        else:
+            row.value = value
+            row.updated_by = user_id
+            row.updated_at = utcnow()
+        self.session.flush()
+        return row
+
+    def delete(self, key: str) -> bool:
+        row = self.session.get(SettingOverride, key)
+        if row is None:
+            return False
+        self.session.delete(row)
+        self.session.flush()
+        return True
 
 
 class ServiceRepository:
