@@ -175,6 +175,8 @@ def test_missing_secret_and_bad_options() -> None:
             {"api_key": "literal-api-key-123", "max_chunk_ms": 1000, "overlap_ms": 500}
         )
     assert "literal-api-key-123" not in str(invalid.value)
+    with pytest.raises(ValidationError, match="overlap"):
+        TranscriberOptions.model_validate({"api_key": "k", "max_chunk_ms": 20_000})
 
 
 @needs_ffmpeg

@@ -47,7 +47,7 @@ class TranscriberOptions(BaseModel):
     max_upload_bytes: int = Field(default=24_000_000, gt=0)
     max_chunk_ms: int | None = Field(default=None, gt=0)
     chunk_bitrate_kbps: int = Field(default=48, gt=0)
-    overlap_ms: int = Field(default=10_000, ge=0)
+    overlap_ms: int = Field(default=10_000, ge=0, validate_default=True)
     chunk_sample_rate: int = Field(default=16_000, gt=0)
     timeout_s: float = Field(default=600.0, gt=0)
     attempts: int = Field(default=3, ge=1)
