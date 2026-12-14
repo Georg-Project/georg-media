@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """The web role: login, service list, sermon review, approval, and jobs."""
 
+import hmac
 import json
 import os
 import time
@@ -26,7 +27,7 @@ from georg.core.config import GeorgConfig, OutputConfig
 from georg.core.errors import ConfigError
 from georg.core.types import ServiceBoundaries
 from georg.db.engine import session_factory
-from georg.db.models import Artifact, Publication, SermonRevision, Service
+from georg.db.models import USER_ROLES, Artifact, Publication, SermonRevision, Service
 from georg.db.repositories import (
     ArtifactRepository,
     IdentityRepository,
@@ -66,6 +67,16 @@ from georg.web.forms import (
     format_hms,
     format_tenths,
     parse_edit,
+)
+from georg.web.wordpress_auth import (
+    AUTH_CHECKED,
+    AUTH_ROLE,
+    AUTH_STATE,
+    AUTH_USED,
+    new_state,
+    sign_in_url,
+    valid_return_url,
+    verify_assertion,
 )
 
 SECRET_ENV: Final = "GEORG_SECRET_KEY"
@@ -217,6 +228,47 @@ def create_app(
         with readers() as session:
             yield session
 
+    def refresh_wordpress_role(request: Request, session: Session, user_id: int) -> str | None:
+        auth = config.wordpress_auth
+        if auth is None or not auth.enabled:
+            return None
+        checked = request.session.get(AUTH_CHECKED)
+        if isinstance(checked, int) and time.time() - checked < 3600:
+            return None
+        row = UserRepository(session).get(user_id)
+        if row.external_id is None:
+            return None
+        try:
+            import httpx
+
+            from georg.core.config import resolve_secret
+            from georg.modules.outputs.wordpress_signing import GeorgSigner, decode_secret
+
+            secret = decode_secret(resolve_secret(auth.key))
+            base = auth.site_url.rstrip("/")
+            rest = base + "/wp-json"
+            from urllib.parse import urlsplit
+
+            rest_path = urlsplit(base).path.rstrip("/") + "/wp-json"
+            signer = GeorgSigner(auth.key_id, secret, rest_path=rest_path)
+            with httpx.Client(timeout=5.0, auth=signer) as client:
+                response = client.get(rest + "/georg/v1/users/" + row.external_id + "/role")
+            if response.status_code == 404:
+                request.session.clear()
+                return "none"
+            response.raise_for_status()
+            role = str(response.json().get("georg_role", "none"))
+            request.session[AUTH_CHECKED] = int(time.time())
+            if role not in USER_ROLES:
+                request.session.clear()
+                return "none"
+            if role != row.role:
+                with sessions.begin() as writer:
+                    UserRepository(writer).set_role(user_id, role)
+        except Exception:
+            request.session[AUTH_CHECKED] = int(time.time())
+        return None
+
     def current_user(request: Request, session: Annotated[Session, Depends(db)]) -> CurrentUser:
         user_id = request.session.get(SESSION_USER)
         if not isinstance(user_id, int):
@@ -229,6 +281,10 @@ def create_app(
         if user.disabled_at is not None:
             request.session.clear()
             raise LoginRequired
+        ended = refresh_wordpress_role(request, session, user_id)
+        if ended == "none":
+            raise LoginRequired
+        user = UserRepository(session).get(user_id)
         return CurrentUser(user.id, user.username, user.role, user.email)
 
     def editor_user(user: Annotated[CurrentUser, Depends(current_user)]) -> CurrentUser:
@@ -285,9 +341,72 @@ def create_app(
         left = state.remaining(idle_after, clock())
         return {"enabled": True, "busy": state.busy, "seconds_left": int(left.total_seconds())}
 
+    def wordpress_login_redirect(request: Request, next: str | None = None) -> RedirectResponse:
+        auth = config.wordpress_auth
+        if auth is None or not auth.enabled:
+            raise RuntimeError("WordPress sign-in is not configured")
+        target = safe_next(next)
+        base = config.review.base_url or str(request.base_url).rstrip("/")
+        state = new_state()
+        request.session[AUTH_STATE] = state
+        return_url = base.rstrip("/") + "/login/callback"
+        request.session["wordpress_login_next"] = target
+        return _redirect(
+            sign_in_url(auth.site_url, state=state, return_url=return_url, key_id=auth.key_id)
+        )
+
     @app.get("/login", response_class=HTMLResponse)
-    def login_form(request: Request, next: str | None = None) -> HTMLResponse:
+    def login_form(request: Request, next: str | None = None) -> Response:
+        if config.wordpress_auth is not None and config.wordpress_auth.enabled:
+            return wordpress_login_redirect(request, next)
         return render(request, "login.html", {"next": safe_next(next), "error": None})
+
+    @app.get("/login/callback", response_class=HTMLResponse)
+    def wordpress_login_callback(request: Request, assertion: str | None = None) -> Response:
+        auth = config.wordpress_auth
+        if auth is None or not auth.enabled or not assertion:
+            return PlainTextResponse(
+                "WordPress sign-in is not configured or the assertion is missing.", status_code=400
+            )
+        try:
+            from georg.core.config import resolve_secret as _rs
+
+            parsed = verify_assertion(
+                assertion, key_id=auth.key_id, secret=_rs(auth.key), now=int(time.time())
+            )
+            state = request.session.pop(AUTH_STATE, None)
+            if not isinstance(state, str) or not hmac.compare_digest(state, parsed.state):
+                raise ValueError("invalid login state")
+            base = config.review.base_url or str(request.base_url).removesuffix("/login/callback")
+            if parsed.return_url != base.rstrip("/") + "/login/callback" or not valid_return_url(
+                parsed.return_url, base
+            ):
+                raise ValueError("invalid login return URL")
+            used = request.session.get(AUTH_USED)
+            if used == parsed.jti:
+                raise ValueError("assertion already used")
+            request.session[AUTH_USED] = parsed.jti
+            if parsed.role == "none":
+                return PlainTextResponse(
+                    "Your WordPress account has no Georg access. "
+                    "Ask a website administrator to grant access.",
+                    status_code=403,
+                )
+            with sessions.begin() as writer:
+                local = UserRepository(writer).sync_external(
+                    str(parsed.wp_user_id),
+                    parsed.login,
+                    parsed.role,
+                    display_name=parsed.display_name,
+                    email=parsed.email or None,
+                )
+                user_id = local.id
+            log_in(request, user_id)
+            request.session[AUTH_ROLE] = parsed.role
+            request.session[AUTH_CHECKED] = int(time.time())
+            return _redirect(safe_next(request.session.pop("wordpress_login_next", "/")))
+        except ValueError as exc:
+            return PlainTextResponse(str(exc), status_code=400)
 
     @app.post("/login", response_class=HTMLResponse)
     def login(
@@ -297,6 +416,8 @@ def create_app(
         password: Annotated[str, Form()],
         next: Annotated[str, Form()] = "/",
     ) -> Response:
+        if config.wordpress_auth is not None and config.wordpress_auth.enabled:
+            return wordpress_login_redirect(request, next)
         user = UserRepository(session).by_username(username.strip())
         if not verify_password(user.password_hash if user else None, password) or user is None:
             context = {"next": safe_next(next), "error": "Wrong username or password."}
@@ -310,10 +431,40 @@ def create_app(
         log_in(request, user_id)
         return _redirect(safe_next(next))
 
+    @app.get("/login/local/{token}", response_class=HTMLResponse)
+    def break_glass_login(request: Request, token: str) -> Response:
+        """One-time break-glass link printed by `georg auth local-admin-link` on the server."""
+        import hashlib
+
+        from georg.db.models import LoginToken
+
+        token_hash = hashlib.sha256(token.encode()).hexdigest()
+        with sessions.begin() as writer:
+            row = writer.get(LoginToken, token_hash)
+            if row is not None:
+                writer.delete(row)
+            if row is None or row.expires_at < utcnow():
+                return PlainTextResponse(
+                    "This login link is invalid or has expired.", status_code=403
+                )
+            user = UserRepository(writer).get(row.user_id)
+            if user.disabled_at is not None or user.role != "admin":
+                return PlainTextResponse(
+                    "This login link is invalid or has expired.", status_code=403
+                )
+            user_id = user.id
+            UserRepository(writer).record_login(user_id, utcnow())
+        log_in(request, user_id)
+        return _redirect("/")
+
     @app.post("/logout")
     def logout(request: Request) -> Response:
         request.session.clear()
-        return _redirect("/login")
+        return render(
+            request,
+            "logout.html",
+            {"website_url": config.wordpress_auth.site_url if config.wordpress_auth else None},
+        )
 
     # --- services -----------------------------------------------------------------
 

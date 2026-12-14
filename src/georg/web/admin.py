@@ -227,6 +227,43 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
 
     # --- users ------------------------------------------------------------------------
 
+    def wordpress_mode() -> bool:
+        return config.wordpress_auth is not None and config.wordpress_auth.enabled
+
+    def wordpress_user_flags(users: list[Any]) -> dict[int, bool]:
+        """user id -> potential-admin flag, from the bridge's signed users list."""
+        auth = config.wordpress_auth
+        if auth is None or not auth.enabled:
+            return {}
+        rows: dict[int, bool] = {}
+        try:
+            from urllib.parse import urlsplit
+
+            import httpx
+
+            from georg.core.config import resolve_secret
+            from georg.modules.outputs.wordpress_signing import GeorgSigner, decode_secret
+
+            secret = decode_secret(resolve_secret(auth.key))
+            base = auth.site_url.rstrip("/")
+            rest_path = urlsplit(base).path.rstrip("/") + "/wp-json"
+            signer = GeorgSigner(auth.key_id, secret, rest_path=rest_path)
+            with httpx.Client(timeout=5.0, auth=signer) as client:
+                response = client.get(base + "/wp-json/georg/v1/users")
+            response.raise_for_status()
+            by_wp = {
+                str(row["id"]): bool(row.get("potential_admin"))
+                for row in response.json().get("users", [])
+            }
+            rows = {
+                user.id: by_wp[user.external_id]
+                for user in users
+                if user.external_id is not None and user.external_id in by_wp
+            }
+        except Exception:
+            return {}
+        return rows
+
     def users_page(
         request: Request,
         user: CurrentUser,
@@ -236,7 +273,36 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
     ) -> HTMLResponse:
         with readers() as session:
             users = list(UserRepository(session).all())
-        context = {"users": users, "roles": USER_ROLES, "shown": shown, "error": error}
+        flags = wordpress_user_flags(users) if wordpress_mode() else {}
+        rows = [
+            type(
+                "UserRow",
+                (),
+                {
+                    **{
+                        k: getattr(u, k)
+                        for k in (
+                            "id",
+                            "username",
+                            "role",
+                            "email",
+                            "created_at",
+                            "last_login_at",
+                            "disabled_at",
+                        )
+                    },
+                    "potential_admin": flags.get(u.id, False),
+                },
+            )()
+            for u in users
+        ]
+        context = {
+            "users": rows,
+            "roles": USER_ROLES,
+            "shown": shown,
+            "error": error,
+            "wordpress_mode": wordpress_mode(),
+        }
         response = render(
             request, "admin_users.html", context, user=user, status_code=400 if error else 200
         )
@@ -248,6 +314,14 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
     def admin_users(request: Request, user: Admin) -> HTMLResponse:
         return users_page(request, user)
 
+    def local_only() -> Response | None:
+        if wordpress_mode():
+            return PlainTextResponse(
+                "WordPress sign-in is enabled; users and roles are managed on the website.",
+                status_code=403,
+            )
+        return None
+
     @app.post("/admin/users", response_class=HTMLResponse)
     def add_user(
         request: Request,
@@ -257,6 +331,8 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
         email: Annotated[str, Form()] = "",
         password: Annotated[str, Form()] = "",
     ) -> Response:
+        if (blocked := local_only()) is not None:
+            return blocked
         username = username.strip()
         try:
             if not USERNAME.match(username):
@@ -283,6 +359,8 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
         user_id: int,
         change: Callable[[Session, UserRepository], str],
     ) -> Response:
+        if (blocked := local_only()) is not None:
+            return blocked
         try:
             with sessions.begin() as session:
                 message = change(session, UserRepository(session))
@@ -343,6 +421,8 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
     def reset_password(
         request: Request, user_id: int, user: Admin, password: Annotated[str, Form()] = ""
     ) -> Response:
+        if (blocked := local_only()) is not None:
+            return blocked
         try:
             secret, generated = _new_password(password)
             with sessions.begin() as session:

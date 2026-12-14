@@ -173,6 +173,108 @@ Install georg-bridge 0.4.0 before deploying a Georg that sends `fields`: an olde
 ignores `fields` and would write every field. Georg also sends `georg_written_at`, which
 0.4.0 ignores; install 0.4.1 for the pre-0.4.0 rule above.
 
+
+## WordPress sign-in
+
+With georg-bridge 0.5.0 a church whose site runs WordPress can drop local Georg
+accounts entirely and sign in through the website. It is off by default. When enabled
+in Georg's configuration (`[wordpress_auth]`, see georg.example.toml) it is the only
+way into the review UI: `/login` redirects to the website, there are no Georg passwords
+and no "Sign in with WordPress" button.
+
+### Setup
+
+1. In `wp-config.php`, next to the other constants:
+
+   ```php
+   define( 'GEORG_BRIDGE_GEORG_URL', 'https://georg.example.org' );
+   ```
+
+   The browser is only ever sent back under this URL; the bridge refuses anything else.
+
+2. In `georg.toml`:
+
+   ```toml
+   [wordpress_auth]
+   enabled = true
+   site_url = "https://www.example.org"
+   key_id = "2026-11"   # a key from GEORG_BRIDGE_KEYS
+   key = "env:GEORG_WP_KEY"
+   ```
+
+   Normally the same site and key as the `wordpress` output. Run the database migrations
+   (`georg db upgrade`) and restart Georg. Existing local accounts can no longer sign in
+   (there is no password login in this mode); when a WordPress user first signs in, their
+   assertion is matched to an existing account by email, so review history and audit names
+   stay linked. The Users admin page becomes read-only: it lists users, roles, and last
+   logins, and roles are changed only in WordPress.
+
+### How it works
+
+1. `/login` stores a random `state` in the browser session and redirects (a top-level
+   GET, so the `SameSite=Lax` session cookie is sent on the way back) to
+   `<site>/wp-admin/admin-post.php?action=georg_sign_in&state=…&return=…&key_id=…`.
+2. Not logged in to WordPress, the browser is bounced through `wp-login.php` and back.
+3. The bridge builds a signed assertion: the WordPress user id, login, display name,
+   email, effective Georg role, issue/expiry times (60 s), the `state`, the validated
+   return URL, and a unique id, HMAC-SHA256-signed with the shared key, and redirects
+   the browser back to Georg with it.
+4. Georg verifies the signature, expiry, `state` against the browser session (this binds
+   the login to the browser that started it, preventing login CSRF), and that the
+   assertion id has not been used (one-time). It creates or updates the local user row
+   linked to the WordPress user id (`users.external_id`; the row has no usable password)
+   and applies the role from the assertion. Role `none` is refused with an explanatory
+   page.
+5. While a session is older than about an hour, Georg asks the bridge (a signed
+   server-to-server call, `GET /georg/v1/users/<id>/role`) for the user's current role
+   on the next request: a changed role is applied, `none` or a missing user ends the
+   session. `GET /georg/v1/users` lists every user's effective role for the read-only
+   Users page.
+6. Sign-out ends the Georg session and offers a link to also sign out of the website —
+   otherwise the next `/login` would sign the browser straight back in.
+
+### Roles and the "Georg access" profile field
+
+WordPress user profiles carry a "Georg access" field: unset (the default), none, viewer,
+reviewer or admin. Only users who can `edit_users` (website administrators) can change it.
+When unset, the effective role defaults from WordPress capabilities: administrators are
+Georg admins, users who can publish `ctc_sermon` posts are reviewers, everyone else has
+no access. Once set it is fully independent of the WordPress role: a website
+administrator may be a Georg reviewer or have no access, and a non-administrator may be
+a Georg admin. The bridge refuses to save a change that would leave no user with
+effective Georg admin.
+
+Because a website administrator can always grant themselves access, their Georg role is
+not a security boundary: when it is below admin, their profile and Georg's Users page
+say e.g. "Reviewer (website admin, can give themselves Georg admin)".
+
+### Break-glass access
+
+If the website or the bridge is broken, an administrator with shell access can print a
+one-time login link valid for ten minutes:
+
+```sh
+georg auth local-admin-link <username>
+```
+
+The link logs in that local admin once; it is never reachable from the web UI (only the
+CLI can create one). To turn the mode off entirely, remove `[wordpress_auth]` from
+`georg.toml` and restart Georg; password login returns. Accounts that only ever signed
+in through WordPress have no password — set one with the break-glass link and the admin
+Users page.
+
+### Security notes
+
+- The assertion is signed but not encrypted; it travels in the browser's URL once, is
+  valid for 60 seconds, and is single-use. HTTPS protects it in transit on both legs.
+- The `state` binds the assertion to the browser session that started the login, so an
+  attacker cannot log a victim in as themselves (login CSRF) or reuse a captured
+  assertion in another browser.
+- The signing key is the same as for publishing; an assertion proves only what the
+  bridge signed — the user and role the website vouches for.
+- Anyone who can edit users in WordPress controls Georg access entirely; that is the
+  point of the mode.
+
 ## Threat notes
 
 - **Clock sync.** The Georg host and the web server must keep time with NTP; more than

@@ -3,6 +3,7 @@
 {% block content %}
 <h1>Users</h1>
 <p><a href="/admin">Admin</a></p>
+{% if wordpress_mode %}<p class="flash info">Users are managed in WordPress; this page is read-only. Roles change only on the website.</p>{% endif %}
 {% if error %}<p class="flash error" role="alert">{{ error }}</p>{% endif %}
 {% if shown %}
 <div class="flash warning" role="status" id="shown-password">
@@ -19,6 +20,9 @@
     <tr data-user="{{ u.username }}">
       <td>{{ u.username }}{% if u.id == user.id %} (you){% endif %}</td>
       <td>
+        {% if wordpress_mode %}
+          {{ u.role }}{% if u.potential_admin %} (website admin, can give themselves Georg admin){% endif %}
+        {% else %}
         <form method="post" action="/admin/users/{{ u.id }}/role" class="row">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <select name="role" aria-label="Role of {{ u.username }}">
@@ -26,29 +30,38 @@
           </select>
           <button type="submit" class="small">Set</button>
         </form>
+        {% endif %}
       </td>
       <td>
+        {% if wordpress_mode %}{{ u.email or "" }}{% else %}
         <form method="post" action="/admin/users/{{ u.id }}/email" class="row">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <input name="email" type="email" value="{{ u.email or '' }}" aria-label="Email of {{ u.username }}">
           <button type="submit" class="small">Save</button>
         </form>
+        {% endif %}
       </td>
       <td class="nowrap">{{ u.created_at.strftime("%Y-%m-%d") }}</td>
       <td class="nowrap">{{ u.last_login_at.strftime("%Y-%m-%d %H:%M") ~ " UTC" if u.last_login_at else "never" }}</td>
       <td>
+        {% if wordpress_mode %}
+          <span class="badge {{ 'failed' if u.disabled_at else 'succeeded' }}">{{ "disabled" if u.disabled_at else "active" }}</span>
+        {% else %}
         <form method="post" action="/admin/users/{{ u.id }}/{{ 'enable' if u.disabled_at else 'disable' }}">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <span class="badge {{ 'failed' if u.disabled_at else 'succeeded' }}">{{ "disabled" if u.disabled_at else "active" }}</span>
           <button type="submit" class="small">{{ "Enable" if u.disabled_at else "Disable" }}</button>
         </form>
+        {% endif %}
       </td>
       <td>
+        {% if not wordpress_mode %}
         <form method="post" action="/admin/users/{{ u.id }}/password" class="row">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <input name="password" type="password" autocomplete="new-password" placeholder="empty: generate" aria-label="New password for {{ u.username }}">
           <button type="submit" class="small">Reset</button>
         </form>
+        {% endif %}
       </td>
     </tr>
   {% endfor %}
@@ -56,7 +69,7 @@
 </table>
 </div>
 
-<section aria-labelledby="add-h">
+{% if not wordpress_mode %}<section aria-labelledby="add-h">
   <h2 id="add-h">Add a user</h2>
   <form method="post" action="/admin/users" class="stack narrow">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -70,5 +83,5 @@
       Viewers can see everything but can't save, approve, publish, reprocess or run jobs.</p>
     <button type="submit">Add user</button>
   </form>
-</section>
+</section>{% endif %}
 {% endblock %}

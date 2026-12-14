@@ -246,3 +246,71 @@ def test_cleanup_dry_run_with_days_while_off(
     assert "pass --days N" in capsys.readouterr().out
     assert main(["cleanup", "--dry-run", "--days", "60", "--config", str(config)]) == 0
     assert "0 service(s), 0 bytes would be freed (dry run)" in capsys.readouterr().out
+
+
+def test_local_admin_link(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """`georg auth local-admin-link` prints a one-time URL that logs the admin in."""
+
+    from fastapi.testclient import TestClient
+
+    from georg.core.config import load_config
+    from georg.db import create_engine
+    from georg.db.engine import database_path, session_factory
+    from georg.db.repositories import UserRepository
+    from georg.web import create_app
+    from georg.web.auth import hash_password
+
+    config_path = _config_file(tmp_path)
+    config_path.write_text(
+        config_path.read_text() + '\n[review]\nbase_url = "https://georg.example.org"\n'
+    )
+    from georg.db import upgrade
+
+    config = load_config(config_path)
+    path = database_path(config.data_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    upgrade(path)
+    engine = create_engine(path)
+    with session_factory(engine).begin() as session:
+        UserRepository(session).add("boss", hash_password("correct horse"), "admin")
+    argv = ["auth", "local-admin-link", "boss", "--config", str(config_path)]
+    assert main(argv) == 0
+    out = capsys.readouterr().out.strip()
+    assert out.startswith("https://georg.example.org/login/local/")
+    token = out.rsplit("/", 1)[-1]
+
+    app = create_app(config, engine, secret_key="test-secret")
+    with TestClient(app) as client:
+        response = client.get(f"/login/local/{token}", follow_redirects=False)
+        assert response.status_code == 303
+        assert client.get("/", follow_redirects=False).status_code == 200
+
+    # one-time use
+    app2 = create_app(config, engine, secret_key="test-secret")
+    with TestClient(app2) as client2:
+        assert client2.get(f"/login/local/{token}", follow_redirects=False).status_code == 403
+    engine.dispose()
+
+
+def test_local_admin_link_rejects_non_admin(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from georg.core.config import load_config
+    from georg.db import create_engine
+    from georg.db.engine import database_path, session_factory
+    from georg.db.repositories import UserRepository
+    from georg.web.auth import hash_password
+
+    config_path = _config_file(tmp_path)
+    from georg.db import upgrade
+
+    config = load_config(config_path)
+    path = database_path(config.data_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    upgrade(path)
+    engine = create_engine(path)
+    with session_factory(engine).begin() as session:
+        UserRepository(session).add("viewer", hash_password("correct horse"), "viewer")
+    engine.dispose()
+    assert main(["auth", "local-admin-link", "viewer", "--config", str(config_path)]) == 1
+    assert "not an admin" in capsys.readouterr().err

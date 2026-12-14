@@ -163,6 +163,46 @@ class UserRepository:
     def by_username(self, username: str) -> User | None:
         return self.session.scalars(select(User).where(User.username == username)).one_or_none()
 
+    def by_external_id(self, external_id: str) -> User | None:
+        return self.session.scalars(
+            select(User).where(User.external_id == external_id)
+        ).one_or_none()
+
+    def by_email(self, email: str) -> User | None:
+        return self.session.scalars(select(User).where(User.email == email)).one_or_none()
+
+    def sync_external(
+        self,
+        external_id: str,
+        username: str,
+        role: str,
+        *,
+        display_name: str,
+        email: str | None,
+    ) -> User:
+        """Create or update an assertion-backed user; password login remains unusable."""
+        _check_role(role)
+        user = self.by_external_id(external_id) or (self.by_email(email) if email else None)
+        if user is None:
+            user = User(
+                username=username,
+                password_hash="",
+                external_id=external_id,
+                role=role,
+                email=email,
+            )
+            self.session.add(user)
+        else:
+            # Linked accounts keep their local username: audit and revision history
+            # already refer to it.
+            user.external_id = external_id
+            user.role = role
+            user.email = email
+            user.disabled_at = None
+        user.last_login_at = utcnow()
+        self.session.flush()
+        return user
+
 
 def _check_role(role: str) -> None:
     if role not in USER_ROLES:
