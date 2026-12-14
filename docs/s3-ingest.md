@@ -72,10 +72,12 @@ rclone config    # an "s3" remote named georg, provider AWS, region us-east-2,
 # --s3-upload-cutoff and chunked multipart are rclone defaults;
 # --bwlimit keeps the upload from saturating the church's connection during the week.
 rclone copy ./service-files georg:georg-ingest-123456789012-us-east-2/incoming/"SPX 12.20.26" \
-  --bwlimit 5M --s3-storage-class STANDARD_IA --progress
+  --bwlimit 5M --s3-storage-class STANDARD_IA --progress \
+  --s3-no-check-bucket --s3-no-head
 
 # then write the done marker, always last:
-printf '' | rclone rcat georg:georg-ingest-123456789012-us-east-2/incoming/"SPX 12.20.26/_complete"
+printf '' | rclone rcat georg:georg-ingest-123456789012-us-east-2/incoming/"SPX 12.20.26/_complete" \
+  --s3-no-check-bucket --s3-no-head
 ```
 
 **AWS CLI v2:**
@@ -94,6 +96,14 @@ resume: already-uploaded files are skipped (the uploader's credentials are allow
 list the prefix exactly so this works). If an upload is interrupted mid-file, the
 abandoned multipart parts are cleaned up by the bucket after 7 days; re-running the
 command starts that file over.
+
+The two extra rclone flags are required by the credential's least-privilege policy:
+`--s3-no-check-bucket` skips rclone's bucket-existence probe (the uploader may list only
+the `incoming/` prefix, not head the bucket) and `--s3-no-head` skips the post-upload
+verification HEAD, which needs the `GetObject` permission the uploader deliberately does
+not have — without it rclone reports a failure even though the file was stored. Upload
+integrity still rests on the per-part checksums verified during the multipart upload
+itself; the AWS CLI examples need no such flags because they verify nothing after upload.
 
 Both tools saturate the connection by default. Limit bandwidth (`--bwlimit` for rclone;
 there is no simple AWS CLI equivalent — use rclone or trickle if that matters) during
@@ -154,7 +164,8 @@ options = { bucket = "georg-ingest-123456789012-us-east-2", prefix = "incoming/"
 
 Georg reads with the EC2 instance role (the default AWS credential chain); no keys are
 configured. Options beyond the example: `region`, `endpoint_url` (S3-compatible
-storage), `date_format`, `video_extensions`, `done_marker` (default `_complete`),
+storage), `date_format`, `video_extensions`, `done_marker` (default `_complete`; keep the default — the bucket's wake notification
+matches only `_complete`, so a custom marker is never noticed until the next scheduled wake),
 `require_marker` (default true; set false only for uploaders that cannot write a
 marker — completeness then falls back to `stable_minutes`, default 10, after which an
 unchanged folder counts as done), and `presign_expiry_seconds` (default 48 hours; must
