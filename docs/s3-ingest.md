@@ -21,24 +21,26 @@ Everything you upload goes under the `incoming/` prefix.
 
 ## Folder layout: one folder per service
 
-Each service is one "folder" (key prefix) directly under `incoming/`, named like the
-existing service-folder convention:
+Each service is one "folder" (key prefix) directly under `incoming/`, named with the
+service date in ISO form:
 
 ```
-incoming/SPX 12.20.26/
+incoming/2026-12-20/
 ```
 
-That is the pattern `SPX ` followed by the service date as `MM.DD.YY` (month.day.year,
-two digits each — December 20, 2026 is `12.20.26`). A congregation with a different
-prefix configures its own `folder_pattern`/`date_format`; `SPX` is only the default.
+That is the date as `YYYY-MM-DD` (December 20, 2026 is `2026-12-20`), optionally
+followed by a space and a label (`2026-12-24 Christmas Eve`); Georg reads the date
+from the front and ignores the rest. A congregation with a different naming
+convention configures its own `folder_pattern`/`date_format`; the ISO date is only
+the default.
 
 Inside the folder:
 
 ```
-incoming/SPX 12.20.26/part1.mp4
-incoming/SPX 12.20.26/part2.mp4
-incoming/SPX 12.20.26/bulletin.pdf
-incoming/SPX 12.20.26/_complete
+incoming/2026-12-20/part1.mp4
+incoming/2026-12-20/part2.mp4
+incoming/2026-12-20/bulletin.pdf
+incoming/2026-12-20/_complete
 ```
 
 - **Video files** (`.mp4`, `.mkv`, `.mov`, `.m4v`) are the recording. A recording
@@ -71,12 +73,12 @@ rclone config    # an "s3" remote named georg, provider AWS, region us-east-2,
 
 # --s3-upload-cutoff and chunked multipart are rclone defaults;
 # --bwlimit keeps the upload from saturating the church's connection during the week.
-rclone copy ./service-files georg:georg-ingest-123456789012-us-east-2/incoming/"SPX 12.20.26" \
+rclone copy ./service-files georg:georg-ingest-123456789012-us-east-2/incoming/2026-12-20 \
   --bwlimit 5M --s3-storage-class STANDARD_IA --progress \
   --s3-no-check-bucket --s3-no-head
 
 # then write the done marker, always last:
-printf '' | rclone rcat georg:georg-ingest-123456789012-us-east-2/incoming/"SPX 12.20.26/_complete" \
+printf '' | rclone rcat georg:georg-ingest-123456789012-us-east-2/incoming/2026-12-20/_complete \
   --s3-no-check-bucket --s3-no-head
 ```
 
@@ -84,11 +86,11 @@ printf '' | rclone rcat georg:georg-ingest-123456789012-us-east-2/incoming/"SPX 
 
 ```sh
 aws s3 sync ./service-files \
-  s3://georg-ingest-123456789012-us-east-2/incoming/"SPX 12.20.26" \
+  s3://georg-ingest-123456789012-us-east-2/incoming/2026-12-20 \
   --storage-class STANDARD_IA
 
 # the marker, last:
-aws s3 cp - s3://georg-ingest-123456789012-us-east-2/incoming/"SPX 12.20.26/_complete" < /dev/null
+aws s3 cp - s3://georg-ingest-123456789012-us-east-2/incoming/2026-12-20/_complete < /dev/null
 ```
 
 `aws s3 sync`/`cp` use multipart automatically for large files and can be re-run to
@@ -180,7 +182,7 @@ complexity when it runs on a church office PC.
 [[inputs]]
 name = "s3"
 type = "s3"
-options = { bucket = "georg-ingest-123456789012-us-east-2", prefix = "incoming/", folder_pattern = "SPX *" }
+options = { bucket = "georg-ingest-123456789012-us-east-2", prefix = "incoming/", }
 ```
 
 Georg reads with the EC2 instance role (the default AWS credential chain); no keys are

@@ -40,7 +40,7 @@ def obj(key: str, size: int, modified: datetime, etag: str = "abc123") -> dict[s
     return {"Key": key, "Size": size, "LastModified": modified, "ETag": f'"{etag}"'}
 
 
-FOLDER = "incoming/SPX 12.20.26/"
+FOLDER = "incoming/2026-12-20/"
 PART1 = FOLDER + "part1.mp4"
 PART2 = FOLDER + "part2.mp4"
 MARKER = FOLDER + "_complete"
@@ -76,7 +76,7 @@ def complete_folder_objects() -> list[dict[str, Any]]:
 def test_discover_complete_folder() -> None:
     client = make_client()
     stub = Stubber(client)
-    stub_folders(stub, ["SPX 12.20.26"])
+    stub_folders(stub, ["2026-12-20"])
     stub_objects(stub, complete_folder_objects())
     stub.activate()
     items = list(build(client).discover(None))
@@ -84,7 +84,7 @@ def test_discover_complete_folder() -> None:
     item = items[0]
     assert item.source_type == "s3"
     assert item.service_date == date(2026, 12, 20)
-    assert item.title == "SPX 12.20.26"
+    assert item.title == "2026-12-20"
     assert [p.name for p in item.parts] == ["part1.mp4", "part2.mp4"]
     assert item.parts[0].size == 100
     assert item.parts[0].checksum == "etag1"
@@ -96,7 +96,7 @@ def test_discover_complete_folder() -> None:
 def test_discover_skips_folder_without_marker() -> None:
     client = make_client()
     stub = Stubber(client)
-    stub_folders(stub, ["SPX 12.20.26"])
+    stub_folders(stub, ["2026-12-20"])
     stub_objects(stub, [o for o in complete_folder_objects() if o["Key"] != MARKER])
     stub.activate()
     assert list(build(client).discover(None)) == []
@@ -105,7 +105,7 @@ def test_discover_skips_folder_without_marker() -> None:
 def test_discover_skips_part_newer_than_marker() -> None:
     client = make_client()
     stub = Stubber(client)
-    stub_folders(stub, ["SPX 12.20.26"])
+    stub_folders(stub, ["2026-12-20"])
     objects = complete_folder_objects()
     objects[1]["LastModified"] = NOW - timedelta(minutes=1)
     stub_objects(stub, objects)
@@ -116,7 +116,7 @@ def test_discover_skips_part_newer_than_marker() -> None:
 def test_discover_stable_fallback_without_marker() -> None:
     client = make_client()
     stub = Stubber(client)
-    stub_folders(stub, ["SPX 12.20.26"])
+    stub_folders(stub, ["2026-12-20"])
     objects = [o for o in complete_folder_objects() if o["Key"] != MARKER]
     stub_objects(stub, objects)
     stub.activate()
@@ -127,7 +127,7 @@ def test_discover_stable_fallback_without_marker() -> None:
 def test_discover_stable_fallback_skips_recent_parts() -> None:
     client = make_client()
     stub = Stubber(client)
-    stub_folders(stub, ["SPX 12.20.26"])
+    stub_folders(stub, ["2026-12-20"])
     objects = [o for o in complete_folder_objects() if o["Key"] != MARKER]
     objects[0]["LastModified"] = NOW - timedelta(minutes=2)
     stub_objects(stub, objects)
@@ -139,11 +139,11 @@ def test_discover_stable_fallback_skips_recent_parts() -> None:
 def test_discover_ignores_nonmatching_and_undated_folders() -> None:
     client = make_client()
     stub = Stubber(client)
-    stub_folders(stub, ["random", "SPX nodate"])
+    stub_folders(stub, ["random", "2026-13-40"])
     stub.add_response(
         "list_objects_v2",
         {"Contents": complete_folder_objects(), "IsTruncated": False},
-        {"Bucket": BUCKET, "Prefix": "incoming/SPX nodate/"},
+        {"Bucket": BUCKET, "Prefix": "incoming/2026-13-40/"},
     )
     stub.activate()
     assert list(build(client).discover(None)) == []
@@ -152,7 +152,7 @@ def test_discover_ignores_nonmatching_and_undated_folders() -> None:
 def test_discover_since_filters_older_services() -> None:
     client = make_client()
     stub = Stubber(client)
-    stub_folders(stub, ["SPX 12.20.26"])
+    stub_folders(stub, ["2026-12-20"])
     stub.activate()
     assert list(build(client).discover(datetime(2026, 12, 21, tzinfo=UTC))) == []
 
@@ -162,7 +162,7 @@ def _item() -> SourceItem:
         source_type="s3",
         source_ref=f"s3://{BUCKET}/{FOLDER}",
         parts=(SourcePart(ref=PART1, name="part1.mp4", size=100, checksum="etag1"),),
-        title="SPX 12.20.26",
+        title="2026-12-20",
         service_date=date(2026, 12, 20),
     )
 

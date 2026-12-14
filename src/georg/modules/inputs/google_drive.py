@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """`InputSource` for recordings uploaded to a Google Drive folder.
 
-The configured folder holds one subfolder per service, named like "SPX 11.01.26", either
+The configured folder holds one subfolder per service, named like "2026-11-01", either
 at its top level or inside a year folder like "Services 2026" (see
 `georg.service_folders`). Every video in a subfolder is one part of the recording (an
 interrupted recording has several, joined in name order); other files, such as the
@@ -69,9 +69,9 @@ class GoogleDriveInputOptions(BaseModel):
     """Service account key or `georg drive-login` file, usually "env:NAME"."""
     subject: str | None = None
     """Workspace user a service account impersonates (domain-wide delegation)."""
-    folder_pattern: str = "SPX *"
+    folder_pattern: str = "????-??-??*"
     """Shell-style pattern for service subfolder names."""
-    date_format: str = "%m.%d.%y"
+    date_format: str = "%Y-%m-%d"
     """`strptime` format of the date that follows the pattern's literal prefix."""
     year_patterns: tuple[str, ...] = ("Services *",)
     """Top-level folders service folders may be archived into; empty disables the search."""

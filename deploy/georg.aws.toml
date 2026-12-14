@@ -26,7 +26,7 @@ days = 60
 [[inputs]]
 name = "drive"
 type = "google_drive"
-options = { folder_id = "env:GEORG_DRIVE_FOLDER_ID", credentials_file = "env:GOOGLE_APPLICATION_CREDENTIALS", folder_pattern = "SPX *" }
+options = { folder_id = "env:GEORG_DRIVE_FOLDER_ID", credentials_file = "env:GOOGLE_APPLICATION_CREDENTIALS", folder_pattern = "SPX *", date_format = "%m.%d.%y" }  # St. Paul's existing Drive folders are named "SPX MM.DD.YY"
 
 [processors]
 classifier = { type = "ina_yamnet", options = { yamnet = { cache_dir = "/var/lib/georg/models" } } }

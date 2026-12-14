@@ -33,7 +33,7 @@ class LocalFolderOptions(BaseModel):
 
 
 def folder_date(name: str) -> date | None:
-    """The first `YYYY-MM-DD` or `MM.DD.YY` date in a folder name ("SPX 11.01.26")."""
+    """The first `YYYY-MM-DD` or `MM.DD.YY` date in a folder name."""
     match = _DATE.search(name)
     if not match:
         return None
