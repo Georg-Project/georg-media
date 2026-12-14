@@ -115,7 +115,13 @@ def run_command(command: Sequence[str]) -> Callable[[], None]:
 
 
 class IdleWatchdog:
-    """Calls `shutdown` once nothing has happened for `idle_after`."""
+    """Calls `shutdown` once nothing has happened for `idle_after`.
+
+    `before_shutdown`, when set, runs once the idle period has passed but before
+    the shutdown decision: a last chance to find work (the worker uses it for a
+    final discovery pass). It returns True when it queued work, which cancels
+    this shutdown. A failure is logged and shutdown continues.
+    """
 
     def __init__(
         self,
@@ -133,6 +139,7 @@ class IdleWatchdog:
         self.marker = marker
         self._shutdown = shutdown
         self._clock = clock
+        self.before_shutdown: Callable[[], bool] | None = None
         self.fired = False
         self._arm(clock())
 
@@ -151,6 +158,15 @@ class IdleWatchdog:
         now = self._clock()
         if self._last_web_or_start() > now - self.idle_after:
             return False
+        if self.before_shutdown is not None:
+            try:
+                queued = self.before_shutdown()
+            except Exception:
+                log.exception("before_shutdown failed; continuing shutdown")
+                queued = False
+            if queued:
+                log.info("before_shutdown queued work; staying up")
+                return False
         with self._engine.begin() as conn:
             state = idle_state(conn, self.marker, self._armed_at)
             if state.busy or state.last_activity > now - self.idle_after:

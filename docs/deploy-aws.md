@@ -63,7 +63,8 @@ Store, writes them to `/run/georg`, updates the Route 53 record (if configured),
    `Hostname` (`georg.stpaulaustin.org`), `OriginHostname` (`origin.georg.stpaulaustin.org`),
    `HostedZoneId` (empty = no DNS updates), `CertificateArn` (empty = no CloudFront),
    `WakeSchedule` (`cron(0 17-21 ? * SUN *)`: hourly 17:00–21:00, so a recording uploaded late is still found) and `WakeTimezone` (`America/Chicago`),
-   `WakeScheduleState`, `SnapshotSchedule`, `SnapshotRetainCount`, `GitRef`, `SesIdentity`.
+   `WakeScheduleState`, `SnapshotSchedule`, `SnapshotRetainCount`, `GitRef`, `SesIdentity`,
+   `EnableS3Ingest` and `IngestRetentionDays` (see "S3 ingest").
    Set `REGION`/`STACK` in the environment to change the region (default `us-east-2`) or
    stack name (default `georg`). Read the outputs with
 
@@ -227,6 +228,30 @@ sending through the SES API instead of SMTP credentials.
 
 After changing secrets, reboot (`sudo reboot`) or run
 `sudo systemctl restart georg-boot georg`.
+
+## S3 ingest
+
+Off by default; existing stacks are unchanged. With `EnableS3Ingest=true` the stack adds:
+
+- **`georg-ingest-<account>-<region>`**, the bucket churches upload recordings into:
+  private, encrypted, TLS-only, retained when the stack is deleted. Its lifecycle rule
+  deletes everything under `incoming/` after `IngestRetentionDays` (default 60) and
+  aborts incomplete multipart uploads after 7 days. Nobody deletes uploads by hand and
+  Georg never deletes them; the retention expiry is the only deletion.
+- **An uploader IAM user** (write-only under `incoming/`, no access key — an admin
+  creates one in the console and hands it to the church) and instance-role read access
+  to the bucket. With `UploaderAccountId` set (optionally `UploaderExternalId`), the
+  stack instead also creates an **assumable cross-account role** with the same policy —
+  the keyless alternative for an uploader running in another AWS account. Both
+  credential paths are documented in docs/s3-ingest.md.
+- **A bucket notification** that invokes the wake Lambda when an object whose key ends
+  with `_complete` is created under `incoming/`: a finished upload starts the instance
+  hours after it began, without keeping it running while a slow upload trickles in.
+
+The folder layout, upload commands and credential handling are the upload specification
+in docs/s3-ingest.md; the Georg-side input configuration is there too. The bucket's name
+is predictable (`georg-ingest-<account>-<region>`) rather than generated so the Lambda
+permission can name its ARN without a circular dependency.
 
 ## Stop-when-idle
 
