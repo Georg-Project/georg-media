@@ -148,6 +148,22 @@ def _redirect(path: str) -> RedirectResponse:
     return RedirectResponse(path, status_code=303)
 
 
+def _csp_origin(url: str) -> str | None:
+    site = urlsplit(url)
+    if not site.scheme or site.hostname is None:
+        return None
+    try:
+        host = site.hostname.encode("idna").decode("ascii")
+        port = site.port
+    except (UnicodeError, ValueError):
+        return None
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    if port is not None:
+        host += f":{port}"
+    return f"{site.scheme}://{host}"
+
+
 def create_app(
     config: GeorgConfig,
     engine: Engine,
@@ -198,11 +214,11 @@ def create_app(
 
     content_security_headers = dict(_SECURITY_HEADERS)
     if config.wordpress_auth is not None and config.wordpress_auth.enabled:
-        site = urlsplit(config.wordpress_auth.site_url)
-        if site.scheme and site.netloc:
+        origin = _csp_origin(config.wordpress_auth.site_url)
+        if origin is not None:
             content_security_headers["Content-Security-Policy"] = content_security_headers[
                 "Content-Security-Policy"
-            ].replace("form-action 'self'", f"form-action 'self' {site.scheme}://{site.netloc}")
+            ].replace("form-action 'self'", f"form-action 'self' {origin}")
 
     @app.middleware("http")
     async def security_headers(
