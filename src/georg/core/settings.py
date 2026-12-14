@@ -61,6 +61,19 @@ def _put(node: Any, parts: list[str], value: Any) -> None:
     _put(child, rest, value)
 
 
+def _removed_module(data: Mapping[str, Any], parts: list[str]) -> bool:
+    """Whether an override belongs to a configured item no longer in the TOML file."""
+    if len(parts) < 2:
+        return False
+    if parts[0] in ("inputs", "outputs", "renditions"):
+        return not any(item.get("name") == parts[1] for item in data.get(parts[0], []))
+    return (
+        parts[0] == "processors"
+        and parts[1] == "sermon_transcriber"
+        and data["processors"].get("sermon_transcriber") is None
+    )
+
+
 def apply_overrides(config: GeorgConfig, overrides: Mapping[str, Any]) -> GeorgConfig:
     """Validate and return `config` with database override values applied."""
     data = config.model_dump(mode="json")
@@ -73,6 +86,8 @@ def apply_overrides(config: GeorgConfig, overrides: Mapping[str, Any]) -> GeorgC
                 _at(data, parts)
             _put(data, parts, deepcopy(value))
         except ConfigError as exc:
+            if _removed_module(data, parts):
+                continue
             raise ConfigError(f"setting override {key!r}: {exc}") from None
     try:
         return GeorgConfig.model_validate(data)

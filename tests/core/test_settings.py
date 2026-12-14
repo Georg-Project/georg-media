@@ -45,5 +45,16 @@ def test_invalid_override_is_refused(tmp_path: Path) -> None:
         apply_overrides(config(tmp_path), {"retention.days": -1})
     with pytest.raises(ConfigError, match="unknown setting"):
         apply_overrides(config(tmp_path), {"review.nope": True})
-    with pytest.raises(ConfigError, match="no configured item"):
-        apply_overrides(config(tmp_path), {"outputs.missing.options.status": "publish"})
+
+
+def test_overrides_for_removed_modules_are_ignored(tmp_path: Path) -> None:
+    effective = apply_overrides(
+        config(tmp_path),
+        {
+            "outputs.missing.options.status": "publish",
+            "inputs.missing.options.stable_minutes": 2.5,
+            "renditions.missing.channels": 2,
+            "processors.sermon_transcriber.options.beam_size": 1,
+        },
+    )
+    assert effective.outputs[0].options == {}
