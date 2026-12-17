@@ -128,10 +128,10 @@ def _scrub_secrets(db: Path) -> None:
         ).fetchone()
         if not exists:
             return
-        conn.execute(
+        cleared_ct = conn.execute(
             "UPDATE module_config_versions SET secrets_ciphertext = NULL"
             " WHERE secrets_ciphertext IS NOT NULL"
-        )
+        ).rowcount
         rows = list(
             conn.execute(
                 "SELECT v.id, m.module_type, v.options_json"
@@ -172,6 +172,8 @@ def _scrub_secrets(db: Path) -> None:
             for _, sql in triggers:
                 conn.execute(sql)
         conn.commit()
+        if cleared_ct or scrubbed:
+            conn.execute("VACUUM")
     finally:
         conn.close()
 
