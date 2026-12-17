@@ -616,6 +616,7 @@ def publish_sermon(
     skip: Collection[str] = (),
     overwrite: Collection[str] = (),
     approver: str | None = None,
+    expected_revision_id: int | None = None,
 ) -> dict[str, str]:
     """Publish the sermon's current revision to every output (or those named in `only`);
     return status by output.
@@ -623,9 +624,11 @@ def publish_sermon(
     Outputs already holding this revision are skipped. Each output is sent what it last
     accepted, so it can send only what changed; `skip` and `overwrite` name output fields
     a reviewer decided to leave alone or to overwrite after an edit at the target.
-    `approver` names the person who approved or started this publish. Each
-    output is attempted even if another fails; any failure is raised afterwards so the job
-    is retried, except a `PublicationConflictError`, which waits for a reviewer.
+    `approver` names the person who approved or started this publish. Jobs carry
+    `expected_revision_id`; when a newer revision has superseded it, publishing is a
+    successful no-op so the newer revision's own job can publish it under its approver.
+    Each output is attempted even if another fails; any failure is raised afterwards so the
+    job is retried, except a `PublicationConflictError`, which waits for a reviewer.
     """
     store = store or LocalStore.for_data_dir(config.data_dir)
     resolver = make_secret_resolver(sessions)
@@ -642,6 +645,14 @@ def publish_sermon(
         revision = sermons.current_revision(sermon_id)
         if revision is None:
             raise ModuleError(f"sermon {sermon_id} has no revision")
+        if expected_revision_id is not None and revision.id != expected_revision_id:
+            log.info(
+                "sermon %d: publish of revision %d skipped; current revision is %d",
+                sermon_id,
+                expected_revision_id,
+                revision.id,
+            )
+            return {}
         if config.review.require_approval and not sermons.is_approved(sermon_id):
             raise ModuleError(f"sermon {sermon_id}'s current revision is not approved")
         revision_id = revision.id

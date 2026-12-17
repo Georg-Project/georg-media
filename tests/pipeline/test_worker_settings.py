@@ -76,8 +76,10 @@ def test_publish_job_passes_the_approver(
         return {}
 
     monkeypatch.setattr("georg.pipeline.worker.publish_sermon", fake_publish)
-    worker.handlers["publish"]({"sermon_id": 3, "approver": "Jane Reviewer"})
+    worker.handlers["publish"]({"sermon_id": 3, "revision_id": 8, "approver": "Jane Reviewer"})
     assert calls[0]["approver"] == "Jane Reviewer"
+    assert calls[0]["expected_revision_id"] == 8
     calls.clear()
     worker.handlers["publish"]({"sermon_id": 3})
     assert calls[0]["approver"] is None
+    assert calls[0]["expected_revision_id"] is None

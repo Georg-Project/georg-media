@@ -844,6 +844,9 @@ def create_app(
         sermon gets only the fields changed since it last accepted a revision, and refuses
         fields edited there (a conflict, resolved through "Update website…")."""
         payload: dict[str, Any] = {"sermon_id": sermon_id}
+        revision = SermonRepository(session).current_revision(sermon_id)
+        if revision is not None:
+            payload["revision_id"] = revision.id
         if approver:
             payload["approver"] = approver
         return payload
@@ -1144,7 +1147,9 @@ def create_app(
         if (blocked := paused_notice(session)) is not None:
             _flash(request, blocked, "error")
             return _redirect(f"/sermons/{sermon_id}")
-        if not SermonRepository(session).is_approved(sermon_id):
+        sermons = SermonRepository(session)
+        current = sermons.current_revision(sermon_id)
+        if current is None or not sermons.is_approved(sermon_id):
             _flash(request, "Approve the current revision before publishing.", "error")
             return _redirect(f"/sermons/{sermon_id}")
         if not website:
@@ -1155,7 +1160,12 @@ def create_app(
             _flash(request, "Confirm that the website's edits may be overwritten.", "error")
             return _redirect(f"/sermons/{sermon_id}")
         else:
-            payload = {"sermon_id": sermon_id, "targets": [website], "approver": user.actor_name}
+            payload = {
+                "sermon_id": sermon_id,
+                "revision_id": current.id,
+                "targets": [website],
+                "approver": user.actor_name,
+            }
             if decision in ("skip", "overwrite") and fields:
                 payload[decision] = sorted(set(fields))
         if payload:

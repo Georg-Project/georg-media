@@ -123,6 +123,9 @@ class Worker:
                 approver=payload.get("approver")
                 if isinstance(payload.get("approver"), str)
                 else None,
+                expected_revision_id=payload.get("revision_id")
+                if isinstance(payload.get("revision_id"), int)
+                else None,
             ),
         }
 

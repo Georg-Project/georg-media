@@ -427,6 +427,29 @@ def test_publish_requires_approval_then_publishes_once(config: GeorgConfig, engi
         assert pubs["website"].external_id == "id-2"
 
 
+def test_publish_skips_a_superseded_revision(config: GeorgConfig, engine: Engine) -> None:
+    sessions = session_factory(engine)
+    sermon_id, first = processed(config, engine)
+    with sessions.begin() as s:
+        repo = SermonRepository(s)
+        old = repo.revision(first)
+        user = UserRepository(s).add("rev", "x", "admin")
+        repo.approve(first, approved_by=user.id)
+        repo.add_revision(
+            sermon_id,
+            author="user:1",
+            boundaries=repo.boundaries(old),
+            metadata=repo.metadata(old),
+            transcript_markdown=old.transcript_markdown,
+        )
+    output = FakeOutput("website", {"sermon"})
+    assert (
+        publish_sermon(config, sessions, sermon_id, outputs=[output], expected_revision_id=first)
+        == {}
+    )
+    assert output.requests == []
+
+
 def test_publish_sends_previous_and_parks_conflicts(config: GeorgConfig, engine: Engine) -> None:
     sessions = session_factory(engine)
     sermon_id, first = processed(config, engine)
