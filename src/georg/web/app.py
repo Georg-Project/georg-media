@@ -77,6 +77,7 @@ from georg.web.forms import (
 )
 from georg.web.wordpress_auth import (
     AUTH_CHECKED,
+    AUTH_DISPLAY_NAME,
     AUTH_ROLE,
     AUTH_STATE,
     AUTH_WP_USER,
@@ -361,7 +362,14 @@ def create_app(
         if checked_role == "none":
             raise LoginRequired
         role = checked_role or user.role
-        return CurrentUser(user.id, user.username, role, user.email)
+        display_name = request.session.get(AUTH_DISPLAY_NAME)
+        return CurrentUser(
+            user.id,
+            user.username,
+            role,
+            user.email,
+            display_name=display_name if isinstance(display_name, str) else None,
+        )
 
     def editor_user(user: Annotated[CurrentUser, Depends(current_user)]) -> CurrentUser:
         if not user.can_edit:
@@ -509,6 +517,7 @@ def create_app(
             except IntegrityError:
                 raise ValueError("assertion already used") from None
             log_in(request, user_id)
+            request.session[AUTH_DISPLAY_NAME] = parsed.display_name
             request.session[AUTH_ROLE] = parsed.role
             request.session[AUTH_WP_USER] = parsed.wp_user_id
             request.session[AUTH_CHECKED] = int(time.time())
@@ -828,11 +837,16 @@ def create_app(
             return "This instance is paused after import; run `georg resume` first."
         return None
 
-    def publish_payload(session: Session, sermon_id: int) -> dict[str, Any] | None:
+    def publish_payload(
+        session: Session, sermon_id: int, approver: str | None = None
+    ) -> dict[str, Any] | None:
         """The publish job for an approval: every output. A website that already holds the
         sermon gets only the fields changed since it last accepted a revision, and refuses
         fields edited there (a conflict, resolved through "Update website…")."""
-        return {"sermon_id": sermon_id}
+        payload: dict[str, Any] = {"sermon_id": sermon_id}
+        if approver:
+            payload["approver"] = approver
+        return payload
 
     def website_updates(session: Session, sermon_id: int) -> list[dict[str, Any]]:
         """Per website already holding the sermon: the fields an update would send, and
@@ -1079,12 +1093,16 @@ def create_app(
                 service = ServiceRepository(session).get(sermon.service_id)
                 ActivityRepository(session).record(
                     "review",
-                    f"{user.username} approved revision {number}"
+                    f"{user.actor_name} approved revision {number}"
                     + (f" of {service.title}" if service.title else ""),
                     service_id=sermon.service_id,
-                    detail={"sermon_id": sermon_id, "revision_id": revision_id},
+                    detail={
+                        "sermon_id": sermon_id,
+                        "revision_id": revision_id,
+                        "approver": user.actor_name,
+                    },
                 )
-                payload = publish_payload(session, sermon_id)
+                payload = publish_payload(session, sermon_id, approver=user.actor_name)
         except NotCurrentRevisionError:
             _flash(request, "A newer revision exists; review it before approving.", "error")
             return _redirect(f"/sermons/{sermon_id}")
@@ -1130,14 +1148,14 @@ def create_app(
             _flash(request, "Approve the current revision before publishing.", "error")
             return _redirect(f"/sermons/{sermon_id}")
         if not website:
-            payload = publish_payload(session, sermon_id)
+            payload = publish_payload(session, sermon_id, approver=user.actor_name)
         elif website not in {o.name for o in config.outputs if o.type == "wordpress"}:
             raise NotFoundError(f"no website output {website!r}")
         elif decision == "overwrite" and confirm != "yes":
             _flash(request, "Confirm that the website's edits may be overwritten.", "error")
             return _redirect(f"/sermons/{sermon_id}")
         else:
-            payload = {"sermon_id": sermon_id, "targets": [website]}
+            payload = {"sermon_id": sermon_id, "targets": [website], "approver": user.actor_name}
             if decision in ("skip", "overwrite") and fields:
                 payload[decision] = sorted(set(fields))
         if payload:

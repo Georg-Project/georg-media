@@ -24,13 +24,10 @@ key cannot be used against any other endpoint.
 
    ```php
    define( 'GEORG_BRIDGE_KEYS', array( '2026-11' => '<the key>' ) ); // key id => key
-   define( 'GEORG_BRIDGE_USER', 'scripts' ); // WordPress login Georg acts as
    ```
 
    The key id is any label matching `[A-Za-z0-9._-]{1,64}`; a date makes rotation easy.
-   `GEORG_BRIDGE_USER` must be a user that can `edit_others_posts` and `upload_files`
-   (Editor). Georg never names the user; the site decides. If the constants are missing,
-   a key is not valid base64url of at least 32 bytes, or the user does not exist, every
+   If the constant is missing or a key is not valid base64url of at least 32 bytes, every
    `georg/v1` request fails with 503 "georg-bridge is not configured".
 
 3. Give Georg the same key through its environment and reference it in the output:
@@ -42,6 +39,41 @@ key cannot be used against any other endpoint.
    `base_url` must be `https://`. `allow_insecure_http = true` permits `http://`, and the
    plugin likewise accepts plain HTTP only with `define( 'GEORG_BRIDGE_ALLOW_HTTP', true );`;
    both are for local testing only.
+
+## The WordPress user Georg writes as
+
+georg-bridge 0.7.0 creates and manages a real WordPress user named **Georg**. WordPress
+needs a real users row for post authors, but this account is not for people: it has no
+role, no usable password, and no email address. It is found by the stable user meta
+`_georg_bridge_managed_user`, not by its login name, so renaming the account does not
+make a duplicate. The plugin creates it on activation and lazily if it is missing later
+(for example after the plugin files were replaced while active). Every login as it is
+refused, application passwords are unavailable for it, and it cannot reset its password.
+
+The account has no capabilities of its own. Only after a `georg/v1` request's HMAC
+signature has verified does the bridge grant it the write capabilities the bridge needs
+(`edit_others_posts`, `upload_files`, and the sermon type's edit and publish
+capabilities) for the rest of that PHP request. They do not exist in any other
+request, and the account still cannot sign in. New sermons and attachments are authored
+by Georg. The Users screen labels it "Georg (managed by georg-bridge)".
+
+`GEORG_BRIDGE_USER` is optional back-compatibility. When it is defined and names an
+existing user, signed requests act as that user exactly as before (it needs
+`edit_others_posts` and `upload_files`, plus the sermon type's publish capability for
+`status = "publish"`). Otherwise they act as the managed Georg user; a constant naming
+a missing user does not break publishing.
+
+### Moving existing content to Georg
+
+Sites removing `GEORG_BRIDGE_USER` can leave old sermons and attachments on the old
+account; nothing breaks. To attribute them to Georg instead, remove the constant, then
+either use **Users → Delete** for the old account and attribute its content to Georg, or
+run WP-CLI:
+
+```sh
+GEORG_ID=$(wp eval 'echo georg_bridge_find_managed_user()->ID;')
+wp user delete <old-login> --reassign="$GEORG_ID" --yes
+```
 
 ## Post status and full text
 
@@ -104,10 +136,12 @@ The server checks, in order, and stops at the first failure:
    (`INSERT IGNORE` of `_georg_nonce_<sha256(key id:nonce)>` into the options table), and
    a nonce already present gets 401 "replayed request". Records older than 600 seconds are
    purged on later successful requests; by then their timestamps are rejected anyway.
-7. The configured user exists (else 503), becomes the current user, and must have the
-   operation's capabilities: `edit_others_posts` for the sermon routes, plus
-   `upload_files` for audio (else 403). The `georg_bridge_permission` filter runs after
-   this check.
+7. The actor becomes the current user: the existing user named by `GEORG_BRIDGE_USER`
+   when there is one, otherwise the managed Georg user (created if missing). The managed
+   user is then granted the bridge's write capabilities for this request only; a
+   configured user must already have them. The operation's capabilities are checked:
+   `edit_others_posts` for the sermon routes, plus `upload_files` for audio (else 403).
+   The `georg_bridge_permission` filter runs after this check.
 
 Signature errors are deliberately generic, and neither side logs headers, keys or
 signatures. `wordpress/georg-bridge/tests/vectors.json` has worked examples that both
@@ -116,6 +150,34 @@ the PHP and the Python implementations are tested against.
 Audio is uploaded as a raw body (`Content-Type: audio/mpeg`) with `publication_key`,
 `filename` and `title` as query parameters, so all of it is signed. (PHP does not expose
 a multipart body, so it could not be hashed.)
+
+## Recording who approved an update
+
+Georg sends optional `approver` in the JSON body of the sermon `PUT`: the display name or
+username of the person who approved or started the publish. Because it is in the raw JSON
+body, the body's SHA-256 in the signed canonical string covers it; changing it invalidates
+the signature. A retried job keeps the payload's original approver while signing each HTTP
+attempt afresh.
+
+georg-bridge 0.7.0 stores the latest name in `_georg_approver` and a bounded history
+(newest 20) in `_georg_approver_history`. The sermon edit screen shows them in a **Georg**
+box; this is more visible than protected post meta and does not depend on WordPress having
+created a revision for that write. A repeated request with the same signed body and
+approver does not append a duplicate history entry. The sermon response also includes
+the latest `approver`.
+
+Compatibility: old Georg releases simply omit `approver`, and the new bridge accepts and
+writes the sermon as before. New Georg releases can talk to an old bridge because the old
+plugin ignores the extra JSON field; the approver is then not recorded. Install bridge
+0.7.0 before deploying the Georg release that sends it.
+
+## Georg roles on the Users screen
+
+The wp-admin Users screen combines the effective Georg role into the normal Role cell,
+using WordPress's `get_role_list` filter: for example "Editor, Georg reviewer",
+"Subscriber, No Georg access", or "Georg (managed by georg-bridge)" for the managed
+account. This is display-only; access is still controlled by the "Georg access" profile
+field and the WordPress capabilities described below.
 
 ## Retries and idempotency
 
@@ -299,9 +361,11 @@ Users page.
 - **Replay window.** A captured request is refused after five minutes (timestamp) and
   before that (nonce). Nonces are stored per site, so the same key on two sites would let a
   request be replayed across them; another reason to use one key per site.
-- **Key storage.** The key is as powerful as the configured user on `georg/v1` and
-  nothing else. Keep it only in `wp-config.php` and Georg's environment or secret store,
-  never in a repository, ticket or log. Georg's error messages never include it.
+- **Key storage.** The key can use the bridge's write capabilities on `georg/v1` and
+  nothing else; with the default managed user those capabilities do not exist outside a
+  verified bridge request. Keep it only in `wp-config.php` and Georg's environment or
+  secret store, never in a repository, ticket or log. Georg's error messages never
+  include it.
 - **Large bodies.** Audio is read into memory to hash it; WordPress's maximum upload size
   (the smaller of `upload_max_filesize` and `post_max_size`) caps it, with 413 above that.
 

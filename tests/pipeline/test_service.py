@@ -407,7 +407,7 @@ def test_publish_requires_approval_then_publishes_once(config: GeorgConfig, engi
 
     bad = FakeOutput("website", {"sermon"}, fail=ModuleError("down", retryable=True))
     with pytest.raises(ModuleError, match="website: down") as err:
-        publish_sermon(config, sessions, sermon_id, outputs=[good, bad])
+        publish_sermon(config, sessions, sermon_id, outputs=[good, bad], approver="Jane Reviewer")
     assert err.value.retryable
     [request] = good.requests
     with sessions() as s:
@@ -415,6 +415,7 @@ def test_publish_requires_approval_then_publishes_once(config: GeorgConfig, engi
     assert request.publication_key == f"georg:{church_id}:sermon-{sermon_id}:phone"
     assert re.fullmatch(r"georg:[0-9a-f-]{36}:sermon-\d+:phone", request.publication_key)
     assert request.transcript_markdown is not None and request.service_date.day == 1
+    assert request.approver == "Jane Reviewer"
 
     bad.fail = None
     statuses = publish_sermon(config, sessions, sermon_id, outputs=[good, bad])

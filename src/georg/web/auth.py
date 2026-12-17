@@ -26,6 +26,12 @@ class CurrentUser:
     username: str
     role: str
     email: str | None = None
+    display_name: str | None = None
+
+    @property
+    def actor_name(self) -> str:
+        """The name outputs record for this user's publish action."""
+        return self.display_name or self.username
 
     @property
     def can_edit(self) -> bool:

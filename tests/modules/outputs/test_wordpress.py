@@ -229,6 +229,19 @@ def test_create_then_update_is_idempotent(tmp_path: Path, monkeypatch: pytest.Mo
     ]
 
 
+def test_publish_sends_the_approver_in_the_signed_body(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bridge = FakeBridge()
+    out, _ = make_output(bridge, monkeypatch)
+    request = make_request(tmp_path).model_copy(update={"approver": "Jane Reviewer"})
+    out.publish(request)
+    assert bridge.sermons[KEY]["approver"] == "Jane Reviewer"
+    put = next(r for r in bridge.requests if r.method == "PUT")
+    assert b'"approver":"Jane Reviewer"' in put.read()
+    assert put.headers["x-georg-content-sha256"] == hashlib.sha256(put.read()).hexdigest()
+
+
 def test_upload_sends_key_and_templated_filename(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -352,6 +365,13 @@ def test_content_is_escaped_paragraphs(tmp_path: Path, monkeypatch: pytest.Monke
     )
     assert body["audio_attachment_id"] == 5
     assert body["full_text"] is True
+
+
+def test_sermon_body_includes_the_approver(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    out, _ = make_output(FakeBridge(), monkeypatch)
+    request = make_request(tmp_path).model_copy(update={"approver": "Jane Reviewer"})
+    assert out.sermon_body(request, audio_id=None)["approver"] == "Jane Reviewer"
+    assert "approver" not in out.sermon_body(make_request(tmp_path), audio_id=None)
 
 
 def test_full_text_only_with_a_transcript(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

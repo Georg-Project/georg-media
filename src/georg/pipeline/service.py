@@ -547,6 +547,7 @@ def _request(
     key: str,
     *,
     existing: ExternalRef | None = None,
+    approver: str | None = None,
     previous: _Content | None = None,
     skip: Collection[str] = (),
     overwrite: Collection[str] = (),
@@ -559,6 +560,7 @@ def _request(
         transcript_markdown=content.transcript if target.wants_transcript else None,
         files={n: content.files[n] for n in target.renditions if n in content.files},
         existing=existing,
+        approver=approver,
         previous=None
         if previous is None
         else _request(
@@ -613,13 +615,15 @@ def publish_sermon(
     only: Collection[str] | None = None,
     skip: Collection[str] = (),
     overwrite: Collection[str] = (),
+    approver: str | None = None,
 ) -> dict[str, str]:
     """Publish the sermon's current revision to every output (or those named in `only`);
     return status by output.
 
     Outputs already holding this revision are skipped. Each output is sent what it last
     accepted, so it can send only what changed; `skip` and `overwrite` name output fields
-    a reviewer decided to leave alone or to overwrite after an edit at the target. Each
+    a reviewer decided to leave alone or to overwrite after an edit at the target.
+    `approver` names the person who approved or started this publish. Each
     output is attempted even if another fails; any failure is raised afterwards so the job
     is retried, except a `PublicationConflictError`, which waits for a reviewer.
     """
@@ -688,6 +692,7 @@ def publish_sermon(
                     target,
                     key,
                     existing=existing,
+                    approver=approver,
                     previous=previous,
                     skip=skip,
                     overwrite=overwrite,

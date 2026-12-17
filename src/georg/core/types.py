@@ -254,6 +254,8 @@ class PublicationRequest(Model):
     files: dict[str, ArtifactRef] = Field(default_factory=dict)
     """Renditions keyed by rendition name, limited to those the output requested."""
     existing: ExternalRef | None = None
+    approver: str | None = None
+    """Display name or username of the person who approved or started this publish."""
     previous: "PublicationRequest | None" = None
     """What this output last published successfully (None for a first publish), so an
     output can send only what changed."""

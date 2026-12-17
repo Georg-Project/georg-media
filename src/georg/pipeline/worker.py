@@ -120,6 +120,9 @@ class Worker:
                 only=payload.get("targets"),
                 skip=payload.get("skip") or (),
                 overwrite=payload.get("overwrite") or (),
+                approver=payload.get("approver")
+                if isinstance(payload.get("approver"), str)
+                else None,
             ),
         }
 

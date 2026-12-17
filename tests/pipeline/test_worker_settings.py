@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
+import pytest
 from sqlalchemy import Engine
 
 from georg.core.config import GeorgConfig
@@ -61,3 +63,21 @@ def test_worker_uses_overrides_from_the_next_job(engine: Engine, tmp_path: Path)
     queue.enqueue("probe", {}, run_after=utcnow() - timedelta(seconds=5))
     assert worker.run_once()
     assert seen == [(), ("reviewer@example.org",)]
+
+
+def test_publish_job_passes_the_approver(
+    engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worker = Worker(_config(tmp_path), engine, worker_id="w")
+    calls: list[dict[str, Any]] = []
+
+    def fake_publish(*args: Any, **kwargs: Any) -> dict[str, str]:
+        calls.append(kwargs)
+        return {}
+
+    monkeypatch.setattr("georg.pipeline.worker.publish_sermon", fake_publish)
+    worker.handlers["publish"]({"sermon_id": 3, "approver": "Jane Reviewer"})
+    assert calls[0]["approver"] == "Jane Reviewer"
+    calls.clear()
+    worker.handlers["publish"]({"sermon_id": 3})
+    assert calls[0]["approver"] is None
