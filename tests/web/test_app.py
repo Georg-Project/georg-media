@@ -457,6 +457,46 @@ def test_restore_creates_revision_and_renders_moved_boundaries(env: Env) -> None
     assert _jobs(env, "render")[-1] == {"revision_id": restored_id}
 
 
+def test_restore_across_different_recording_parts_is_refused(env: Env) -> None:
+    with session_factory(env.engine).begin() as session:
+        service = ServiceRepository(session).get(env.service_id)
+        service.parts.append(
+            SourcePartRow(
+                position=1,
+                ref="2.wav",
+                name="2.wav",
+                size=2,
+                checksum="y",
+                included=True,
+            )
+        )
+        sermons = SermonRepository(session)
+        current = sermons.current_revision(env.sermon_id)
+        assert current is not None
+        sermons.add_revision(
+            env.sermon_id,
+            author="user:1",
+            boundaries=sermons.boundaries(current),
+            metadata=sermons.metadata(current),
+        )
+        ServiceRepository(session).set_part_included(service.parts[0].id, False)
+    _login(env)
+    page = env.client.get(f"/sermons/{env.sermon_id}").text
+    assert "Made from different recording parts" in page
+    assert "Include the same parts and reprocess" in page
+
+    token = _csrf(env.client, f"/sermons/{env.sermon_id}")
+    response = env.client.post(
+        f"/sermons/{env.sermon_id}/revisions/{env.revision_id}/restore",
+        data={"csrf_token": token},
+    )
+    assert "This revision was made from different recording parts (1.wav)" in response.text
+    assert "Include the same parts and reprocess, or restore a newer revision." in response.text
+    with session_factory(env.engine)() as session:
+        assert len(SermonRepository(session).revisions(env.sermon_id)) == 2
+    assert _jobs(env, "render") == []
+
+
 def test_approve_enqueues_publish(env: Env) -> None:
     _login(env)
     token = _csrf(env.client, f"/sermons/{env.sermon_id}")

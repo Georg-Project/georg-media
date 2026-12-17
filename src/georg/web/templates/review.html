@@ -209,10 +209,15 @@
         <td>{{ r.field_origins | dictsort | selectattr(1, "equalto", "user") | map(attribute=0) | join(", ") }}</td>
         <td>
           {% if r.id != revision.id and user.can_edit %}
-          <form method="post" action="/sermons/{{ sermon.id }}/revisions/{{ r.id }}/restore">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <button type="submit" class="small">Restore</button>
-          </form>
+            {% if r.source_part_refs == current_source_part_refs %}
+            <form method="post" action="/sermons/{{ sermon.id }}/revisions/{{ r.id }}/restore">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit" class="small">Restore</button>
+            </form>
+            {% else %}
+            <button type="button" class="small" disabled>Restore</button>
+            <div class="hint">Made from different recording parts. Include the same parts and reprocess, or restore a newer revision.</div>
+            {% endif %}
           {% endif %}
         </td>
       </tr>

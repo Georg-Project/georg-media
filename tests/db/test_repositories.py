@@ -127,6 +127,48 @@ def test_revisions_are_numbered_and_linked(sessions: sessionmaker[Session], serm
             repo.add_revision(sermon_id, author="bob", boundaries=BOUNDS, metadata=META)
 
 
+def test_revision_part_refs_are_inherited_and_restore_requires_the_same_parts(
+    sessions: sessionmaker[Session], sermon_id: int
+) -> None:
+    with sessions.begin() as s:
+        repo = SermonRepository(s)
+        first = repo.add_revision(sermon_id, author="system", boundaries=BOUNDS, metadata=META)
+        second = repo.add_revision(
+            sermon_id, author="user:1", boundaries=BOUNDS, metadata=META, transcript_markdown="t"
+        )
+        assert first.source_part_refs == ["file-a", "file-b"]
+        assert second.source_part_refs == first.source_part_refs
+        first_id, second_id = first.id, second.id
+    assert second_id != first_id
+
+    with sessions.begin() as s:
+        services = ServiceRepository(s)
+        service = services.get(SermonRepository(s).get(sermon_id).service_id)
+        services.set_part_included(service.parts[1].id, False)
+        with pytest.raises(RepositoryError, match="different recording parts"):
+            SermonRepository(s).restore(first_id, author="user:1")
+
+    with sessions.begin() as s:
+        services = ServiceRepository(s)
+        service = services.get(SermonRepository(s).get(sermon_id).service_id)
+        services.set_part_included(service.parts[1].id, True)
+        restored = SermonRepository(s).restore(first_id, author="user:1")
+        assert restored.source_part_refs == ["file-a", "file-b"]
+
+
+def test_first_revision_uses_currently_included_part_refs(
+    sessions: sessionmaker[Session],
+) -> None:
+    with sessions.begin() as s:
+        service, _ = ServiceRepository(s).add_discovered(ITEM)
+        ServiceRepository(s).set_part_included(service.parts[1].id, False)
+        sermon = SermonRepository(s).create(service.id)
+        revision = SermonRepository(s).add_revision(
+            sermon.id, author="system", boundaries=BOUNDS, metadata=META
+        )
+        assert revision.source_part_refs == ["file-a"]
+
+
 def test_revisions_are_immutable(sessions: sessionmaker[Session], sermon_id: int) -> None:
     with sessions.begin() as s:
         rev_id = (
@@ -138,6 +180,8 @@ def test_revisions_are_immutable(sessions: sessionmaker[Session], sermon_id: int
         SermonRepository(s).revision(rev_id).transcript_markdown = "edited in place"
     with pytest.raises(IntegrityError, match="immutable"), sessions.begin() as s:
         s.execute(text("UPDATE sermon_revisions SET sermon_end_ms = 3000000"))
+    with pytest.raises(IntegrityError, match="immutable"), sessions.begin() as s:
+        s.execute(text("UPDATE sermon_revisions SET source_parts_json = '[]'"))
 
 
 def test_sermon_audio_attaches_once(sessions: sessionmaker[Session], sermon_id: int) -> None:

@@ -616,6 +616,10 @@ class ServiceRepository:
         self.session.flush()
         return service, True
 
+    @staticmethod
+    def included_part_refs(service: Service) -> list[str]:
+        return [part.ref for part in service.parts if part.included]
+
     def set_part_included(self, part_id: int, included: bool) -> SourcePart:
         part = _get(self.session, SourcePart, part_id)
         part.included = included
@@ -749,11 +753,18 @@ class SermonRepository:
         transcript_markdown: str | None = None,
         field_origins: Mapping[str, str] | None = None,
         sermon_audio_artifact_id: int | None = None,
+        source_part_refs: Sequence[str] | None = None,
     ) -> SermonRevision:
         """Insert a new revision, child of the current one, and make it current."""
         if author != "system" and not author.startswith("user:"):
             raise RepositoryError(f"author must be 'system' or 'user:<id>', not {author!r}")
         sermon = self.get(sermon_id)
+        if source_part_refs is None:
+            if sermon.current_revision_id is None:
+                service = ServiceRepository(self.session).get(sermon.service_id)
+                source_part_refs = ServiceRepository.included_part_refs(service)
+            else:
+                source_part_refs = self.revision(sermon.current_revision_id).source_part_refs
         last = self.session.scalar(
             select(func.max(SermonRevision.number)).where(SermonRevision.sermon_id == sermon_id)
         )
@@ -770,6 +781,7 @@ class SermonRepository:
             transcript_markdown=transcript_markdown,
             sermon_audio_artifact_id=sermon_audio_artifact_id,
             field_origins=dict(field_origins or {}),
+            source_part_refs=list(source_part_refs),
             content_hash=content_hash(boundaries, metadata, transcript_markdown),
         )
         self.session.add(revision)
@@ -781,6 +793,15 @@ class SermonRepository:
     def restore(self, revision_id: int, *, author: str) -> SermonRevision:
         """Make an older revision's content current again, as a new revision."""
         old = self.revision(revision_id)
+        sermon = self.get(old.sermon_id)
+        service = ServiceRepository(self.session).get(sermon.service_id)
+        current_refs = ServiceRepository.included_part_refs(service)
+        if list(old.source_part_refs) != current_refs:
+            parts = ", ".join(old.source_part_refs)
+            raise RepositoryError(
+                f"This revision was made from different recording parts ({parts}). "
+                "Include the same parts and reprocess, or restore a newer revision."
+            )
         return self.add_revision(
             old.sermon_id,
             author=author,
@@ -789,6 +810,7 @@ class SermonRepository:
             transcript_markdown=old.transcript_markdown,
             field_origins=old.field_origins,
             sermon_audio_artifact_id=old.sermon_audio_artifact_id,
+            source_part_refs=old.source_part_refs,
         )
 
     def attach_sermon_audio(self, revision_id: int, artifact_id: int) -> SermonRevision:
