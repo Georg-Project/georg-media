@@ -66,6 +66,9 @@ function georg_bridge_is_site_admin( $user ) {
  * @return string One of none/viewer/reviewer/admin.
  */
 function georg_bridge_effective_role( $user ) {
+	if ( function_exists( 'georg_bridge_is_managed_user' ) && georg_bridge_is_managed_user( $user ) ) {
+		return 'none';
+	}
 	$set = get_user_meta( $user->ID, GEORG_BRIDGE_ACCESS_META, true );
 	if ( is_string( $set ) && in_array( $set, GEORG_BRIDGE_AUTH_ROLES, true ) ) {
 		return $set;

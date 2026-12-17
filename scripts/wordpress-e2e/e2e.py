@@ -465,6 +465,22 @@ def check_managed_account(state: dict[str, Any]) -> dict[str, Any]:
         "password reset is refused for the managed user",
         user["password_reset"],
     )
+    access = php("""
+        $u = georg_bridge_find_managed_user();
+        update_user_meta($u->ID, GEORG_BRIDGE_ACCESS_META, 'admin');
+        $admin = get_user_by('login', 'admin');
+        $result = array(
+            'role' => georg_bridge_effective_role($u),
+            'admins_without_human' => georg_bridge_admin_count_after($admin->ID, 'none'),
+        );
+        delete_user_meta($u->ID, GEORG_BRIDGE_ACCESS_META);
+        echo wp_json_encode($result);
+        """)
+    check(
+        access == {"role": "none", "admins_without_human": 0},
+        "the managed user cannot count as a Georg admin",
+        access,
+    )
     stripped = php("""
         $u = georg_bridge_find_managed_user();
         $u->set_role('editor');
