@@ -3,9 +3,9 @@
 {% block content %}
 <h1>Services</h1>
 <p class="hint">
-  {% if show_all %}All services. <a href="/">Show only recent ones and those needing attention</a>.
+  {% if show_all %}All services. <a href="/services">Show only recent ones and those needing attention</a>.
   {% else %}Fetched in the last {{ recent_days }} days, or needing attention.
-  {% if hidden %}<a href="/?all=1">All services ({{ hidden }} hidden)</a>{% endif %}{% endif %}
+  {% if hidden %}<a href="/services?all=1">All services ({{ hidden }} hidden)</a>{% endif %}{% endif %}
 </p>
 {% if rows %}
 <div class="scroll">
@@ -26,6 +26,6 @@
 </table>
 </div>
 {% else %}
-<p>{% if show_all or not hidden %}No services yet. <a href="/jobs">Check for new recordings</a>.{% else %}Nothing recent or needing attention.{% endif %}</p>
+<p>{% if show_all or not hidden %}No services yet. <a href="/activity">Check for new recordings</a>.{% else %}Nothing recent or needing attention.{% endif %}</p>
 {% endif %}
 {% endblock %}

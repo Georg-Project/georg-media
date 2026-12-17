@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}Activity{% endblock %}
+{% block content %}
+<h1>Activity</h1>
+
+<section aria-labelledby="queue-h">
+  <h2 id="queue-h">Now running and queued</h2>
+  {% if user.can_edit %}
+  <form method="post" action="/activity/discover">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" {% if discovering %}disabled{% endif %}>{{ "Checking for new recordings…" if discovering else "Check for new recordings" }}</button>
+  </form>
+  {% endif %}
+  {% include "_jobs_table.html" %}
+</section>
+
+<section aria-labelledby="log-h">
+  <h2 id="log-h">What Georg did</h2>
+  <form method="get" action="/activity" class="activity-filter">
+    <label>Show
+      <select name="kind">
+        <option value="">everything</option>
+        {% for k in kinds %}
+        <option value="{{ k }}"{% if kind == k %} selected{% endif %}>{{ {"discovery": "discovery", "processing": "processing", "publish": "publishing", "review": "reviews and approvals", "jobs": "job failures and retries", "retention": "retention cleanup", "settings": "settings changes", "users": "user changes", "account": "account changes"}[k] }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="inline-check"><input type="checkbox" name="errors" value="on"{% if errors_only %} checked{% endif %}> failures only</label>
+    <button type="submit" class="small">Apply</button>
+  </form>
+  {% if events %}
+  <div class="scroll">
+  <table>
+    <thead><tr><th scope="col">When</th><th scope="col">What</th><th scope="col">Details</th></tr></thead>
+    <tbody>
+    {% for e in events %}
+      <tr{% if e.level == "error" %} class="event-error"{% endif %}>
+        <td class="nowrap">{{ e.at.strftime("%Y-%m-%d %H:%M") }} UTC</td>
+        <td>
+          <span class="badge kind-{{ e.kind }}">{{ e.kind }}</span>
+          {% if e.service_id %}<a href="/services/{{ e.service_id }}">{{ e.message }}</a>{% else %}{{ e.message }}{% endif %}
+        </td>
+        <td>{% if e.detail %}<details class="mono"><summary>details</summary><code>{{ e.detail|tojson }}</code></details>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p>Nothing here yet.</p>
+  {% endif %}
+</section>
+{% endblock %}

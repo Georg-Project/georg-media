@@ -32,6 +32,7 @@ from georg.core.types import (
 )
 from georg.db.models import Artifact
 from georg.db.repositories import (
+    ActivityRepository,
     ArtifactRepository,
     IdentityRepository,
     PublicationRepository,
@@ -100,6 +101,13 @@ def discover(
             with sessions.begin() as session:
                 service, new = ServiceRepository(session).add_discovered(item)
                 service_id = service.id
+                if new:
+                    ActivityRepository(session).record(
+                        "discovery",
+                        f"Recording discovered: {item.title or item.source_ref}",
+                        service_id=service_id,
+                        detail={"input": input_config.name, "source_ref": item.source_ref},
+                    )
             if new:
                 queue.enqueue(PROCESS, {"service_id": service_id})
                 new_ids.append(service_id)
@@ -174,6 +182,12 @@ def process_service(
         service.duration_ms = result.duration_ms
         service.status_summary = "awaiting review"
         revision_id = revision.id
+        ActivityRepository(session).record(
+            "processing",
+            f"Processing finished for {service.title or service.source_ref}; ready for review",
+            service_id=service_id,
+            detail={"revision_id": revision_id},
+        )
     shutil.rmtree(out_dir, ignore_errors=True)
     log.info("service %d: proposed revision %d (%s)", service_id, revision_id, result.timings)
     return revision_id
@@ -269,6 +283,12 @@ def render_revision(
             )
         elif sermon_audio_id and current.sermon_audio_artifact_id is None:
             sermons.attach_sermon_audio(revision_id, sermon_audio_id)
+        ActivityRepository(session).record(
+            "processing",
+            "Audio re-rendered after edits",
+            service_id=service_id,
+            detail={"revision_id": revision_id},
+        )
     shutil.rmtree(out_dir, ignore_errors=True)
     if not replace_transcript:
         log.info("revision %d: rendered (%s)", revision_id, result.timings)
@@ -464,6 +484,7 @@ class _Content:
     """What a revision publishes: metadata, date, transcript and stored renditions."""
 
     metadata: SermonMetadata
+    service_id: int
     service_date: date | None
     transcript: str | None
     files: dict[str, ArtifactRef]
@@ -477,6 +498,7 @@ def _content(session: Session, store: LocalStore, revision_id: int) -> _Content:
     renditions = _renditions_for(session, service.id, sermons.boundaries(revision))
     return _Content(
         metadata=metadata,
+        service_id=service.id,
         service_date=metadata.service_date or service.service_date,
         transcript=revision.transcript_markdown,
         files={
@@ -652,6 +674,12 @@ def publish_sermon(
                     by=exc.modified_by,
                     at=exc.modified_at,
                 )
+                ActivityRepository(session).record(
+                    "publish",
+                    f"Publish to {target.name} paused: the website was edited; needs a decision",
+                    service_id=content.service_id,
+                    detail={"sermon_id": sermon_id, "target": target.name, "error": str(exc)},
+                )
             log.warning("sermon %d: %s", sermon_id, exc)
             continue
         except Exception as exc:
@@ -660,9 +688,26 @@ def publish_sermon(
             statuses[target.name] = "failed"
             with sessions.begin() as session:
                 PublicationRepository(session).mark_failed(publication_id, str(exc))
+                ActivityRepository(session).record(
+                    "publish",
+                    f"Publish to {target.name} failed: {exc}",
+                    level="error",
+                    service_id=content.service_id,
+                    detail={"sermon_id": sermon_id, "target": target.name},
+                )
             continue
         with sessions.begin() as session:
             PublicationRepository(session).mark_published(publication_id, ref)
+            ActivityRepository(session).record(
+                "publish",
+                f"Published to {target.name}",
+                service_id=content.service_id,
+                detail={
+                    "sermon_id": sermon_id,
+                    "target": target.name,
+                    "url": ref.url or ref.external_id,
+                },
+            )
         statuses[target.name] = "published"
         log.info(
             "sermon %d: published to %s: %s", sermon_id, target.name, ref.url or ref.external_id

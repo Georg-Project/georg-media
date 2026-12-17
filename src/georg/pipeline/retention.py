@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from georg.core.config import GeorgConfig
 from georg.db.models import Artifact, Publication, Sermon, SermonRevision, Service, StageRun
-from georg.db.repositories import AuditRepository
+from georg.db.repositories import ActivityRepository, AuditRepository
 from georg.db.types import utcnow
 from georg.jobs.queue import JobQueue
 from georg.storage.local import LocalStore
@@ -51,6 +51,8 @@ class CleanupReport:
     """Due services left alone because they have queued or running jobs."""
     stale_cache: list[Path] = field(default_factory=list)
     stale_cache_bytes: int = 0
+    prunable_events: int = 0
+    """Activity events older than the retention window (pruned on a real run)."""
 
     @property
     def bytes(self) -> int:
@@ -183,8 +185,17 @@ def cleanup(
         purged.add(service_id)
         report.purges.append(purge)
     _stale_cache(sessions, cache_root, now - timedelta(days=days), purged, report)
-    if not dry_run:
+    cutoff = now - timedelta(days=days)
+    if dry_run:
+        with sessions() as session:
+            report.prunable_events = ActivityRepository(session).count_before(cutoff)
+    else:
         _delete(report.stale_cache)
+        with sessions.begin() as session:
+            pruned = ActivityRepository(session).prune_before(cutoff)
+        if pruned:
+            log.info("pruned %d activity events older than %d days", pruned, days)
+        report.prunable_events = pruned
     return report
 
 

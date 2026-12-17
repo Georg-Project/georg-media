@@ -32,6 +32,7 @@ from georg.db.models import (
     ARTIFACT_KINDS,
     INSTANCE_STATES,
     USER_ROLES,
+    ActivityEvent,
     Approval,
     Artifact,
     AuditLog,
@@ -255,6 +256,59 @@ class AuditRepository:
     def recent(self, limit: int = 50) -> Sequence[AuditLog]:
         stmt = select(AuditLog).order_by(AuditLog.id.desc()).limit(limit)
         return self.session.scalars(stmt).all()
+
+
+class ActivityRepository:
+    """The persistent activity log: what Georg did, newest first."""
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def record(
+        self,
+        kind: str,
+        message: str,
+        *,
+        level: str = "info",
+        service_id: int | None = None,
+        detail: Mapping[str, Any] | None = None,
+    ) -> ActivityEvent:
+        event = ActivityEvent(
+            kind=kind,
+            level=level,
+            service_id=service_id,
+            message=message,
+            detail=dict(detail or {}),
+        )
+        self.session.add(event)
+        self.session.flush()
+        return event
+
+    def recent(
+        self,
+        limit: int = 200,
+        *,
+        kinds: Sequence[str] | None = None,
+        errors_only: bool = False,
+    ) -> Sequence[ActivityEvent]:
+        stmt = select(ActivityEvent).order_by(ActivityEvent.id.desc()).limit(limit)
+        if kinds:
+            stmt = stmt.where(ActivityEvent.kind.in_(kinds))
+        if errors_only:
+            stmt = stmt.where(ActivityEvent.level == "error")
+        return self.session.scalars(stmt).all()
+
+    def count_before(self, cutoff: datetime) -> int:
+        stmt = select(func.count()).select_from(ActivityEvent).where(ActivityEvent.at < cutoff)
+        return int(self.session.scalar(stmt) or 0)
+
+    def prune_before(self, cutoff: datetime) -> int:
+        """Delete events older than `cutoff`; return how many."""
+        rows = self.session.scalars(select(ActivityEvent).where(ActivityEvent.at < cutoff)).all()
+        for row in rows:
+            self.session.delete(row)
+        self.session.flush()
+        return len(rows)
 
 
 class SettingsRepository:

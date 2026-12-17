@@ -274,6 +274,15 @@ def test_admin_users_is_read_only(client: TestClient) -> None:
     assert response.status_code == 403
 
 
+def test_users_nav_link_is_hidden_in_wordpress_mode(client: TestClient) -> None:
+    state = _state(client)
+    _callback(client, state, role="admin")
+    for path in ("/", "/services", "/activity", "/admin/settings"):
+        page = client.get(path)
+        assert page.status_code == 200
+        assert 'href="/admin/users"' not in page.text, path
+
+
 def test_logout_redirects_wordpress_session_to_bridge(client: TestClient) -> None:
     state = _state(client)
     _callback(client, state)

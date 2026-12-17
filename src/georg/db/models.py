@@ -128,6 +128,24 @@ class AuditLog(Base):
     detail: Mapped[dict[str, Any]] = mapped_column(default=dict)
 
 
+class ActivityEvent(Base):
+    """One thing Georg did, shown newest-first on the Activity page.
+
+    `kind` groups events for filtering (e.g. "discovery", "processing", "publish",
+    "review", "retention"); `level` is "info" or "error" (failures stand out).
+    """
+
+    __tablename__ = "activity_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    at: Mapped[datetime] = mapped_column(default=utcnow, index=True)
+    kind: Mapped[str]
+    level: Mapped[str] = mapped_column(default="info")
+    service_id: Mapped[int | None] = mapped_column(ForeignKey("services.id", ondelete="SET NULL"))
+    message: Mapped[str] = mapped_column(Text)
+    detail: Mapped[dict[str, Any]] = mapped_column(default=dict)
+
+
 class SettingOverride(Base):
     """One editable configuration value overriding the TOML file."""
 

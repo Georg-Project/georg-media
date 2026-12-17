@@ -173,7 +173,7 @@ def test_healthz_needs_no_login(env: Env) -> None:
     assert response.text == "ok"
 
 
-@pytest.mark.parametrize("path", ["/", "/jobs", "/sermons/1", "/artifacts/1"])
+@pytest.mark.parametrize("path", ["/", "/activity", "/sermons/1", "/artifacts/1"])
 def test_pages_require_login(env: Env, path: str) -> None:
     response = env.client.get(path, follow_redirects=False)
     assert response.status_code == 303
@@ -191,7 +191,7 @@ def test_wrong_password_is_rejected(env: Env) -> None:
 
 def test_login_list_and_logout(env: Env) -> None:
     _login(env)
-    page = env.client.get("/")
+    page = env.client.get("/services")
     assert page.status_code == 200
     assert "SPX 11.01.26" in page.text
     assert "Needs review" in page.text
@@ -215,7 +215,7 @@ def test_post_without_csrf_token_is_rejected(env: Env) -> None:
         form["csrf_token"] = bad
         response = env.client.post(f"/sermons/{env.sermon_id}/revisions", data=form)
         assert response.status_code == 403
-    assert env.client.post("/jobs/discover").status_code == 403
+    assert env.client.post("/activity/discover").status_code == 403
     with session_factory(env.engine)() as s:
         assert len(SermonRepository(s).revisions(env.sermon_id)) == 1
     assert env.queue.list() == []
@@ -460,7 +460,7 @@ def test_approve_enqueues_publish(env: Env) -> None:
         assert approval is not None
         assert approval.revision_id == env.revision_id
     assert _jobs(env, "publish") == [{"sermon_id": env.sermon_id}]
-    assert f'data-status="{env.service_id}">Approved<' in env.client.get("/").text
+    assert f'data-status="{env.service_id}">Approved<' in env.client.get("/services").text
 
 
 def _publication(env: Env, target: str, *, error: str | None = None) -> None:
@@ -519,7 +519,7 @@ OUTPUTS = {"outputs": [{"name": "website", "type": "unused"}, {"name": "phone", 
 
 
 def _status(env: Env) -> str:
-    match = re.search(rf'data-status="{env.service_id}">([^<]*)<', env.client.get("/").text)
+    match = re.search(rf'data-status="{env.service_id}">([^<]*)<', env.client.get("/services").text)
     assert match is not None
     return match.group(1)
 
@@ -527,7 +527,7 @@ def _status(env: Env) -> str:
 @pytest.mark.parametrize("env", [OUTPUTS], indirect=True)
 def test_services_list_status_follows_review_and_publication(env: Env) -> None:
     _login(env)
-    html = env.client.get("/").text
+    html = env.client.get("/services").text
     assert '<th scope="col">Sermon</th>' not in html
     assert "awaiting review" not in html
     assert _status(env) == "Needs review"
@@ -567,7 +567,7 @@ def test_service_without_a_revision_keeps_its_processing_status(env: Env) -> Non
         service.status_summary = "transcribing"
         service_id = service.id
     _login(env)
-    assert f'data-status="{service_id}">transcribing<' in env.client.get("/").text
+    assert f'data-status="{service_id}">transcribing<' in env.client.get("/services").text
     assert "Status: transcribing." in env.client.get(f"/services/{service_id}").text
 
 
@@ -623,13 +623,15 @@ def test_jobs_page_and_discover(env: Env) -> None:
     leased = env.queue.lease("w")
     assert leased is not None
     env.queue.fail(job_id, "w", "ffmpeg exploded")
-    token = _csrf(env.client, "/jobs")
-    assert "ffmpeg exploded" in env.client.get("/jobs").text
-    response = env.client.post("/jobs/discover", data={"csrf_token": token})
+    token = _csrf(env.client, "/activity")
+    assert "ffmpeg exploded" in env.client.get("/activity").text
+    response = env.client.post("/activity/discover", data={"csrf_token": token})
     assert "Checking for new recordings" in response.text
-    env.client.post("/jobs/discover", data={"csrf_token": token})
+    env.client.post("/activity/discover", data={"csrf_token": token})
     assert _jobs(env, "discover") == [{}]
-    assert "discover" in env.client.get("/jobs/table").text
+    html = env.client.get("/activity/queue").text
+    assert "Checking for new recordings" in html
+    assert "<summary>details</summary>" in html
 
 
 def test_htmx_is_served_locally(env: Env) -> None:
@@ -830,14 +832,14 @@ def test_services_list_marks_dates_the_website_already_has(
     site = _FakeSite([{"id": "8216", "title": "Old sermon", "link": "https://church.example/old/"}])
     monkeypatch.setattr("georg.web.app.build_output", lambda *a, **k: site)
     _login(env)
-    html = env.client.get("/").text
+    html = env.client.get("/services").text
     marker = f'href="https://church.example/old/" data-same-date="{env.service_id}"'
     assert f'<a class="badge warning" {marker}' in html
     assert "Published outside Georg for this date: Old sermon" in html
     assert f'data-same-date="{other}"' not in html
     assert site.calls == [(date(2026, 10, 25), date(2026, 11, 1))]
 
-    env.client.get("/")
+    env.client.get("/services")
     env.client.get(f"/sermons/{env.sermon_id}")
     assert len(site.calls) == 2  # the list reload is cached; the review page asks for its day
 
@@ -850,7 +852,7 @@ def test_services_list_renders_without_markers_when_the_site_is_unreachable(
     monkeypatch.setattr("georg.web.app.build_output", lambda *a, **k: site)
     _login(env)
     for _ in range(2):
-        response = env.client.get("/")
+        response = env.client.get("/services")
         assert response.status_code == 200
         assert "data-same-date" not in response.text
         assert "SPX 11.01.26" in response.text
@@ -1264,13 +1266,13 @@ def test_services_list_shows_recent_and_attention_only(env: Env) -> None:
     assert env.queue.lease("w") is not None
     env.queue.fail(job_id, "w", "boom", retryable=False)
     _login(env)
-    html = env.client.get("/").text
+    html = env.client.get("/services").text
     assert f'data-status="{env.service_id}">Needs review<' in html
     assert f'data-status="{old}"' not in html
     assert f'data-status="{edge}"' in html
     assert f'data-status="{failed}">Processing failed<' in html
-    assert 'href="/?all=1">All services (1 hidden)</a>' in html
-    every = env.client.get("/?all=1").text
+    assert 'href="/services?all=1">All services (1 hidden)</a>' in html
+    every = env.client.get("/services?all=1").text
     assert f'data-status="{old}"' in every and "Show only recent ones" in every
 
 
@@ -1282,9 +1284,9 @@ def test_services_list_hides_old_reviews_published_outside_georg(
     monkeypatch.setattr("georg.web.app.build_output", lambda *a, **k: _FakeSite(posts))
     _login(env)
     _age(env, env.service_id, 29)
-    assert f'data-status="{env.service_id}">Needs review<' in env.client.get("/").text
+    assert f'data-status="{env.service_id}">Needs review<' in env.client.get("/services").text
     _age(env, env.service_id, 31)
-    assert f'data-status="{env.service_id}"' not in env.client.get("/").text
+    assert f'data-status="{env.service_id}"' not in env.client.get("/services").text
 
 
 def test_purged_service_page_hides_audio_and_publishing(env: Env) -> None:
@@ -1294,7 +1296,7 @@ def test_purged_service_page_hides_audio_and_publishing(env: Env) -> None:
     html = env.client.get(f"/sermons/{env.sermon_id}").text
     assert 'id="purged"' in html and "Files removed after 60 days" in html
     assert "<audio" not in html and "and publish</button>" not in html
-    assert f'data-purged="{env.service_id}"' in env.client.get("/?all=1").text
+    assert f'data-purged="{env.service_id}"' in env.client.get("/services?all=1").text
 
 
 def test_reprocess_button_only_where_it_works(env: Env) -> None:
@@ -1312,3 +1314,104 @@ def test_reprocess_button_only_where_it_works(env: Env) -> None:
     token = _csrf(env.client, f"/sermons/{env.sermon_id}")
     env.client.post(f"/sermons/{env.sermon_id}/reprocess", data={"csrf_token": token})
     assert len(_jobs(env, "process")) == 1
+
+
+def test_dashboard_shows_cards_recent_services_and_processing(env: Env) -> None:
+    _login(env)
+    job_id = env.queue.enqueue("process", {"service_id": env.service_id})
+    html = env.client.get("/").text
+    assert "<h1>Dashboard</h1>" in html
+    assert "Services this year" in html
+    assert "Sermons published" in html
+    assert "SPX 11.01.26" in html  # recent services
+    assert "Needs review" in html
+    assert "Processing" in html  # the processing card lists the queued job
+    env.queue.cancel(job_id)
+    html = env.client.get("/").text
+    assert "processing-card" not in html
+
+
+def test_dashboard_hides_health_from_non_admins(env: Env) -> None:
+    _login(env, "rev")
+    html = env.client.get("/").text
+    assert "<h1>Dashboard</h1>" in html
+    assert "Data directory" not in html
+    _login(env, "root")
+    assert "Data directory" in env.client.get("/").text
+
+
+def test_services_list_moved_to_services(env: Env) -> None:
+    _login(env)
+    page = env.client.get("/services")
+    assert page.status_code == 200
+    assert "SPX 11.01.26" in page.text
+    assert 'href="/services?all=1"' in page.text or "All services" not in page.text
+
+
+def test_activity_page_lists_events_and_filters(env: Env) -> None:
+    _login(env)
+    token = _csrf(env.client, f"/sermons/{env.sermon_id}")
+    env.client.post(
+        f"/sermons/{env.sermon_id}/approve",
+        data={"csrf_token": token, "revision_id": str(env.revision_id), "note": ""},
+    )
+    html = env.client.get("/activity").text
+    assert "<h1>Activity</h1>" in html
+    assert "approved revision" in html
+    assert "Now running and queued" in html
+    assert "What Georg did" in html
+    reviews = env.client.get("/activity?kind=review").text
+    assert "approved revision" in reviews
+    discovery = env.client.get("/activity?kind=discovery").text
+    assert "approved revision" not in discovery
+    nothing = env.client.get("/activity?errors=on").text
+    assert "approved revision" not in nothing
+
+
+def test_activity_hides_raw_payloads_behind_a_details_toggle(env: Env) -> None:
+    _login(env)
+    token = _csrf(env.client, f"/sermons/{env.sermon_id}")
+    env.client.post(
+        f"/sermons/{env.sermon_id}/approve",
+        data={"csrf_token": token, "revision_id": str(env.revision_id), "note": ""},
+    )
+    html = env.client.get("/activity").text
+    assert "<details" in html and "<summary>details</summary>" in html
+    # the JSON itself only shows when the toggle is opened
+    assert html.index("<summary>details</summary>") < html.index("revision_id")
+
+
+def test_failed_events_stand_out_on_the_activity_page(env: Env) -> None:
+    with session_factory(env.engine).begin() as s:
+        from georg.db.repositories import ActivityRepository
+
+        ActivityRepository(s).record("publish", "Publish to website failed: down", level="error")
+    _login(env)
+    html = env.client.get("/activity").text
+    assert 'class="event-error"' in html
+    assert "Publish to website failed: down" in env.client.get("/activity?errors=on").text
+    assert "Publish to website failed" not in env.client.get("/activity?kind=review").text
+
+
+def test_activity_hides_audit_entries_from_non_admins(env: Env) -> None:
+    with session_factory(env.engine).begin() as s:
+        from georg.db.repositories import AuditRepository
+
+        AuditRepository(s).add(1, "user.role", "rev", {"old": "viewer", "new": "reviewer"})
+    _login(env, "rev")
+    assert "Role changed for rev" not in env.client.get("/activity").text
+    assert "Role changed for rev" not in env.client.get("/activity?kind=users").text
+    _login(env, "root")
+    assert "Role changed for rev" in env.client.get("/activity").text
+    assert "Role changed for rev" in env.client.get("/activity?kind=users").text
+    assert "Role changed for rev" not in env.client.get("/activity?kind=discovery").text
+
+
+def test_dashboard_names_the_service_of_render_and_publish_jobs(env: Env) -> None:
+    _login(env)
+    env.queue.enqueue("render", {"revision_id": env.revision_id})
+    env.queue.enqueue("publish", {"sermon_id": env.sermon_id})
+    html = env.client.get("/").text
+    assert html.count("SPX 11.01.26") >= 2  # recent services plus both jobs
+    processing = html[html.index("Processing") : html.index("Recent services")]
+    assert processing.count("SPX 11.01.26") == 2

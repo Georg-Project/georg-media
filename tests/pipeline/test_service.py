@@ -18,6 +18,7 @@ from georg.core.types import ExternalRef, PublicationRequest
 from georg.db.engine import session_factory
 from georg.db.models import Artifact
 from georg.db.repositories import (
+    ActivityRepository,
     ArtifactRepository,
     IdentityRepository,
     PublicationRepository,
@@ -570,3 +571,71 @@ def test_reprocess_after_purge_keeps_publications(config: GeorgConfig, engine: E
         (pub,) = PublicationRepository(s).for_sermon(sermon_id)
         assert pub.id == pub_id and pub.external_id == "8216"
         assert [x.id for x in SermonRepository(s).for_service(service_id)] == [sermon_id]
+
+
+def _events(engine: Engine) -> list[tuple[str, str, str]]:
+    with session_factory(engine)() as s:
+        return [(e.kind, e.level, e.message) for e in ActivityRepository(s).recent(100)]
+
+
+def test_activity_events_cover_discovery_processing_and_failures(
+    config: GeorgConfig, engine: Engine
+) -> None:
+    sessions = session_factory(engine)
+    queue = JobQueue(engine)
+    [service_id] = discover(config, sessions, queue)
+    worker = Worker(config, engine, queue=queue, processors=processors(), worker_id="w")
+    assert worker.run_once()  # the process job
+    events = _events(engine)
+    assert any(
+        kind == "discovery" and "Recording discovered" in message for kind, _, message in events
+    )
+    assert any(
+        kind == "processing" and "Processing finished" in message for kind, _, message in events
+    )
+    assert not worker.run_once()
+
+    # A discovery check records what it found (or did not).
+    queue.enqueue("discover", {})
+    while worker.run_once():
+        pass
+    events = _events(engine)
+    assert any(
+        kind == "discovery" and "Checked for new recordings" in message
+        for kind, _, message in events
+    )
+
+    # A failing job records an error event, a retrying one an info event.
+    with sessions.begin() as s:
+        ServiceRepository(s).get(service_id).hints = {"input": "gone"}
+    queue.enqueue("process", {"service_id": service_id, "reprocess": True}, max_attempts=1)
+    while worker.run_once():
+        pass
+    events = _events(engine)
+    assert any(
+        kind == "jobs" and level == "error" and "failed" in message
+        for kind, level, message in events
+    )
+
+
+def test_publish_records_activity_events(config: GeorgConfig, engine: Engine) -> None:
+    sessions = session_factory(engine)
+    sermon_id, revision_id = processed(config, engine)
+    with sessions.begin() as s:
+        user = UserRepository(s).add("rev", "x", "admin")
+        SermonRepository(s).approve(revision_id, approved_by=user.id)
+    bad = FakeOutput("website", {"sermon"}, fail=ModuleError("down", retryable=True))
+    with pytest.raises(ModuleError):
+        publish_sermon(config, sessions, sermon_id, outputs=[bad])
+    events = _events(engine)
+    assert any(
+        kind == "publish" and level == "error" and "Publish to website failed" in message
+        for kind, level, message in events
+    )
+    bad.fail = None
+    publish_sermon(config, sessions, sermon_id, outputs=[bad])
+    events = _events(engine)
+    assert any(
+        kind == "publish" and level == "info" and message == "Published to website"
+        for kind, level, message in events
+    )

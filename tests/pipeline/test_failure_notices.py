@@ -173,7 +173,7 @@ def test_expired_lease_without_attempts_left_is_reported(
     assert message["Subject"] == "Georg: discover failed"
     body = message.get_content()
     assert "lease expired for worker crashed" in body
-    assert "Review: https://georg.example.org/jobs" in body
+    assert "Review: https://georg.example.org/activity" in body
     assert queue.get(job_id).status == "failed"
 
 

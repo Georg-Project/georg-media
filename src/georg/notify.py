@@ -199,7 +199,7 @@ def failure_notice(
     ]
     if review.base_url:
         base = review.base_url.rstrip("/")
-        link = f"{base}/services/{ctx.service_id}" if ctx.service_id else f"{base}/jobs"
+        link = f"{base}/services/{ctx.service_id}" if ctx.service_id else f"{base}/activity"
         lines += ["", f"Review: {link}"]
     message = EmailMessage()
     message["Subject"] = subject

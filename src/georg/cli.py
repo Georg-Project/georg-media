@@ -271,6 +271,11 @@ def _cleanup(args: argparse.Namespace) -> int:
         f"{len(report.purges)} service(s), {report.bytes} bytes "
         + ("would be freed (dry run)" if args.dry_run else "freed")
     )
+    if report.prunable_events:
+        print(
+            f"{report.prunable_events} activity event(s) older than {report.days} days: "
+            + ("would be pruned" if args.dry_run else "pruned")
+        )
     return 0
 
 

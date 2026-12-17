@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block content %}
+<h1>Dashboard</h1>
+<div class="cards">
+  <div class="card">
+    <p class="card-number">{{ services_this_year }}</p>
+    <p class="card-label">Services this year</p>
+  </div>
+  <div class="card">
+    <p class="card-number">{{ sermons_published }}</p>
+    <p class="card-label">Sermons published</p>
+  </div>
+  <div class="card{% if not attention %} card-ok{% endif %}">
+    {% if attention %}
+    <p class="card-number">{{ attention|length }}</p>
+    <p class="card-label">{% if attention|length == 1 %}Needs{% else %}Need{% endif %} attention</p>
+    {% else %}
+    <p class="card-label card-ok-label">All up to date</p>
+    {% endif %}
+    <p class="card-sub">{% if last_service %}Last service: {{ last_service.service_date.strftime("%a, %b %-d") }}{% else %}No services yet{% endif %}</p>
+  </div>
+</div>
+
+{% if running %}
+<section aria-labelledby="processing-h" class="card processing-card">
+  <h2 id="processing-h">Processing</h2>
+  <ul class="processing-list">
+    {% for job in running %}
+    <li>
+      <span class="badge {{ job.status }}">{{ job.status }}</span>
+      <strong>{{ {"process": "Processing", "render": "Rendering audio", "publish": "Publishing", "discover": "Checking for new recordings", "cleanup": "Retention cleanup", "notify": "Sending review email"}.get(job.kind, job.kind) }}</strong>
+      {% if job.title %} — {{ job.title }}{% endif %}
+      {% if job.summary %}<span class="meta"> · {{ job.summary }}</span>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+<section aria-labelledby="recent-h">
+  <h2 id="recent-h">Recent services <a class="view-all" href="/services">View all</a></h2>
+  {% if recent %}
+  <div class="scroll">
+  <table>
+    <thead><tr><th scope="col">Date</th><th scope="col">Title</th><th scope="col">Status</th></tr></thead>
+    <tbody>
+    {% for row in recent %}
+      <tr>
+        <td class="nowrap">{{ row.service.service_date or "—" }}</td>
+        <td><a href="/services/{{ row.service.id }}">{{ row.service.title or row.service.source_ref }}</a></td>
+        <td><span class="badge">{{ row.status }}</span>
+          {% if row.service.purged_at %}<span class="badge">Files removed</span>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% else %}
+  <p>No services yet. <a href="/activity">Check for new recordings</a>.</p>
+  {% endif %}
+</section>
+
+{% if health %}
+<section aria-labelledby="health-h">
+  <h2 id="health-h">Health</h2>
+  <p>Georg {{ health.version }}{% if health.commit %} (commit <code>{{ health.commit }}</code>){% endif %}.
+    Last job finished: {{ health.last_finished.strftime("%Y-%m-%d %H:%M") ~ " UTC" if health.last_finished else "never" }}.</p>
+  <div class="scroll">
+  <table>
+    <thead><tr><th scope="col">Disk</th><th scope="col">Path</th><th scope="col">Free</th></tr></thead>
+    <tbody>
+    {% for d in health.disks %}
+      <tr><td>{{ d.label }}</td><td><code>{{ d.path }}</code></td>
+        <td>{% if d.error %}{{ d.error }}{% else %} {{ human_bytes(d.free) }} of {{ human_bytes(d.total) }} ({{ "%.0f"|format(d.free_pct) }}%){% endif %}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <p>Jobs:
+    {% for status, n in health.counts|dictsort %}<span class="badge {{ status }}">{{ status }} {{ n }}</span> {% else %}none yet{% endfor %}
+  </p>
+  {% if health.failed %}
+  <p>Failed in the last 7 days ({{ health.failed|length }}), see <a href="/activity?errors=on">Activity</a>.</p>
+  {% else %}
+  <p>No jobs failed in the last 7 days.</p>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

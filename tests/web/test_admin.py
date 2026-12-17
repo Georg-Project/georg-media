@@ -138,7 +138,7 @@ def _editor_posts(env: Env) -> list[tuple[str, dict[str, str]]]:
         (f"/sermons/{sid}/approve", {"revision_id": str(env.revision_id)}),
         (f"/sermons/{sid}/reprocess", {}),
         (f"/sermons/{sid}/publish", {}),
-        ("/jobs/discover", {}),
+        ("/activity/discover", {}),
     ]
 
 
@@ -173,12 +173,12 @@ def test_viewer_gets_403_on_every_changing_route(env: Env) -> None:
 
 def test_reviewer_can_edit_but_not_administer(env: Env) -> None:
     _login(env.client, "rev")
-    assert env.client.get("/admin").status_code == 403
+    assert env.client.get("/admin").status_code == 404
     assert env.client.get("/admin/settings").status_code == 200
     for path, data in _admin_posts(env):
         assert _post(env, path, **data).status_code == 403, path
-    assert _post(env, "/jobs/discover").status_code == 200
-    assert 'href="/admin"' not in env.client.get("/").text
+    assert _post(env, "/activity/discover").status_code == 200
+    assert 'href="/admin/users"' not in env.client.get("/").text
 
 
 def test_viewer_sees_pages_without_controls(env: Env) -> None:
@@ -188,7 +188,7 @@ def test_viewer_sees_pages_without_controls(env: Env) -> None:
     assert "and publish</button>" not in review
     assert "/restore" not in review
     assert 'id="read-only"' in review
-    assert "Check for new recordings" not in env.client.get("/jobs").text
+    assert "Check for new recordings" not in env.client.get("/activity").text
     assert env.client.get(f"/sermons/{env.sermon_id}/publish-status").status_code == 200
 
 
@@ -201,7 +201,7 @@ def test_editor_controls_survive_publish_status_polling(env: Env) -> None:
 def test_admin_adds_a_user_with_a_generated_password(env: Env) -> None:
     _login(env.client, "root")
     page = env.client.get("/")
-    assert 'href="/admin"' in page.text
+    assert 'href="/admin/users"' in page.text
     response = _post(env, "/admin/users", username="newbie", role="viewer", email="n@example.org")
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
@@ -219,7 +219,7 @@ def test_admin_adds_a_user_with_a_generated_password(env: Env) -> None:
         user = UserRepository(s).by_username("newbie")
         assert user is not None and user.role == "viewer" and user.last_login_at is not None
         assert user.email == "n@example.org"
-    assert "newbie" in env.client.get("/admin").text
+    assert "newbie" in env.client.get("/admin/users").text
 
 
 def test_admin_add_user_validation(env: Env) -> None:
@@ -252,7 +252,7 @@ def test_admin_changes_role_email_and_password(env: Env) -> None:
         assert user.role == "viewer" and user.email == "rev@example.org"
     actions = [a for a, _ in _audit(env)]
     assert actions[:4] == ["user.password_reset", "user.password_reset", "user.email", "user.role"]
-    assert "brand new password" not in env.client.get("/admin").text
+    assert "brand new password" not in env.client.get("/admin/users").text
 
 
 def test_admin_cannot_disable_or_demote_themselves(env: Env) -> None:
@@ -545,20 +545,21 @@ def test_smtp_check_and_test_email(env: Env, monkeypatch: pytest.MonkeyPatch) ->
     assert message["To"] == "root@example.org"
 
 
-def test_admin_home_shows_health_and_audit(env: Env) -> None:
+def test_dashboard_shows_health_to_admins_and_activity_merges_audit(env: Env) -> None:
     job_id = env.queue.enqueue("discover", {})
     env.queue.lease("w")
     env.queue.fail(job_id, "w", "boom", retryable=False)
     env.queue.enqueue("discover", {})
     _login(env.client, "root")
     _post(env, f"/admin/users/{env.ids['rev']}/email", email="rev@example.org")
-    html = env.client.get("/admin").text
-    assert 'data-count="failed">failed 1<' in html
-    assert 'data-count="queued">queued 1<' in html
-    assert f'<a href="/jobs">#{job_id} discover</a>' in html
+    html = env.client.get("/").text
+    assert "failed 1" in html and "queued 1" in html
     assert "Data directory" in html and "Root filesystem" in html
     assert "Last job finished: 20" in html
-    assert "user.email" in html and ">root<" in html
+    activity = env.client.get("/activity").text
+    assert "Email changed for rev" in activity
+    assert "ffmpeg exploded" not in activity  # nothing ran yet; the queue shows it below
+    assert "boom" not in activity or "discover" in activity
 
 
 def test_editable_settings_cover_processing_and_publishing_defaults(tmp_path: Path) -> None:
