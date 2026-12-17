@@ -1381,13 +1381,6 @@ def test_activity_hides_raw_payloads_behind_a_details_toggle(env: Env) -> None:
     assert html.index("<summary>details</summary>") < html.index("revision_id")
 
 
-def test_jobs_redirects_to_activity(env: Env) -> None:
-    _login(env)
-    response = env.client.get("/jobs", follow_redirects=False)
-    assert response.status_code == 303
-    assert response.headers["location"] == "/activity"
-
-
 def test_failed_events_stand_out_on_the_activity_page(env: Env) -> None:
     with session_factory(env.engine).begin() as s:
         from georg.db.repositories import ActivityRepository

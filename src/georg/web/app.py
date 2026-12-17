@@ -1310,10 +1310,6 @@ def create_app(
     def activity_queue(request: Request, user: User, session: DB) -> HTMLResponse:
         return render(request, "_jobs_table.html", jobs_context(session), user=user)
 
-    @app.get("/jobs")
-    def jobs_redirect(request: Request) -> Response:
-        return _redirect("/activity")
-
     @app.post("/activity/discover")
     def check_recordings(request: Request, user: Editor, session: DB) -> Response:
         if (blocked := paused_notice(session)) is not None:

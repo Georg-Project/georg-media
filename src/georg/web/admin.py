@@ -312,13 +312,6 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
             result = CheckResult(False, f"No answer within {CHECK_TIMEOUT_S:.0f} s.")
         return CheckResult(result.ok, redact(result.message, hidden))
 
-    # --- overview and health ----------------------------------------------------------
-
-    @app.get("/admin")
-    def admin_home(request: Request, user: User) -> Response:
-        """The admin overview is folded into the Dashboard and the Activity page."""
-        return redirect("/")
-
     # --- users ------------------------------------------------------------------------
 
     def wordpress_mode() -> bool:

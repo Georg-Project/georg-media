@@ -173,7 +173,7 @@ def test_viewer_gets_403_on_every_changing_route(env: Env) -> None:
 
 def test_reviewer_can_edit_but_not_administer(env: Env) -> None:
     _login(env.client, "rev")
-    assert env.client.get("/admin", follow_redirects=False).status_code == 303
+    assert env.client.get("/admin").status_code == 404
     assert env.client.get("/admin/settings").status_code == 200
     for path, data in _admin_posts(env):
         assert _post(env, path, **data).status_code == 403, path
@@ -510,14 +510,6 @@ def test_dashboard_shows_health_to_admins_and_activity_merges_audit(env: Env) ->
     assert "Email changed for rev" in activity
     assert "ffmpeg exploded" not in activity  # nothing ran yet; the queue shows it below
     assert "boom" not in activity or "discover" in activity
-
-
-def test_admin_redirects_to_the_dashboard(env: Env) -> None:
-    _login(env.client, "root")
-    response = env.client.get("/admin", follow_redirects=False)
-    assert response.status_code == 303 and response.headers["location"] == "/"
-    response = env.client.get("/jobs", follow_redirects=False)
-    assert response.status_code == 303 and response.headers["location"] == "/activity"
 
 
 def test_editable_settings_cover_processing_and_publishing_defaults(tmp_path: Path) -> None:
