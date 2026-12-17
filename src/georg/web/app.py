@@ -7,7 +7,7 @@ import os
 import time
 from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Final
 from urllib.parse import urlsplit
@@ -962,6 +962,12 @@ def create_app(
         )
         if service.purged_at is not None:
             audio, preview, cut_previews, seek = [], None, [], None
+
+        local_zone = _configured_zone(config.timezone)
+
+        def format_file_modified(value: datetime | None) -> str:
+            return _format_local_time(value, local_zone)
+
         return {
             "service": service,
             "parts": list(service.parts),
@@ -1005,6 +1011,7 @@ def create_app(
             "can_reprocess": _can_reprocess(service, publications),
             "retention_days": config.retention.days,
             "human_bytes": human_bytes,
+            "format_file_modified": format_file_modified,
             "errors": [],
             "polled": False,
         }
@@ -1519,6 +1526,12 @@ def _failed_processing(jobs: Sequence[JobInfo]) -> set[int]:
         if job.kind == PROCESS and isinstance(service_id, int):
             latest[service_id] = job.status
     return {service_id for service_id, status in latest.items() if status == "failed"}
+
+
+def _format_local_time(value: datetime | None, zone: ZoneInfo) -> str:
+    if value is None:
+        return "—"
+    return value.astimezone(zone).strftime("%b %-d, %Y %-I:%M %p")
 
 
 def _configured_zone(timezone: str) -> ZoneInfo:

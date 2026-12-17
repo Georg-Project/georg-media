@@ -82,9 +82,11 @@ def _key(b: ServiceBoundaries) -> list[int]:
 def _config(tmp_path: Path, review: dict[str, object] | None = None) -> GeorgConfig:
     review = dict(review or {})
     outputs = review.pop("outputs", ())
+    timezone = review.pop("timezone", "UTC")
     return GeorgConfig.model_validate({
         "review": review,
         "outputs": outputs,
+        "timezone": timezone,
         "instance": "test",
         "data_dir": tmp_path / "data",
         "inputs": [{"name": "drive", "type": "local_folder", "options": {"root": tmp_path}}],
@@ -605,6 +607,17 @@ def test_recording_parts_are_visible_to_viewers_but_read_only(env: Env) -> None:
     assert "Included" in page
     assert "included_part_ids" not in page
     assert "Reprocess with selected parts" not in page
+
+
+@pytest.mark.parametrize("env", [{"timezone": "America/Chicago"}], indirect=True)
+def test_recording_part_modified_time_uses_configured_timezone(env: Env) -> None:
+    with session_factory(env.engine).begin() as session:
+        part = ServiceRepository(session).get(env.service_id).parts[0]
+        part.modified_at = datetime(2026, 7, 19, 13, 43, tzinfo=UTC)
+    _login(env, username="look")
+    page = env.client.get(f"/sermons/{env.sermon_id}").text
+    assert "File modified" in page
+    assert "Jul 19, 2026 8:43 AM" in page
 
 
 def test_reprocess_button_is_admin_only(env: Env) -> None:
