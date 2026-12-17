@@ -83,16 +83,28 @@ def register_module_routes(
         renditions: tuple[str, ...],
         transcript: bool,
     ) -> str | None:
+        known_renditions = {r.name for r in config.renditions}
+        for r in renditions:
+            if not r or r not in known_renditions:
+                return f"Unknown rendition {r!r}."
+        if "rendition" in options:
+            opt_r = options.get("rendition")
+            if not isinstance(opt_r, str) or not opt_r or opt_r not in known_renditions:
+                return f"Unknown rendition {opt_r!r}."
+        # Valid 32-byte base64url placeholder so key-length validators pass for stored/env refs.
+        dummy = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+        safe_opts = {
+            k: (dummy if isinstance(v, str) and v.startswith(("env:", "dbsecret:")) else v)
+            for k, v in options.items()
+        }
         candidate = OutputConfig(
             name=name,
             type=module_type,
-            options=dict(options),
+            options=safe_opts,
             renditions=renditions,
             transcript=transcript,
         )
         try:
-            # Valid 32-byte base64url placeholder so key-length validators pass for stored/env refs.
-            dummy = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
             build_output(candidate, timezone=config.timezone, resolver=lambda _: dummy)
         except Exception as exc:
             return str(exc)
@@ -569,6 +581,16 @@ def register_module_routes(
                 repo = ModuleConfigRepository(session)
                 mod = repo.get(module_id)
                 target = repo.get_version(version_id)
+                if mod.kind == "output":
+                    err = _validate_output_invariants(
+                        mod.name,
+                        mod.module_type,
+                        dict(target.options),
+                        tuple(target.renditions),
+                        target.transcript,
+                    )
+                    if err:
+                        raise ConfigError(f"Cannot restore v{target.number}: {err}")
                 new_ver = restore_module_version(session, module_id, version_id, created_by=user.id)
                 if mod.deleted_at is not None:
                     mod.deleted_at = None
