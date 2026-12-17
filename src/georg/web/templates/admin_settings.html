@@ -5,14 +5,12 @@
 <script src="{{ url_for('static', path='settings.js').path }}" defer></script>
 {% set advanced_count = editable | selectattr("advanced") | list | length %}
 <p><label class="toggle"><input type="checkbox" id="show-advanced"> Show advanced settings
-  <span class="hint">({{ advanced_count }} more editable settings, the full configuration and connection tests)</span></label></p>
-<div class="advanced">
+  <span class="hint">({{ advanced_count }} more editable settings)</span></label></p>
 <p>Every signed-in user can read the effective configuration. Secrets are never shown;
   <code>env:NAME</code> references show whether the variable is set.</p>
 <p class="hint">Server-only settings stay read-only because they belong to this host or its
   deployment: the data directory and database, <code>idle_shutdown_command</code>, AWS details,
   the <code>[wordpress_auth]</code> sign-in switch, secrets, and connection endpoints/credentials.</p>
-</div>
 {% if error %}<p class="flash error" role="alert">{{ error }}</p>{% endif %}
 
 <section aria-labelledby="s-editable">
@@ -81,7 +79,7 @@
 {% endif %}
 {% endmacro %}
 {% for section in sections %}
-<section class="advanced" aria-labelledby="s-{{ section.id }}">
+<section aria-labelledby="s-{{ section.id }}">
   <h2 id="s-{{ section.id }}">{{ section.title }}</h2>
   {% if section.rows %}
   <table class="settings">

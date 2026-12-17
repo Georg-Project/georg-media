@@ -357,9 +357,59 @@ def test_settings_page_hides_advanced_settings_behind_a_toggle(env: Env) -> None
     key = r'\s*<th scope="row"><code>([^<]+)</code>'
     advanced = set(re.findall(r'<tr class="advanced">' + key, html))
     plain = set(re.findall(r"<tr>" + key, html))
-    assert {"retention.days", "review.notify", "outputs.website.options.status"} <= plain
-    assert {"renditions.sermon.bitrate_kbps", "idle_shutdown_minutes"} <= advanced
-    assert '<section class="advanced" aria-labelledby="s-inputs">' in html
+    assert {
+        "outputs.website.options.status",
+        "outputs.website.options.content_prefix",
+        "outputs.website.options.filename",
+    } <= plain
+    assert {
+        "retention.days",
+        "review.notify",
+        "review.preachers",
+        "outputs.website.transcript",
+        "renditions.sermon.bitrate_kbps",
+        "idle_shutdown_minutes",
+    } <= advanced
+    assert '<section class="advanced"' not in html
+    assert 'aria-labelledby="s-inputs"' in html
+
+
+def test_website_output_filename_and_content_prefix_are_editable(env: Env) -> None:
+    _login(env.client, "root")
+
+    bad = _post(env, "/admin/settings", key="outputs.website.options.filename", value="sub/dir.mp3")
+    assert bad.status_code == 400 and "Invalid value" in bad.text
+    assert ("settings.change", "outputs.website.options.filename") not in _audit(env)
+
+    unknown = _post(
+        env, "/admin/settings", key="outputs.website.options.filename", value="{nope}.mp3"
+    )
+    assert unknown.status_code == 400 and "Invalid value" in unknown.text
+
+    ok = _post(
+        env,
+        "/admin/settings",
+        key="outputs.website.options.filename",
+        value="sermon_{date}.mp3",
+    )
+    assert ok.status_code == 200
+    assert 'value="sermon_{date}.mp3"' in env.client.get("/admin/settings").text
+    assert ("settings.change", "outputs.website.options.filename") in _audit(env)
+
+    prefix = _post(
+        env,
+        "/admin/settings",
+        key="outputs.website.options.content_prefix",
+        value="[Machine transcription]",
+    )
+    assert prefix.status_code == 200
+    cleared = _post(env, "/admin/settings", key="outputs.website.options.content_prefix", value="")
+    assert cleared.status_code == 200
+    with session_factory(env.engine).begin() as s:
+        from georg.db.repositories import SettingsRepository
+
+        values = SettingsRepository(s).values()
+    assert values["outputs.website.options.content_prefix"] is None
 
 
 def test_admin_changes_validates_reverts_and_audits_a_setting(env: Env) -> None:
@@ -541,10 +591,8 @@ def test_editable_settings_cover_processing_and_publishing_defaults(tmp_path: Pa
     assert not any("base_url" in key or "api_key" in key or "cache_dir" in key for key in rows)
     basic = {key for key, row in rows.items() if not row.advanced}
     assert basic == {
-        "review.notify",
-        "review.preachers",
-        "retention.days",
-        "outputs.site.transcript",
+        "outputs.site.options.content_prefix",
+        "outputs.site.options.filename",
         "outputs.site.options.status",
     }
 
