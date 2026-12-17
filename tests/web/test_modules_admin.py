@@ -95,8 +95,9 @@ def _login(client: TestClient, username: str) -> None:
 def env(
     engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> Iterator[tuple[TestClient, Engine, GeorgConfig]]:
+    env_key = generate_key()
     monkeypatch.setenv(SECRETS_KEY_ENV, generate_key())
-    monkeypatch.setenv("GEORG_TEST_WP_KEY", "wp-env-secret")
+    monkeypatch.setenv("GEORG_TEST_WP_KEY", env_key)
     monkeypatch.setenv("GEORG_TEST_SFTP_PW", "sftp-env-secret")
     cfg = _config(tmp_path)
     sessions = session_factory(engine)

@@ -367,9 +367,12 @@ def build_candidate_for_test(
             vid_str, _, field = value.removeprefix("dbsecret:").partition(":")
             if field in new_secrets:
                 return new_secrets[field]
-            if existing_version_id is not None and vid_str == str(existing_version_id):
-                if base_resolver is not None:
-                    return base_resolver(value)
+            if (
+                existing_version_id is not None
+                and vid_str == str(existing_version_id)
+                and base_resolver is not None
+            ):
+                return base_resolver(value)
             raise ValueError("cannot resolve secret from another module version")
         if base_resolver is not None:
             return base_resolver(value)

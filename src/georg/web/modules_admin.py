@@ -91,7 +91,9 @@ def register_module_routes(
             transcript=transcript,
         )
         try:
-            build_output(candidate, timezone=config.timezone, resolver=lambda _: "placeholder")
+            # Valid 32-byte base64url placeholder so key-length validators pass for stored/env refs.
+            dummy = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+            build_output(candidate, timezone=config.timezone, resolver=lambda _: dummy)
         except Exception as exc:
             return str(exc)
         return None
