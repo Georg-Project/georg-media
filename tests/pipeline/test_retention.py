@@ -154,7 +154,8 @@ def test_cleanup_prunes_old_activity_events(tmp_path: Path, engine: Engine) -> N
         old = events.record("discovery", "old event")
         old.at = utcnow() - timedelta(days=31)
         events.record("discovery", "new event")
-    cleanup(config, sessions, JobQueue(engine))
+    report = cleanup(config, sessions, JobQueue(engine))
+    assert report.prunable_events == 1
     with sessions() as s:
         messages = [e.message for e in ActivityRepository(s).recent()]
     assert messages == ["new event"]
@@ -162,6 +163,7 @@ def test_cleanup_prunes_old_activity_events(tmp_path: Path, engine: Engine) -> N
     with sessions.begin() as s:
         old2 = ActivityRepository(s).record("discovery", "old again")
         old2.at = utcnow() - timedelta(days=31)
-    cleanup(config, sessions, JobQueue(engine), dry_run=True)
+    dry = cleanup(config, sessions, JobQueue(engine), dry_run=True)
+    assert dry.prunable_events == 1
     with sessions() as s:
         assert len(ActivityRepository(s).recent()) == 2

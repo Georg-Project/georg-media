@@ -298,6 +298,10 @@ class ActivityRepository:
             stmt = stmt.where(ActivityEvent.level == "error")
         return self.session.scalars(stmt).all()
 
+    def count_before(self, cutoff: datetime) -> int:
+        stmt = select(func.count()).select_from(ActivityEvent).where(ActivityEvent.at < cutoff)
+        return int(self.session.scalar(stmt) or 0)
+
     def prune_before(self, cutoff: datetime) -> int:
         """Delete events older than `cutoff`; return how many."""
         rows = self.session.scalars(select(ActivityEvent).where(ActivityEvent.at < cutoff)).all()
