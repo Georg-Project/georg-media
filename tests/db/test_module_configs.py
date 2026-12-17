@@ -391,11 +391,25 @@ def test_export_bundle_scrubs_secrets_ciphertext(tmp_path: Path) -> None:
             box=box,
         )
         ver_id = ver.id
+        # Also test a literal credential imported into options_json from TOML.
+        _, lit_ver = ModuleConfigRepository(session).create(
+            "output",
+            "phone",
+            "sftp",
+            options={
+                "host": "sftp.example",
+                "username": "u",
+                "password": "literal-password",
+                "remote_path": "/a.mp3",
+            },
+            source="toml_import",
+        )
+        lit_ver_id = lit_ver.id
 
     bundle = tmp_path / "export.tar.gz"
     export_bundle(cfg, engine, db_path, bundle)
 
-    # Live DB still has ciphertext; exported snapshot has NULL.
+    # Live DB still has ciphertext; exported snapshot has NULL and scrubbed literal secrets.
     with sessions() as session:
         assert ModuleConfigRepository(session).get_version(ver_id).secrets_ciphertext is not None
 
@@ -409,9 +423,14 @@ def test_export_bundle_scrubs_secrets_ciphertext(tmp_path: Path) -> None:
         row = conn.execute(
             "SELECT secrets_ciphertext FROM module_config_versions WHERE id = ?", (ver_id,)
         ).fetchone()
+        lit_row = conn.execute(
+            "SELECT options_json FROM module_config_versions WHERE id = ?", (lit_ver_id,)
+        ).fetchone()
     finally:
         conn.close()
     assert row == (None,)
+    assert lit_row is not None
+    assert "literal-password" not in lit_row[0]
 
 
 def test_cli_secrets_generate_key(capsys: pytest.CaptureFixture[str]) -> None:

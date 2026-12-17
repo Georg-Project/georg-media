@@ -117,18 +117,61 @@ def _rewrite_paths(db_path: Path, replacements: Mapping[str, str]) -> int:
 
 
 def _scrub_secrets(db: Path) -> None:
-    """Clear encrypted module secrets from an exported database snapshot."""
+    """Clear encrypted and literal module secrets from an exported database snapshot."""
+    from georg.core.config import SECRET_PREFIX
+    from georg.core.secrets import DB_SECRET_PLACEHOLDER, DB_SECRET_PREFIX, MODULE_SECRET_FIELDS
+
     conn = sqlite3.connect(db)
     try:
         exists = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'module_config_versions'"
         ).fetchone()
-        if exists:
+        if not exists:
+            return
+        conn.execute(
+            "UPDATE module_config_versions SET secrets_ciphertext = NULL"
+            " WHERE secrets_ciphertext IS NOT NULL"
+        )
+        rows = list(
             conn.execute(
-                "UPDATE module_config_versions SET secrets_ciphertext = NULL"
-                " WHERE secrets_ciphertext IS NOT NULL"
+                "SELECT v.id, m.module_type, v.options_json"
+                " FROM module_config_versions v"
+                " JOIN module_configs m ON m.id = v.module_config_id"
             )
-            conn.commit()
+        )
+        triggers = list(conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'"))
+        scrubbed: list[tuple[str, int]] = []
+        for ver_id, module_type, raw_json in rows:
+            secret_fields = MODULE_SECRET_FIELDS.get(module_type, ())
+            if not secret_fields:
+                continue
+            opts = json.loads(raw_json)
+            if not isinstance(opts, dict):
+                continue
+            changed = False
+            for field in secret_fields:
+                val = opts.get(field)
+                if (
+                    isinstance(val, str)
+                    and val
+                    and not val.startswith(SECRET_PREFIX)
+                    and not val.startswith(DB_SECRET_PREFIX)
+                ):
+                    opts[field] = DB_SECRET_PLACEHOLDER
+                    changed = True
+            if changed:
+                scrubbed.append((json.dumps(opts), ver_id))
+        if scrubbed:
+            for name, _ in triggers:
+                conn.execute(f"DROP TRIGGER {name}")
+            for new_json, ver_id in scrubbed:
+                conn.execute(
+                    "UPDATE module_config_versions SET options_json = ? WHERE id = ?",
+                    (new_json, ver_id),
+                )
+            for _, sql in triggers:
+                conn.execute(sql)
+        conn.commit()
     finally:
         conn.close()
 
