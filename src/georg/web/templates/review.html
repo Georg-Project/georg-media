@@ -30,7 +30,7 @@
         <td>{{ human_bytes(part.size) if part.size is not none else "—" }}</td>
         <td>
           {% if user.is_admin and can_reprocess %}
-          <label><input type="checkbox" name="included_part_ids" value="{{ part.id }}" form="recording-parts-form"{% if part.included %} checked{% endif %}> Include</label>
+          <label class="inline-check"><input type="checkbox" name="included_part_ids" value="{{ part.id }}" form="recording-parts-form"{% if part.included %} checked{% endif %}> Include</label>
           {% else %}
           {{ "Included" if part.included else "Excluded" }}
           {% endif %}
