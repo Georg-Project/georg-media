@@ -2,7 +2,6 @@
 {% block title %}Users{% endblock %}
 {% block content %}
 <h1>Users</h1>
-<p><a href="/admin">Admin</a></p>
 {% if wordpress_mode %}<p class="flash info">Users are managed in WordPress; this page is read-only. Roles change only on the website.</p>{% endif %}
 {% if error %}<p class="flash error" role="alert">{{ error }}</p>{% endif %}
 {% if shown %}
