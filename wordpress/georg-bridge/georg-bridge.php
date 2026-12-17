@@ -4,7 +4,7 @@
  * Plugin Name:       Georg Bridge
  * Plugin URI:        https://github.com/XanC/georg
  * Description:       REST endpoints that let Georg upload sermon audio and create or update Church Content sermons.
- * Version:           0.6.0
+ * Version:           0.7.0
  * Requires at least: 5.6
  * Requires PHP:      7.4
  * License:           GPL-2.0-or-later
@@ -20,10 +20,13 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 require_once __DIR__ . '/includes/signing.php';
 require_once __DIR__ . '/includes/auth.php';
+require_once __DIR__ . '/includes/managed-user.php';
 require_once __DIR__ . '/includes/sermon.php';
 require_once __DIR__ . '/includes/signin.php';
 
-define( 'GEORG_BRIDGE_VERSION', '0.6.0' );
+register_activation_hook( __FILE__, 'georg_bridge_activate' );
+
+define( 'GEORG_BRIDGE_VERSION', '0.7.0' );
 define( 'GEORG_BRIDGE_NAMESPACE', 'georg/v1' );
 define( 'GEORG_BRIDGE_WRITTEN_META', '_georg_written' );
 define( 'GEORG_BRIDGE_KEY_META', '_georg_publication_key' );
@@ -31,6 +34,9 @@ define( 'GEORG_BRIDGE_SHA256_META', '_georg_sha256' );
 define( 'GEORG_BRIDGE_POST_TYPE', 'ctc_sermon' );
 define( 'GEORG_BRIDGE_AUDIO_META', '_ctc_sermon_audio' );
 define( 'GEORG_BRIDGE_FULL_TEXT_META', '_ctc_sermon_has_full_text' );
+define( 'GEORG_BRIDGE_APPROVER_META', '_georg_approver' );
+define( 'GEORG_BRIDGE_APPROVER_HISTORY_META', '_georg_approver_history' );
+define( 'GEORG_BRIDGE_APPROVER_HISTORY_LIMIT', 20 );
 define( 'GEORG_BRIDGE_UPLOAD_SUBDIR', 'sermons' );
 define( 'GEORG_BRIDGE_KEY_PATTERN', '[A-Za-z0-9:._-]{1,190}' );
 define( 'GEORG_BRIDGE_LOCK_SECONDS', 300 );
@@ -170,6 +176,10 @@ function georg_bridge_register_routes() {
 							'type'     => 'boolean',
 							'required' => false,
 						),
+						'approver'            => array(
+							'type'     => 'string',
+							'required' => false,
+						),
 						'fields'              => array(
 							'type'     => 'array',
 							'items'    => array( 'type' => 'string' ),
@@ -251,7 +261,7 @@ function georg_bridge_purge_nonces( $now ) {
 }
 
 /**
- * Authenticates a georg/v1 request by its HMAC signature and switches to the configured user.
+ * Authenticates a georg/v1 request by its HMAC signature and switches to the bridge actor.
  *
  * Only these routes call it, so the key never authenticates other WordPress endpoints.
  *
@@ -283,16 +293,17 @@ function georg_bridge_authenticate( $request ) {
 		return new WP_Error( $result['code'], $result['message'], array( 'status' => $result['status'] ) );
 	}
 	georg_bridge_purge_nonces( $now );
-	$user = defined( 'GEORG_BRIDGE_USER' ) && is_string( GEORG_BRIDGE_USER ) ? get_user_by( 'login', GEORG_BRIDGE_USER ) : false;
+	$user = georg_bridge_actor_user();
 	if ( ! $user ) {
 		return georg_bridge_not_configured();
 	}
 	wp_set_current_user( $user->ID );
+	georg_bridge_begin_authenticated_request( $user->ID );
 	return true;
 }
 
 /**
- * Authenticates the request, then checks the configured user's capabilities.
+ * Authenticates the request, then checks the bridge actor's capabilities.
  *
  * @param WP_REST_Request $request      Request.
  * @param string[]        $capabilities Capabilities the operation needs.
@@ -309,7 +320,7 @@ function georg_bridge_permission( $request, $capabilities ) {
 	}
 
 	/**
-	 * Filters whether the configured user may perform this georg-bridge operation.
+	 * Filters whether the bridge actor may perform this georg-bridge operation.
 	 *
 	 * Runs only after the request signature has been verified.
 	 *
@@ -665,6 +676,7 @@ function georg_bridge_sermon_response( $post, $created = false ) {
 		}
 	}
 	$audio_url = get_post_meta( $post->ID, GEORG_BRIDGE_AUDIO_META, true );
+	$approver  = get_post_meta( $post->ID, GEORG_BRIDGE_APPROVER_META, true );
 	$response  = rest_ensure_response(
 		array(
 			'id'       => $post->ID,
@@ -678,6 +690,7 @@ function georg_bridge_sermon_response( $post, $created = false ) {
 				'id'  => attachment_url_to_postid( $audio_url ),
 				'url' => $audio_url,
 			) : null,
+			'approver' => is_string( $approver ) && '' !== $approver ? $approver : null,
 			'created'  => (bool) $created,
 		)
 	);
@@ -942,6 +955,11 @@ function georg_bridge_put_sermon( $request ) {
 		}
 		$written = array_merge( $written, georg_bridge_term_fields( array_keys( $term_ids ) ) );
 		georg_bridge_record_write( $post, $previous, $written, $legacy );
+		georg_bridge_record_approver(
+			$post_id,
+			georg_bridge_normalize_approver( $request['approver'] ),
+			hash( 'sha256', (string) $request->get_body() )
+		);
 
 		return georg_bridge_sermon_response( $post, ! $existing );
 	} finally {
@@ -1094,6 +1112,110 @@ function georg_bridge_record_write( $post, $previous, $written, $legacy_edited )
 			'user'       => get_current_user_id(),
 		)
 	);
+}
+
+/**
+ * The approver name sent with a sermon write, normalized for storage; null when absent.
+ *
+ * @param mixed $value Request value.
+ * @return string|null
+ */
+function georg_bridge_normalize_approver( $value ) {
+	if ( ! is_string( $value ) ) {
+		return null;
+	}
+	$value = trim( sanitize_text_field( $value ) );
+	if ( '' === $value ) {
+		return null;
+	}
+	return function_exists( 'mb_substr' ) ? mb_substr( $value, 0, 200 ) : substr( $value, 0, 200 );
+}
+
+/**
+ * Records who approved a Georg write: latest in `_georg_approver`, with a bounded
+ * history in `_georg_approver_history`. A retried request with the same signed body
+ * and approver does not append a duplicate history entry.
+ *
+ * @param int         $post_id    Sermon post ID.
+ * @param string|null $approver   Approver name, or null for an old Georg.
+ * @param string      $write_hash SHA-256 of the exact request body.
+ */
+function georg_bridge_record_approver( $post_id, $approver, $write_hash ) {
+	if ( null === $approver ) {
+		return;
+	}
+	update_post_meta( $post_id, GEORG_BRIDGE_APPROVER_META, wp_slash( $approver ) );
+	$at = gmdate( 'Y-m-d H:i:s' );
+	$history    = get_post_meta( $post_id, GEORG_BRIDGE_APPROVER_HISTORY_META, true );
+	$history    = is_array( $history ) ? array_values( $history ) : array();
+	$last       = $history ? $history[0] : null;
+	if ( is_array( $last )
+		&& isset( $last['name'], $last['write_hash'] )
+		&& $last['name'] === $approver
+		&& $last['write_hash'] === $write_hash ) {
+		return;
+	}
+	array_unshift(
+		$history,
+		array(
+			'name'       => $approver,
+			'at'         => $at,
+			'write_hash' => $write_hash,
+		)
+	);
+	if ( count( $history ) > GEORG_BRIDGE_APPROVER_HISTORY_LIMIT ) {
+		$history = array_slice( $history, 0, GEORG_BRIDGE_APPROVER_HISTORY_LIMIT );
+	}
+	update_post_meta( $post_id, GEORG_BRIDGE_APPROVER_HISTORY_META, wp_slash( $history ) );
+}
+
+/**
+ * Adds the Georg box to the sermon edit screen.
+ */
+function georg_bridge_add_approver_meta_box() {
+	add_meta_box(
+		'georg-bridge-approver',
+		__( 'Georg', 'georg-bridge' ),
+		'georg_bridge_approver_meta_box',
+		GEORG_BRIDGE_POST_TYPE,
+		'side',
+		'default'
+	);
+}
+add_action( 'add_meta_boxes', 'georg_bridge_add_approver_meta_box' );
+
+/**
+ * Shows the latest and earlier approvers on the sermon edit screen. This is more
+ * visible than protected post meta and, unlike revision rows, survives a write that
+ * WordPress does not turn into a revision.
+ *
+ * @param WP_Post $post Sermon being edited.
+ */
+function georg_bridge_approver_meta_box( $post ) {
+	$latest  = get_post_meta( $post->ID, GEORG_BRIDGE_APPROVER_META, true );
+	$history = get_post_meta( $post->ID, GEORG_BRIDGE_APPROVER_HISTORY_META, true );
+	$history = is_array( $history ) ? array_values( $history ) : array();
+	if ( ! is_string( $latest ) || '' === $latest || ! $history ) {
+		echo '<p>' . esc_html__( 'No Georg updates recorded.', 'georg-bridge' ) . '</p>';
+		return;
+	}
+	$first = $history[0];
+	echo '<p><strong>' . esc_html__( 'Approved by', 'georg-bridge' ) . '</strong><br>';
+	echo esc_html( $latest );
+	if ( isset( $first['at'] ) ) {
+		echo '<br>' . esc_html( get_date_from_gmt( $first['at'], 'M j, Y g:i a' ) );
+	}
+	echo '</p>';
+	if ( count( $history ) > 1 ) {
+		echo '<p><strong>' . esc_html__( 'Earlier Georg updates', 'georg-bridge' ) . '</strong></p><ul>';
+		foreach ( array_slice( $history, 1, 9 ) as $entry ) {
+			if ( ! isset( $entry['name'], $entry['at'] ) ) {
+				continue;
+			}
+			echo '<li>' . esc_html( $entry['name'] . ' — ' . get_date_from_gmt( $entry['at'], 'M j, Y g:i a' ) ) . '</li>';
+		}
+		echo '</ul>';
+	}
 }
 
 /**

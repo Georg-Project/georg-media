@@ -547,6 +547,7 @@ def _request(
     key: str,
     *,
     existing: ExternalRef | None = None,
+    approver: str | None = None,
     previous: _Content | None = None,
     skip: Collection[str] = (),
     overwrite: Collection[str] = (),
@@ -559,6 +560,7 @@ def _request(
         transcript_markdown=content.transcript if target.wants_transcript else None,
         files={n: content.files[n] for n in target.renditions if n in content.files},
         existing=existing,
+        approver=approver,
         previous=None
         if previous is None
         else _request(
@@ -613,15 +615,20 @@ def publish_sermon(
     only: Collection[str] | None = None,
     skip: Collection[str] = (),
     overwrite: Collection[str] = (),
+    approver: str | None = None,
+    expected_revision_id: int | None = None,
 ) -> dict[str, str]:
     """Publish the sermon's current revision to every output (or those named in `only`);
     return status by output.
 
     Outputs already holding this revision are skipped. Each output is sent what it last
     accepted, so it can send only what changed; `skip` and `overwrite` name output fields
-    a reviewer decided to leave alone or to overwrite after an edit at the target. Each
-    output is attempted even if another fails; any failure is raised afterwards so the job
-    is retried, except a `PublicationConflictError`, which waits for a reviewer.
+    a reviewer decided to leave alone or to overwrite after an edit at the target.
+    `approver` names the person who approved or started this publish. Jobs carry
+    `expected_revision_id`; when a newer revision has superseded it, publishing is a
+    successful no-op so the newer revision's own job can publish it under its approver.
+    Each output is attempted even if another fails; any failure is raised afterwards so the
+    job is retried, except a `PublicationConflictError`, which waits for a reviewer.
     """
     store = store or LocalStore.for_data_dir(config.data_dir)
     resolver = make_secret_resolver(sessions)
@@ -638,6 +645,14 @@ def publish_sermon(
         revision = sermons.current_revision(sermon_id)
         if revision is None:
             raise ModuleError(f"sermon {sermon_id} has no revision")
+        if expected_revision_id is not None and revision.id != expected_revision_id:
+            log.info(
+                "sermon %d: publish of revision %d skipped; current revision is %d",
+                sermon_id,
+                expected_revision_id,
+                revision.id,
+            )
+            return {}
         if config.review.require_approval and not sermons.is_approved(sermon_id):
             raise ModuleError(f"sermon {sermon_id}'s current revision is not approved")
         revision_id = revision.id
@@ -655,6 +670,7 @@ def publish_sermon(
 
     statuses: dict[str, str] = {}
     errors: list[ModuleError] = []
+    actor_detail = {"approver": approver} if approver else {}
     for target in targets:
         missing = target.renditions - content.files.keys()
         if missing:
@@ -688,6 +704,7 @@ def publish_sermon(
                     target,
                     key,
                     existing=existing,
+                    approver=approver,
                     previous=previous,
                     skip=skip,
                     overwrite=overwrite,
@@ -707,7 +724,12 @@ def publish_sermon(
                     "publish",
                     f"Publish to {target.name} paused: the website was edited; needs a decision",
                     service_id=content.service_id,
-                    detail={"sermon_id": sermon_id, "target": target.name, "error": str(exc)},
+                    detail={
+                        "sermon_id": sermon_id,
+                        "target": target.name,
+                        "error": str(exc),
+                        **actor_detail,
+                    },
                 )
             log.warning("sermon %d: %s", sermon_id, exc)
             continue
@@ -722,7 +744,7 @@ def publish_sermon(
                     f"Publish to {target.name} failed: {exc}",
                     level="error",
                     service_id=content.service_id,
-                    detail={"sermon_id": sermon_id, "target": target.name},
+                    detail={"sermon_id": sermon_id, "target": target.name, **actor_detail},
                 )
             continue
         with sessions.begin() as session:
@@ -735,6 +757,7 @@ def publish_sermon(
                     "sermon_id": sermon_id,
                     "target": target.name,
                     "url": ref.url or ref.external_id,
+                    **actor_detail,
                 },
             )
             if (vid := version_ids.get(target.name)) is not None:

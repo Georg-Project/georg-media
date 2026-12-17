@@ -448,6 +448,8 @@ class WordPressOutput:
                 body["full_text"] = True
         if audio_id is not None:
             body["audio_attachment_id"] = audio_id
+        if request.approver:
+            body["approver"] = request.approver
         return body
 
     def _title(self, request: PublicationRequest) -> str:

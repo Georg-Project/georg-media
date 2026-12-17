@@ -7,6 +7,7 @@ import hmac
 import json
 import re
 import time
+from base64 import b64decode
 from collections.abc import Iterator
 from datetime import timedelta
 from pathlib import Path
@@ -20,7 +21,7 @@ from georg.db.engine import session_factory
 from georg.db.repositories import UserRepository
 from georg.web import create_app
 from georg.web.app import _csp_origin
-from georg.web.auth import hash_password
+from georg.web.auth import CurrentUser, hash_password
 from georg.web.wordpress_auth import (
     sign_in_url,
     sign_out_url,
@@ -226,6 +227,26 @@ def test_callback_logs_in_and_links_by_email(client: TestClient, engine: Engine)
         assert user.email == "editor@example.org"
         # the legacy account with the same email was linked, not duplicated
         assert UserRepository(s).by_username("editor") is None
+
+
+def test_callback_keeps_the_wordpress_display_name(client: TestClient) -> None:
+    state = _state(client)
+    response = _callback(client, state)
+    assert response.status_code == 303
+    cookie = client.cookies.get("georg_session")
+    assert cookie is not None
+    from itsdangerous import TimestampSigner
+
+    signed = TimestampSigner("test-secret").unsign(cookie)
+    session = json.loads(b64decode(signed))
+    assert session["wordpress_display_name"] == "The Editor"
+
+
+def test_actor_name_qualifies_the_wordpress_display_name() -> None:
+    user = CurrentUser(1, "editor", "reviewer", display_name="The Editor")
+    assert user.actor_name == "The Editor (editor)"
+    assert CurrentUser(1, "editor", "reviewer", display_name="editor").actor_name == "editor"
+    assert CurrentUser(1, "editor", "reviewer").actor_name == "editor"
 
 
 def test_callback_rejects_wrong_state(client: TestClient) -> None:

@@ -4,7 +4,7 @@ Tags: sermons, church, rest-api
 Requires at least: 5.6
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.6.0
+Stable tag: 0.7.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -33,9 +33,11 @@ sermons. This plugin is its WordPress side. It adds the REST namespace `georg/v1
 * `PUT /wp-json/georg/v1/sermons/<publication_key>` - JSON body with `title`, optional
   `content`, `status` (`draft`, `private`, `publish`; default `draft`), `date`,
   `date_gmt`, `terms` (taxonomy => list of names; missing terms are created) and
-  `audio_attachment_id`, and optional boolean `full_text` (true ticks Church Content's
+  `audio_attachment_id`, optional boolean `full_text` (true ticks Church Content's
   "Full sermon text provided" box, i.e. post meta `_ctc_sermon_has_full_text` = `1`; false
-  clears it; absent leaves it alone). Creates the sermon or updates the one with this key, sets
+  clears it; absent leaves it alone), and optional `approver` (the name of the person who
+  approved the update in Georg, recorded and shown in the sermon edit screen's Georg box).
+  Creates the sermon or updates the one with this key, sets
   `_ctc_sermon_audio` to the attachment URL and attaches the audio to the post. An update
   asking for `draft` leaves a sermon that has since been published, scheduled, or made
   private in that status; `private` and `publish` are always applied.
@@ -55,25 +57,37 @@ leave no user with effective Georg admin.
 Every request must be signed with HMAC-SHA256 using a key configured in wp-config.php
 (see docs/wordpress.md in the Georg repository for the protocol). Application Passwords,
 Basic auth and cookies are not accepted on these routes, and the key authenticates no
-other WordPress endpoint. Signed requests act as the user named in `GEORG_BRIDGE_USER`,
-who must be able to edit others' posts and, for audio, upload files (`publish` also needs
-the sermon type's publish capability). The `georg_bridge_permission` filter can change
-this check. HTTPS is required.
+other WordPress endpoint. Signed requests act as the plugin-managed user Georg, or as
+the user named in `GEORG_BRIDGE_USER` when that constant names an existing user. The
+managed user has no role and cannot sign in; it receives only the needed write
+capabilities, and only while a correctly signed georg/v1 request is handled. A configured
+user must be able to edit others' posts and, for audio, upload files (`publish` also
+needs the sermon type's publish capability). The `georg_bridge_permission` filter can
+change this check. HTTPS is required.
+
+The Users screen's Role cell also shows each person's effective Georg role, for example
+"Editor, Georg reviewer"; the managed account is labeled "Georg (managed by georg-bridge)".
 
 The plugin requires Church Content (post type `ctc_sermon`).
 
 == Installation ==
 
-1. Copy the `georg-bridge` directory to `wp-content/plugins/` and activate it.
-2. Create or pick a user with the Editor role (or another role with `edit_others_posts`
-   and `upload_files`).
-3. Generate a key:
+1. Copy the `georg-bridge` directory to `wp-content/plugins/` and activate it. Activation
+   creates the managed user Georg (no role, no password, no sign-in).
+2. Generate a key:
    `python -c "import secrets,base64;print(base64.urlsafe_b64encode(secrets.token_bytes(32)).rstrip(b'=').decode())"`
-4. Add to wp-config.php:
-   `define( 'GEORG_BRIDGE_KEYS', array( '2026-11' => '<key>' ) );` and
-   `define( 'GEORG_BRIDGE_USER', '<login>' );`
-5. Give Georg the site URL, the key id (`key_id = "2026-11"`) and the key (as an
+3. Add to wp-config.php:
+   `define( 'GEORG_BRIDGE_KEYS', array( '2026-11' => '<key>' ) );`
+4. Give Georg the site URL, the key id (`key_id = "2026-11"`) and the key (as an
    environment variable referenced by `key = "env:GEORG_WP_KEY"`).
+
+`GEORG_BRIDGE_USER` is optional. Define it as the login of an existing Editor-level user
+only when Georg should keep acting as that account. To move old content to the managed
+user after removing the constant, delete the old account in Users and attribute its
+content to Georg, or run WP-CLI:
+
+   `GEORG_ID=$(wp eval 'echo georg_bridge_find_managed_user()->ID;')`
+   `wp user delete <old-login> --reassign="$GEORG_ID" --yes`
 
 To rotate, add a second id to `GEORG_BRIDGE_KEYS`, switch Georg to it, then remove the
 old id. The Georg host and the server need synchronized clocks (requests older or newer
@@ -81,6 +95,17 @@ than five minutes are refused). PHP's `upload_max_filesize` and `post_max_size` 
 exceed the largest sermon MP3.
 
 == Changelog ==
+
+= 0.7.0 =
+* Georg now writes as a plugin-managed, no-role WordPress user named Georg. It is
+  created on activation (or lazily), cannot sign in, cannot use application passwords,
+  and cannot reset its password; its write capabilities exist only while a correctly
+  signed georg/v1 request is being handled. `GEORG_BRIDGE_USER` is optional and keeps
+  the old behavior when it names an existing user.
+* The sermon PUT accepts optional `approver`; the latest approver and a bounded history
+  are shown in a Georg box on the sermon edit screen.
+* The Users screen's Role cell includes each user's effective Georg role and labels the
+  managed Georg account.
 
 = 0.6.0 =
 * `admin-post.php?action=georg_sign_out` accepts a short-lived Georg-signed assertion with

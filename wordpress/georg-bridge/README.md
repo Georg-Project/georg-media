@@ -8,8 +8,8 @@ WordPress companion plugin for Georg's `wordpress` output
 
 1. Copy this directory to `wp-content/plugins/georg-bridge/` (no build step) and activate
    *Georg Bridge* under Plugins. Church Content must be active.
-2. Generate a key and add it, with the Editor-level user Georg acts as, to
-   `wp-config.php` (never to a repository):
+2. Generate a key and add it to `wp-config.php` (never to a repository). Activation
+   creates the plugin-managed user Georg: no role, no password, and no sign-in.
 
    ```sh
    python -c "import secrets,base64;print(base64.urlsafe_b64encode(secrets.token_bytes(32)).rstrip(b'=').decode())"
@@ -17,7 +17,6 @@ WordPress companion plugin for Georg's `wordpress` output
 
    ```php
    define( 'GEORG_BRIDGE_KEYS', array( '2026-11' => '<key>' ) );
-   define( 'GEORG_BRIDGE_USER', 'scripts' );
    ```
 3. Put the key in Georg's environment as `GEORG_WP_KEY` and configure the output, e.g.
 
@@ -31,6 +30,19 @@ WordPress companion plugin for Georg's `wordpress` output
    ```
 
    New sermons are created as drafts unless `status` is set to `private` or `publish`.
+
+`GEORG_BRIDGE_USER` is optional. Define it as the login of an existing Editor-level user
+only when Georg should keep acting as that account. After removing the constant, old
+sermons and attachments can be reassigned to Georg in the WordPress Users screen or with
+WP-CLI:
+
+```sh
+GEORG_ID=$(wp eval 'echo georg_bridge_find_managed_user()->ID;')
+wp user delete <old-login> --reassign="$GEORG_ID" --yes
+```
+
+The Users screen's Role cell includes the effective Georg role (for example "Editor,
+Georg reviewer"); the managed account is labeled "Georg (managed by georg-bridge)".
 
 ## Test
 

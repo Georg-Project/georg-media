@@ -12,10 +12,11 @@ Everything lives in `scripts/wordpress-e2e/`:
   a ChurchThemes theme does (ChurchThemes themes are paid; the default theme is used).
 - `setup.sh`: starts the stack, installs WordPress, installs and activates Church Content
   (`church-theme-content` from wordpress.org) and Georg Bridge, creates an Editor
-  (`georg`), an Author and a Subscriber, and writes fresh signing keys into `wp-config.php`
-  with `wp config set` (`GEORG_BRIDGE_KEYS`, `GEORG_BRIDGE_USER = georg`, and
-  `GEORG_BRIDGE_ALLOW_HTTP` because the local site is plain HTTP). The keys, and the users'
-  Application Passwords (only used to check they are refused), go to the git-ignored
+  (`georg-editor`), an Author and a Subscriber, and writes fresh signing keys into
+  `wp-config.php` with `wp config set` (`GEORG_BRIDGE_KEYS` and
+  `GEORG_BRIDGE_ALLOW_HTTP` because the local site is plain HTTP). It does not define
+  `GEORG_BRIDGE_USER`, so the main flow exercises the plugin-managed Georg user. The keys
+  and the users' Application Passwords (only used to check they are refused) go to the git-ignored
   `scripts/wordpress-e2e/.env.e2e`.
 - `e2e.py`: publishes through `georg.modules.outputs.wordpress.WordPressOutput` with
   ffmpeg-generated MP3s and inspects the result with wp-cli.
@@ -50,9 +51,19 @@ http://localhost:8080 (admin / admin) for poking around; remove it with
   body, query, method and path, bad signatures, wrong and unknown keys, and each missing
   header get 401; Application Password and cookie auth are refused on `georg/v1`; signed
   headers do not authenticate `/wp/v2/users/me`; stale nonces are purged; rotation (two
-  keys, then the old one removed); a short key or unknown `GEORG_BRIDGE_USER` gives 503,
-  plain HTTP without `GEORG_BRIDGE_ALLOW_HTTP` 403, and an Author or Subscriber as
-  `GEORG_BRIDGE_USER` 403. The script changes these constants temporarily and restores them.
+  keys, then the old one removed); a short key gives 503, plain HTTP without
+  `GEORG_BRIDGE_ALLOW_HTTP` 403, and an Author or Subscriber as `GEORG_BRIDGE_USER` 403.
+  An existing Editor named by `GEORG_BRIDGE_USER` keeps the old behavior; an unknown one
+  falls back to the managed user. The script changes these constants temporarily and
+  restores them.
+- The managed user: created on activation, no role, email or usable password, no sign-in,
+  application passwords or password reset, and no write capabilities outside a verified
+  bridge request. Sermons and attachments are authored by it, `_edit_last` is correct,
+  renaming it does not create another one, a signed request recreates it if it is deleted,
+  and the Users screen combines each person's Georg role into the Role cell.
+- The approver sent by Georg is inside the signed sermon body, is returned by the bridge,
+  appears in the sermon edit screen's Georg box, and a retry of one publish job does not
+  duplicate its history entry.
 - Lost responses: each request's first response is dropped, Georg retries with a fresh
   nonce, and there is still one sermon and one attachment.
 - Non-MP3 uploads (PHP, WAV, Ogg named `.mp3`) are rejected; path-traversal file names stay

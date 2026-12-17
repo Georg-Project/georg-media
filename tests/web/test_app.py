@@ -459,7 +459,9 @@ def test_approve_enqueues_publish(env: Env) -> None:
         approval = SermonRepository(s).current_approval(env.sermon_id)
         assert approval is not None
         assert approval.revision_id == env.revision_id
-    assert _jobs(env, "publish") == [{"sermon_id": env.sermon_id}]
+    assert _jobs(env, "publish") == [
+        {"sermon_id": env.sermon_id, "revision_id": env.revision_id, "approver": "rev"}
+    ]
     assert f'data-status="{env.service_id}">Approved<' in env.client.get("/services").text
 
 
@@ -512,7 +514,9 @@ def test_publish_again_does_not_flash_a_contradicting_message(env: Env) -> None:
     response = env.client.post(f"/sermons/{env.sermon_id}/publish", data={"csrf_token": token})
     assert "queued" not in response.text
     assert "Publishing…" in response.text
-    assert _jobs(env, "publish") == [{"sermon_id": env.sermon_id}]
+    assert _jobs(env, "publish") == [
+        {"sermon_id": env.sermon_id, "revision_id": env.revision_id, "approver": "rev"}
+    ]
 
 
 OUTPUTS = {"outputs": [{"name": "website", "type": "unused"}, {"name": "phone", "type": "unused"}]}
@@ -1159,7 +1163,9 @@ def test_published_sermon_approves_and_updates_the_website(
         f"/sermons/{env.sermon_id}/approve",
         data={"csrf_token": token, "revision_id": str(env.revision_id)},
     )
-    assert _jobs(env, "publish") == [{"sermon_id": env.sermon_id}]
+    assert _jobs(env, "publish") == [
+        {"sermon_id": env.sermon_id, "revision_id": env.revision_id, "approver": "rev"}
+    ]
     html = env.client.get(f"/sermons/{env.sermon_id}").text
     assert "Approving will also update" not in html
 
@@ -1168,7 +1174,12 @@ def test_published_sermon_approves_and_updates_the_website(
     env.client.post(
         f"/sermons/{env.sermon_id}/publish", data={"csrf_token": token, "website": "website"}
     )
-    assert _jobs(env, "publish")[-1] == {"sermon_id": env.sermon_id, "targets": ["website"]}
+    assert _jobs(env, "publish")[-1] == {
+        "sermon_id": env.sermon_id,
+        "revision_id": env.revision_id,
+        "targets": ["website"],
+        "approver": "rev",
+    }
 
 
 @pytest.mark.parametrize("env", [SITE_AND_PHONE], indirect=True)
@@ -1216,7 +1227,9 @@ def test_conflict_shows_who_edited_and_offers_skip_or_overwrite(
     env.client.post(f"/sermons/{env.sermon_id}/publish", data={**form, "decision": "skip"})
     assert _jobs(env, "publish")[-1] == {
         "sermon_id": env.sermon_id,
+        "revision_id": env.revision_id,
         "targets": ["website"],
+        "approver": "rev",
         "skip": ["terms:ctc_sermon_book"],
     }
     response = env.client.post(
@@ -1230,7 +1243,9 @@ def test_conflict_shows_who_edited_and_offers_skip_or_overwrite(
     )
     assert _jobs(env, "publish")[-1] == {
         "sermon_id": env.sermon_id,
+        "revision_id": env.revision_id,
         "targets": ["website"],
+        "approver": "rev",
         "overwrite": ["terms:ctc_sermon_book"],
     }
 
@@ -1355,6 +1370,12 @@ def test_activity_page_lists_events_and_filters(env: Env) -> None:
         f"/sermons/{env.sermon_id}/approve",
         data={"csrf_token": token, "revision_id": str(env.revision_id), "note": ""},
     )
+    with session_factory(env.engine)() as s:
+        from georg.db.repositories import ActivityRepository
+
+        event = next(e for e in ActivityRepository(s).recent(10) if e.kind == "review")
+    assert event.message.startswith("rev approved revision")
+    assert event.detail["approver"] == "rev"
     html = env.client.get("/activity").text
     assert "<h1>Activity</h1>" in html
     assert "approved revision" in html

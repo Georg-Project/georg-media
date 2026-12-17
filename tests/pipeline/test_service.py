@@ -407,7 +407,7 @@ def test_publish_requires_approval_then_publishes_once(config: GeorgConfig, engi
 
     bad = FakeOutput("website", {"sermon"}, fail=ModuleError("down", retryable=True))
     with pytest.raises(ModuleError, match="website: down") as err:
-        publish_sermon(config, sessions, sermon_id, outputs=[good, bad])
+        publish_sermon(config, sessions, sermon_id, outputs=[good, bad], approver="Jane Reviewer")
     assert err.value.retryable
     [request] = good.requests
     with sessions() as s:
@@ -415,6 +415,7 @@ def test_publish_requires_approval_then_publishes_once(config: GeorgConfig, engi
     assert request.publication_key == f"georg:{church_id}:sermon-{sermon_id}:phone"
     assert re.fullmatch(r"georg:[0-9a-f-]{36}:sermon-\d+:phone", request.publication_key)
     assert request.transcript_markdown is not None and request.service_date.day == 1
+    assert request.approver == "Jane Reviewer"
 
     bad.fail = None
     statuses = publish_sermon(config, sessions, sermon_id, outputs=[good, bad])
@@ -424,6 +425,29 @@ def test_publish_requires_approval_then_publishes_once(config: GeorgConfig, engi
         pubs = {p.target_name: p for p in PublicationRepository(s).for_sermon(sermon_id)}
         assert pubs["website"].status == "published"
         assert pubs["website"].external_id == "id-2"
+
+
+def test_publish_skips_a_superseded_revision(config: GeorgConfig, engine: Engine) -> None:
+    sessions = session_factory(engine)
+    sermon_id, first = processed(config, engine)
+    with sessions.begin() as s:
+        repo = SermonRepository(s)
+        old = repo.revision(first)
+        user = UserRepository(s).add("rev", "x", "admin")
+        repo.approve(first, approved_by=user.id)
+        repo.add_revision(
+            sermon_id,
+            author="user:1",
+            boundaries=repo.boundaries(old),
+            metadata=repo.metadata(old),
+            transcript_markdown=old.transcript_markdown,
+        )
+    output = FakeOutput("website", {"sermon"})
+    assert (
+        publish_sermon(config, sessions, sermon_id, outputs=[output], expected_revision_id=first)
+        == {}
+    )
+    assert output.requests == []
 
 
 def test_publish_sends_previous_and_parks_conflicts(config: GeorgConfig, engine: Engine) -> None:
@@ -628,16 +652,28 @@ def test_publish_records_activity_events(config: GeorgConfig, engine: Engine) ->
         SermonRepository(s).approve(revision_id, approved_by=user.id)
     bad = FakeOutput("website", {"sermon"}, fail=ModuleError("down", retryable=True))
     with pytest.raises(ModuleError):
-        publish_sermon(config, sessions, sermon_id, outputs=[bad])
+        publish_sermon(config, sessions, sermon_id, outputs=[bad], approver="Jane Reviewer")
     events = _events(engine)
     assert any(
         kind == "publish" and level == "error" and "Publish to website failed" in message
         for kind, level, message in events
     )
     bad.fail = None
-    publish_sermon(config, sessions, sermon_id, outputs=[bad])
+    publish_sermon(config, sessions, sermon_id, outputs=[bad], approver="Jane Reviewer")
+    conflict = FakeOutput(
+        "copy",
+        {"sermon"},
+        fail=PublicationConflictError("edited", fields=["title"]),
+    )
+    publish_sermon(config, sessions, sermon_id, outputs=[conflict], approver="Jane Reviewer")
     events = _events(engine)
     assert any(
         kind == "publish" and level == "info" and message == "Published to website"
         for kind, level, message in events
     )
+    with sessions() as s:
+        publish_events = [
+            event for event in ActivityRepository(s).recent(100) if event.kind == "publish"
+        ]
+    assert len(publish_events) == 3
+    assert all(event.detail.get("approver") == "Jane Reviewer" for event in publish_events)
