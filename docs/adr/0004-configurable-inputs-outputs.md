@@ -1,6 +1,6 @@
 # 0004. Configurable inputs and outputs with known-good configuration history
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 
@@ -43,7 +43,7 @@ Immutability follows the `sermon_revisions` pattern: SQLite triggers forbid `DEL
 
 ### 2. Secrets storage, encryption, and key provisioning
 
-- **Storage:** DB-stored secrets live in `module_config_versions.secrets_ciphertext`, encrypted with `cryptography.fernet.MultiFernet` (authenticated AES-128-CBC + HMAC-SHA256) — or `AESGCM` with version byte and AAD `(module_config_id, number)`. `cryptography` is already a transitive dependency of `paramiko` and is dual-licensed Apache-2.0 / BSD-3-Clause (AGPL-3.0-compatible); we add it explicitly to `pyproject.toml` and `docs/dependencies.md`.
+- **Storage:** DB-stored secrets live in `module_config_versions.secrets_ciphertext`, encrypted with `cryptography.hazmat.primitives.ciphers.aead.AESGCM` (256-bit key, random 96-bit nonce, 1-byte format version `0x01`, and AAD `(module_config_id, number)` so ciphertext cannot be transplanted across rows). `cryptography` is already a transitive dependency of `paramiko` and is dual-licensed Apache-2.0 / BSD-3-Clause (AGPL-3.0-compatible); we declare it directly in `pyproject.toml` and `docs/dependencies.md`.
 - **Why encrypted in SQLite rather than per-version AWS SSM parameters:**
   1. Every historical version retains its own credentials, so one-click restore still works after keys or passwords are rotated.
   2. One code path works identically on Docker and AWS, with no AWS API calls during web requests or worker jobs.
@@ -73,8 +73,8 @@ Immutability follows the `sermon_revisions` pattern: SQLite triggers forbid `DEL
 ### 4. Stamping `last_worked_at`
 
 - **Stamped only on real operations, not on read-only connection checks:**
-  - **Inputs:** when `discover()` finishes iterating that input without error, or when `fetch()` / `fetch_media()` succeeds for a service from that input.
-  - **Outputs:** when `publish()` succeeds and returns an `ExternalRef`.
+  - **Inputs:** when `discover()` finishes iterating that input without error (throttled so we only write when the stored `last_worked_at` is unset or older than 10 minutes, avoiding a DB write on every poll tick), or when `fetch()` / `fetch_media()` succeeds for a service from that input (always stamps).
+  - **Outputs:** when `publish()` succeeds and returns an `ExternalRef` (always stamps).
 - **Why not `check()`:** `ConnectionCheck.check()` is read-only (`georg/core/checks.py`). It verifies network reachability and authentication, not write permissions, upload paths, or template rendering (for example, a read-only Drive credential or unwritable SFTP directory can pass `check()` and fail `publish()`). Restricting `last_worked_at` to real operations guarantees that any version carrying a "Last worked" date actually succeeded end-to-end.
 - **Exact-version pinning:** The worker captures `version_id` when constructing the input or output for a job and stamps `last_worked_at` on that exact version row, so an admin edit made while a job is running cannot mis-stamp the newer version.
 
@@ -85,7 +85,7 @@ Immutability follows the `sermon_revisions` pattern: SQLite triggers forbid `DEL
   - On first startup after the Alembic migration (guarded by a one-time `modules_seeded_at` column on `instance_identity` so removing all modules later never re-imports TOML), Georg imports every `[[inputs]]` and `[[outputs]]` entry from `georg.toml` as version 1 (`source = 'toml_import'`), folding in any existing phase-2 `setting_overrides` rows under `inputs.<name>.*` and `outputs.<name>.*` and removing those migrated keys from `setting_overrides`.
   - Existing `env:NAME` references are imported verbatim, so existing deployments (such as St. Paul's Drive, S3, WordPress, SFTP, and Drive archive) continue working with zero changes to `georg.toml`, environment variables, or SSM.
   - After import, `[[inputs]]` and `[[outputs]]` in `georg.toml` are ignored by web and worker (startup logs a warning if they differ from the DB). `georg run` (DB-free local CLI) continues reading `georg.toml` directly.
-  - Per-input/output rows in `settings_view.editable_settings()` are removed once the dedicated Inputs & Outputs UI ships, avoiding duplicate edit paths.
+  - On `/admin/settings`, the website output's three everyday publishing options (`content_prefix`, `filename`, and `status`) remain editable in place, backed by `module_config_versions` (saving one creates a new current version of that output with `source = 'ui'`, audited). All other per-input/output rows are dropped from `/admin/settings`, which links prominently to `/admin/inputs-outputs`.
 
 ### 6. Web UI pages
 
@@ -118,8 +118,3 @@ To keep wording plain and minimize overlap with parallel work on Settings and na
 - Existing TOML + `env:NAME` deployments upgrade with zero downtime and zero config changes; `GEORG_SECRETS_KEY` is only required once an admin stores a new secret through the UI.
 - `cryptography` becomes a direct runtime dependency in `pyproject.toml` (already installed transitively via `paramiko`).
 - `GoogleTokens` and `SftpOptions` gain additive in-memory secret fields (`credentials_json`, `private_key`) alongside existing file-path options.
-
-## Open questions for review
-
-1. **Encryption primitive:** `MultiFernet` (simple, standard key-rotation support out of the box) vs. `AESGCM` with per-row AAD `(module_config_id, number)`? Both use `cryptography`; `AESGCM` prevents cross-row ciphertext transplant, while `MultiFernet` is simpler. Recommendation: `AESGCM` with a 1-byte format version + key-list support (~40 lines) or `MultiFernet` — happy to use whichever the lead prefers.
-2. **Everyday WordPress settings (`status`, `transcript`) on `/admin/settings`:** Once Inputs & Outputs has its own page, should `/admin/settings` link to Inputs & Outputs and drop the phase-2 WordPress rows, or keep a read-only summary/shortcut? Recommendation: drop the duplicate edit rows from `/admin/settings` and link prominently to Inputs & Outputs so there is only one place to edit outputs.

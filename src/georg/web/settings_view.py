@@ -15,6 +15,8 @@ from types import UnionType
 from typing import Any, Final, Literal, Union, get_args, get_origin
 
 from georg.core.config import SECRET_PREFIX, GeorgConfig
+from georg.core.errors import ConfigError
+from georg.core.secrets import DB_SECRET_PREFIX, SecretResolver, is_db_secret_ref
 from georg.core.settings import value_at_data
 from georg.db.engine import DB_FILENAME
 
@@ -71,6 +73,8 @@ def mask(value: Any, key: str = "") -> Any:
     """`value` with every env reference described and every secret-looking key hidden."""
     if isinstance(value, str) and value.startswith(SECRET_PREFIX):
         return env_reference(value)
+    if isinstance(value, str) and value.startswith(DB_SECRET_PREFIX):
+        return "stored in Georg"
     if isinstance(value, Mapping):
         return {k: mask(v, str(k)) for k, v in value.items()}
     if isinstance(value, list | tuple):
@@ -83,11 +87,13 @@ def mask(value: Any, key: str = "") -> Any:
 
 
 def _is_reference(value: object) -> bool:
-    return isinstance(value, str) and value.startswith(SECRET_PREFIX)
+    return isinstance(value, str) and (
+        value.startswith(SECRET_PREFIX) or value.startswith(DB_SECRET_PREFIX)
+    )
 
 
-def secret_values(config: GeorgConfig) -> list[str]:
-    """Every value `mask` hides: resolved env references and secret-looking literals.
+def secret_values(config: GeorgConfig, *, resolver: SecretResolver | None = None) -> list[str]:
+    """Every value `mask` hides: resolved env/DB references and secret-looking literals.
     Used to redact connection check messages."""
 
     def walk(value: Any, key: str) -> Iterator[str]:
@@ -96,6 +102,14 @@ def secret_values(config: GeorgConfig) -> list[str]:
                 resolved = os.environ.get(value.removeprefix(SECRET_PREFIX))
                 if resolved:
                     yield resolved
+            elif is_db_secret_ref(value):
+                if resolver is not None:
+                    try:
+                        resolved = resolver(value)
+                    except ConfigError:
+                        resolved = ""
+                    if resolved:
+                        yield resolved
             elif SECRET_KEY.search(key):
                 yield value
         elif isinstance(value, Mapping):

@@ -89,13 +89,22 @@ class GoogleTokens:
 
     def __init__(
         self,
-        credentials_file: str,
+        credentials_file: str | None,
         scopes: Sequence[str],
         *,
+        credentials_json: str | None = None,
         subject: str | None = None,
         http_client: httpx.Client | None = None,
     ) -> None:
-        self.path = Path(resolve_secret(credentials_file)).expanduser()
+        self._credentials_json = (
+            resolve_secret(credentials_json) if credentials_json is not None else None
+        )
+        self.path = (
+            Path(resolve_secret(credentials_file)).expanduser()
+            if self._credentials_json is None and credentials_file is not None
+            else None
+        )
+        self._label = str(self.path) if self.path is not None else "stored credentials"
         self._scopes = list(scopes)
         self._subject = subject
         self._client = http_client or httpx.Client(timeout=30.0)
@@ -104,13 +113,18 @@ class GoogleTokens:
 
     def _read(self) -> dict[str, Any]:
         try:
-            info = json.loads(self.path.read_text())
+            if self._credentials_json is not None:
+                info = json.loads(self._credentials_json)
+            elif self.path is not None:
+                info = json.loads(self.path.read_text())
+            else:
+                raise ModuleError("no Google credentials configured")
         except (OSError, ValueError) as exc:
             raise ModuleError(
-                f"cannot read Google credentials {self.path}: {type(exc).__name__}"
+                f"cannot read Google credentials {self._label}: {type(exc).__name__}"
             ) from exc
         if not isinstance(info, dict):
-            raise ModuleError(f"Google credentials {self.path} is not a JSON object")
+            raise ModuleError(f"Google credentials {self._label} is not a JSON object")
         return info
 
     def _load(self) -> Any:
@@ -127,18 +141,18 @@ class GoogleTokens:
                 if self._subject:
                     raise ModuleError(
                         "`subject` needs a service account; "
-                        f"{self.path} is a signed-in Google account"
+                        f"{self._label} is a signed-in Google account"
                     )
                 user = _import("google.oauth2.credentials")
                 creds = user.Credentials.from_authorized_user_info(info)
             else:
                 raise ModuleError(
-                    f"Google credentials {self.path} have type {kind!r}; expected "
+                    f"Google credentials {self._label} have type {kind!r}; expected "
                     f"{SERVICE_ACCOUNT!r} or {AUTHORIZED_USER!r}"
                 )
         except (ValueError, KeyError) as exc:
             raise ModuleError(
-                f"cannot read Google credentials {self.path}: {type(exc).__name__}"
+                f"cannot read Google credentials {self._label}: {type(exc).__name__}"
             ) from exc
         self.kind = kind
         return creds

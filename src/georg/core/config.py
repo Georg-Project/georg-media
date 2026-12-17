@@ -32,6 +32,8 @@ class ModuleConfig(_Section):
 
 class NamedModuleConfig(ModuleConfig):
     name: str = Field(pattern=r"^[a-z][a-z0-9_-]*$")
+    version_id: int | None = None
+    """Database `module_config_versions.id` when assembled from the database; None for TOML."""
 
 
 class OutputConfig(NamedModuleConfig):
@@ -167,7 +169,7 @@ class GeorgConfig(_Section):
     data_dir: Path
     timezone: str = "UTC"
     language: str = "en"
-    inputs: tuple[NamedModuleConfig, ...] = Field(min_length=1)
+    inputs: tuple[NamedModuleConfig, ...] = ()
     processors: ProcessorsConfig
     renditions: tuple[RenditionSpec, ...] = Field(default_factory=default_renditions)
     outputs: tuple[OutputConfig, ...] = ()

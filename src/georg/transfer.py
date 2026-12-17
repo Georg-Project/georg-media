@@ -116,6 +116,23 @@ def _rewrite_paths(db_path: Path, replacements: Mapping[str, str]) -> int:
     return changed
 
 
+def _scrub_secrets(db: Path) -> None:
+    """Clear encrypted module secrets from an exported database snapshot."""
+    conn = sqlite3.connect(db)
+    try:
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'module_config_versions'"
+        ).fetchone()
+        if exists:
+            conn.execute(
+                "UPDATE module_config_versions SET secrets_ciphertext = NULL"
+                " WHERE secrets_ciphertext IS NOT NULL"
+            )
+            conn.commit()
+    finally:
+        conn.close()
+
+
 def _option_paths(dump: Mapping[str, Any]) -> dict[str, str]:
     """Locator -> absolute path in configured module/section options (input roots,
     model caches, key files): deployment-specific, so they are tokenized on export
@@ -214,6 +231,7 @@ def export_bundle(
         snapshot = tmp / BUNDLE_DB
         _backup(db_path, snapshot)
         cells = _rewrite_paths(snapshot, tokens)
+        _scrub_secrets(snapshot)
 
         missing: list[str] = []
         conn = sqlite3.connect(snapshot)
