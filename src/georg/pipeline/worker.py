@@ -15,7 +15,7 @@ from sqlalchemy import Engine
 from georg.core.config import GeorgConfig
 from georg.core.settings import replace_config
 from georg.db.engine import session_factory
-from georg.db.module_store import load_effective_config
+from georg.db.module_store import load_effective_config_if_changed
 from georg.db.repositories import ActivityRepository, ServiceRepository
 from georg.idle import IdleWatchdog
 from georg.jobs.queue import JobQueue, LeasedJob, LeaseLostError
@@ -90,6 +90,8 @@ class Worker:
         self.config = config
         self._file_config = config.model_copy(deep=True)
         self.sessions = session_factory(engine)
+        self._readers = session_factory(engine, immediate=False)
+        self._modules_seeded = False
         self.queue = queue or JobQueue(engine)
         self.worker_id = worker_id or f"{socket.gethostname()}:{os.getpid()}"
         self._processors = processors
@@ -123,9 +125,16 @@ class Worker:
 
     def refresh_settings(self) -> None:
         """Apply current DB overrides and module configs before building modules or jobs."""
-        effective, current = load_effective_config(self._file_config, self.sessions)
-        if current == self._settings_fingerprint:
+        changed = load_effective_config_if_changed(
+            self._file_config,
+            self._readers,
+            current_fingerprint=self._settings_fingerprint,
+            seed=not self._modules_seeded,
+        )
+        self._modules_seeded = True
+        if changed is None:
             return
+        effective, current = changed
         first = self._settings_fingerprint is None
         replace_config(self.config, effective)
         self._settings_fingerprint = current

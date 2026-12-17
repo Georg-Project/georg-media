@@ -118,7 +118,7 @@ class IdentityRepository:
         self.session.flush()
 
     def modules_seeded_at(self) -> datetime | None:
-        return self._row().modules_seeded_at
+        return self.session.scalar(select(InstanceIdentity.modules_seeded_at).limit(1))
 
     def mark_modules_seeded(self, at: datetime | None = None) -> datetime:
         row = self._row()

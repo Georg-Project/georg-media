@@ -1,10 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Database-backed input/output configuration assembly, TOML seeding, and secret resolution."""
 
+import hashlib
+import json
 import logging
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
+from sqlalchemy import Engine, text
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from georg.core.config import GeorgConfig, resolve_secret
@@ -22,25 +26,113 @@ from georg.core.settings import (
     ModuleSnapshot,
     apply_overrides,
     assemble_config,
-    fingerprint,
 )
+from georg.db.engine import writer
 from georg.db.models import ModuleConfig, ModuleConfigVersion
 from georg.db.repositories import IdentityRepository, ModuleConfigRepository, SettingsRepository
 
 log = logging.getLogger(__name__)
 
 
-def seed_modules_from_toml(file_config: GeorgConfig, session: Session) -> bool:
+def _prepare_toml_module(
+    kind: str,
+    name: str,
+    module_type: str,
+    raw_options: Mapping[str, Any],
+    box: SecretBox | None,
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """Split literal TOML secret values into `secrets` if a `SecretBox` is available."""
+    clean = dict(raw_options)
+    literals: dict[str, str] = {}
+    for field in MODULE_SECRET_FIELDS.get(module_type, ()):
+        val = clean.get(field)
+        if (
+            isinstance(val, str)
+            and val
+            and not val.startswith("env:")
+            and val != DB_SECRET_PLACEHOLDER
+        ):
+            if box is not None:
+                literals[field] = val
+                clean[field] = DB_SECRET_PLACEHOLDER
+            else:
+                log.warning(
+                    "TOML import: %s %r field %r contains a literal secret; "
+                    "stored unencrypted because %s is not set",
+                    kind,
+                    name,
+                    field,
+                    SECRETS_KEY_ENV,
+                )
+    return clean, literals
+
+
+def _insert_toml_module(
+    session: Session,
+    repo: ModuleConfigRepository,
+    *,
+    kind: str,
+    name: str,
+    module_type: str,
+    options: Mapping[str, Any],
+    renditions: Sequence[str] = (),
+    transcript: bool = False,
+    position: int,
+    box: SecretBox | None,
+) -> None:
+    clean_options, literals = _prepare_toml_module(kind, name, module_type, options, box)
+    if not literals:
+        repo.create(
+            kind,
+            name,
+            module_type,
+            options=clean_options,
+            renditions=renditions,
+            transcript=transcript,
+            source="toml_import",
+            position=position,
+        )
+        return
+    assert box is not None
+    mod = ModuleConfig(
+        kind=kind,
+        name=name,
+        module_type=module_type,
+        enabled=True,
+        position=position,
+    )
+    session.add(mod)
+    session.flush()
+    ciphertext = box.encrypt(literals, module_config_id=mod.id, version_number=1)
+    repo.add_version(
+        mod.id,
+        options=clean_options,
+        renditions=renditions,
+        transcript=transcript,
+        secrets_ciphertext=ciphertext,
+        source="toml_import",
+    )
+
+
+def seed_modules_from_toml(
+    file_config: GeorgConfig,
+    session: Session,
+    *,
+    box: SecretBox | None = None,
+) -> bool:
     """Import TOML inputs/outputs into `module_configs` once on first startup.
 
     Folds any pre-existing `inputs.*`/`outputs.*` rows from `setting_overrides` into
-    version 1 and removes those migrated override rows. Returns True if seeding ran.
+    version 1 and removes those migrated override rows. Literal secrets in TOML are
+    encrypted into `secrets_ciphertext` when a `SecretBox` is available; otherwise a
+    warning naming the field (never its value) is logged. Returns True if seeding ran.
     """
     identity = IdentityRepository(session)
     if identity.modules_seeded_at() is not None:
         _warn_if_toml_differs(file_config, session)
         return False
 
+    active_box = box if box is not None else load_secret_box()
     settings_repo = SettingsRepository(session)
     overrides = settings_repo.values()
     module_overrides = {
@@ -51,24 +143,28 @@ def seed_modules_from_toml(file_config: GeorgConfig, session: Session) -> bool:
     dumped = merged.model_dump(mode="json")
     repo = ModuleConfigRepository(session)
     for pos, inp in enumerate(dumped["inputs"]):
-        repo.create(
-            "input",
-            inp["name"],
-            inp["type"],
+        _insert_toml_module(
+            session,
+            repo,
+            kind="input",
+            name=inp["name"],
+            module_type=inp["type"],
             options=dict(inp["options"]),
-            source="toml_import",
             position=pos,
+            box=active_box,
         )
     for pos, out in enumerate(dumped["outputs"]):
-        repo.create(
-            "output",
-            out["name"],
-            out["type"],
+        _insert_toml_module(
+            session,
+            repo,
+            kind="output",
+            name=out["name"],
+            module_type=out["type"],
             options=dict(out["options"]),
             renditions=tuple(out["renditions"]),
             transcript=bool(out["transcript"]),
-            source="toml_import",
             position=pos,
+            box=active_box,
         )
     for key in module_overrides:
         settings_repo.delete(key)
@@ -118,6 +214,68 @@ def active_module_snapshots(session: Session) -> list[ModuleSnapshot]:
     return snapshots
 
 
+def config_fingerprint(session: Session) -> str:
+    """Compute a reload fingerprint in one small read query."""
+    rows = session.execute(
+        text(
+            "SELECT 'i' AS src, 'seeded' AS k, COALESCE(modules_seeded_at, '') AS v1, "
+            "'' AS v2, '' AS v3 FROM instance_identity "
+            "UNION ALL "
+            "SELECT 's', key, CAST(value AS TEXT), '', '' FROM setting_overrides "
+            "UNION ALL "
+            "SELECT 'm', CAST(id AS TEXT), COALESCE(CAST(current_version_id AS TEXT), ''), "
+            "CAST(enabled AS TEXT), COALESCE(deleted_at, '') FROM module_configs "
+            "ORDER BY 1, 2"
+        )
+    ).all()
+    payload = json.dumps([tuple(row) for row in rows], separators=(",", ":"))
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _ensure_seeded(file_config: GeorgConfig, sessions: sessionmaker[Session]) -> None:
+    """Run one-time TOML seeding safely even when multiple processes start together."""
+    with sessions() as session:
+        if IdentityRepository(session).modules_seeded_at() is not None:
+            return
+    bind = sessions.kw.get("bind")
+    immediate_sessions = (
+        sessionmaker(bind=writer(bind), expire_on_commit=False)
+        if isinstance(bind, Engine)
+        else sessions
+    )
+    try:
+        with immediate_sessions.begin() as session:
+            seed_modules_from_toml(file_config, session)
+    except (IntegrityError, OperationalError):
+        with sessions() as session:
+            if IdentityRepository(session).modules_seeded_at() is not None:
+                return
+        raise
+
+
+def load_effective_config_if_changed(
+    file_config: GeorgConfig,
+    sessions: sessionmaker[Session],
+    *,
+    current_fingerprint: str | None,
+    seed: bool = False,
+) -> tuple[GeorgConfig, str] | None:
+    """Return `(config, fingerprint)` only when the DB state differs from `current_fingerprint`."""
+    if seed:
+        _ensure_seeded(file_config, sessions)
+
+    with sessions() as session:
+        fp = config_fingerprint(session)
+        if current_fingerprint is not None and fp == current_fingerprint:
+            return None
+        overrides = SettingsRepository(session).values()
+        seeded = IdentityRepository(session).modules_seeded_at() is not None
+        if seeded:
+            snapshots = active_module_snapshots(session)
+            return assemble_config(file_config, overrides, snapshots), fp
+        return apply_overrides(file_config, overrides), fp
+
+
 def load_effective_config(
     file_config: GeorgConfig,
     sessions: sessionmaker[Session],
@@ -125,21 +283,11 @@ def load_effective_config(
     seed: bool = True,
 ) -> tuple[GeorgConfig, str]:
     """Load TOML + DB overrides + DB module configs and return `(config, fingerprint)`."""
-    if seed:
-        with sessions() as session:
-            needs_seed = IdentityRepository(session).modules_seeded_at() is None
-        if needs_seed:
-            with sessions.begin() as session:
-                seed_modules_from_toml(file_config, session)
-
-    with sessions() as session:
-        overrides = SettingsRepository(session).values()
-        seeded = IdentityRepository(session).modules_seeded_at() is not None
-        if seeded:
-            snapshots = active_module_snapshots(session)
-            state = ModuleConfigRepository(session).fingerprint_state()
-            return assemble_config(file_config, overrides, snapshots), fingerprint(overrides, state)
-        return apply_overrides(file_config, overrides), fingerprint(overrides)
+    result = load_effective_config_if_changed(
+        file_config, sessions, current_fingerprint=None, seed=seed
+    )
+    assert result is not None
+    return result
 
 
 def make_secret_resolver(
@@ -343,4 +491,16 @@ def _split_secrets(
     secret_map = {k: v for k, v in secrets.items() if k in secret_fields and v}
     for field in secret_map:
         clean[field] = DB_SECRET_PLACEHOLDER
+    for field in secret_fields:
+        if field in secret_map or field not in clean:
+            continue
+        val = clean[field]
+        if val is None or val == "" or val == DB_SECRET_PLACEHOLDER:
+            continue
+        if isinstance(val, str) and val.startswith("env:"):
+            continue
+        raise ConfigError(
+            f"secret field {field!r} must be passed via secrets or an env: reference, "
+            "not plaintext options"
+        )
     return clean, secret_map

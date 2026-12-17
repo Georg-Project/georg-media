@@ -12,7 +12,7 @@ import paramiko
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.orm import Session, sessionmaker
 
 from georg.cli import main as cli_main
 from georg.core.config import (
@@ -440,3 +440,134 @@ def test_cli_secrets_generate_key(capsys: pytest.CaptureFixture[str]) -> None:
     ct = box.encrypt({"a": "b"}, module_config_id=1, version_number=1)
     assert ct is not None
     assert box.decrypt(ct, module_config_id=1, version_number=1) == {"a": "b"}
+
+
+def test_concurrent_seeding_same_db_file(tmp_path: Path) -> None:
+    import threading
+
+    cfg = _base_config(tmp_path)
+    cfg.data_dir.mkdir(parents=True, exist_ok=True)
+    db_path = cfg.data_dir / "georg.sqlite3"
+    upgrade(db_path)
+
+    engine_a = create_engine(db_path)
+    engine_b = create_engine(db_path)
+    sessions_a = session_factory(engine_a, immediate=False)
+    sessions_b = session_factory(engine_b, immediate=False)
+
+    barrier = threading.Barrier(2)
+    errors: list[BaseException] = []
+    results: list[tuple[list[str], list[str]]] = []
+
+    def run(sessions: sessionmaker[Session]) -> None:
+        try:
+            barrier.wait(timeout=5)
+            effective, _ = load_effective_config(cfg, sessions, seed=True)
+            results.append(
+                ([i.name for i in effective.inputs], [o.name for o in effective.outputs])
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    t1 = threading.Thread(target=run, args=(sessions_a,))
+    t2 = threading.Thread(target=run, args=(sessions_b,))
+    t1.start()
+    t2.start()
+    t1.join(timeout=10)
+    t2.join(timeout=10)
+
+    assert not errors
+    assert results == [(["inbox"], ["website"]), (["inbox"], ["website"])]
+    engine_a.dispose()
+    engine_b.dispose()
+
+
+def test_toml_import_encrypts_literal_secrets_or_warns(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from georg.core.errors import ConfigError
+    from georg.core.secrets import DB_SECRET_PLACEHOLDER, SECRETS_KEY_ENV
+
+    literal_secret = "super-secret-wp-key-12345"
+    cfg = _base_config(tmp_path).model_copy(
+        update={
+            "outputs": (
+                OutputConfig(
+                    name="website",
+                    type="wordpress",
+                    renditions=("sermon",),
+                    options={
+                        "base_url": "https://church.example",
+                        "key_id": "k1",
+                        "key": literal_secret,
+                    },
+                ),
+            )
+        }
+    )
+
+    # With SecretBox: literal secret moves into secrets_ciphertext.
+    db_enc = tmp_path / "enc.sqlite3"
+    upgrade(db_enc)
+    sessions_enc = session_factory(create_engine(db_enc))
+    box = SecretBox.from_raw(generate_key())
+    with sessions_enc.begin() as session:
+        seed_modules_from_toml(cfg, session, box=box)
+    with sessions_enc() as session:
+        mod = ModuleConfigRepository(session).by_name("output", "website")
+        assert mod is not None
+        ver = ModuleConfigRepository(session).current_version(mod.id)
+        assert ver.options["key"] == DB_SECRET_PLACEHOLDER
+        assert ver.secrets_ciphertext is not None
+        assert box.decrypt(ver.secrets_ciphertext, module_config_id=mod.id, version_number=1) == {
+            "key": literal_secret
+        }
+
+    # Without SecretBox: kept in options_json with a warning naming the field, never the value.
+    monkeypatch.delenv(SECRETS_KEY_ENV, raising=False)
+    db_plain = tmp_path / "plain.sqlite3"
+    upgrade(db_plain)
+    sessions_plain = session_factory(create_engine(db_plain))
+    with caplog.at_level("WARNING"), sessions_plain.begin() as session:
+        seed_modules_from_toml(cfg, session)
+    assert any("key" in rec.message and literal_secret not in rec.message for rec in caplog.records)
+
+    # _split_secrets / create_module_with_secrets / save_module_version reject plaintext secrets.
+    with sessions_enc.begin() as session, pytest.raises(ConfigError, match="secret field 'key'"):
+        create_module_with_secrets(
+            session,
+            kind="output",
+            name="site2",
+            module_type="wordpress",
+            options={"base_url": "https://church.example", "key_id": "k1", "key": literal_secret},
+            box=box,
+        )
+
+
+def test_worker_refresh_settings_uses_single_query_when_unchanged(tmp_path: Path) -> None:
+    from sqlalchemy import event
+
+    from georg.pipeline.worker import Worker
+
+    cfg = _base_config(tmp_path)
+    cfg.data_dir.mkdir(parents=True, exist_ok=True)
+    db_path = cfg.data_dir / "georg.sqlite3"
+    upgrade(db_path)
+    engine = create_engine(db_path)
+
+    worker = Worker(cfg, engine)
+    statements: list[str] = []
+
+    def count_sql(_conn: object, _cursor: object, statement: str, *_args: object) -> None:
+        statements.append(statement)
+
+    event.listen(engine, "before_cursor_execute", count_sql)
+    try:
+        worker.refresh_settings()
+    finally:
+        event.remove(engine, "before_cursor_execute", count_sql)
+
+    selects = [s for s in statements if s.strip().upper().startswith("SELECT")]
+    assert len(selects) == 1
+    assert not any("BEGIN IMMEDIATE" in s.upper() for s in statements)
+    engine.dispose()
