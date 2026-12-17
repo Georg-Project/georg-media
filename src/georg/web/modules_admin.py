@@ -97,6 +97,14 @@ def register_module_routes(
             k: (dummy if isinstance(v, str) and v.startswith(("env:", "dbsecret:")) else v)
             for k, v in options.items()
         }
+        if (
+            module_type == "sftp"
+            and isinstance(options.get("private_key"), str)
+            and options["private_key"].startswith(("env:", "dbsecret:"))
+        ):
+            safe_opts["private_key"] = None
+            if not safe_opts.get("password") and not safe_opts.get("key_path"):
+                safe_opts["password"] = dummy
         candidate = OutputConfig(
             name=name,
             type=module_type,
