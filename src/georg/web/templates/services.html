@@ -3,7 +3,8 @@
 {% block content %}
 <h1>Services</h1>
 <p class="hint">
-  {% if show_all %}All services. <a href="/services">Show only recent ones and those needing attention</a>.
+  {% if attention_only %}Only services needing attention. <a href="/services">Show the full services list</a>.
+  {% elif show_all %}All services. <a href="/services">Show only recent ones and those needing attention</a>.
   {% else %}Fetched in the last {{ recent_days }} days, or needing attention.
   {% if hidden %}<a href="/services?all=1">All services ({{ hidden }} hidden)</a>{% endif %}{% endif %}
 </p>
@@ -26,6 +27,7 @@
 </table>
 </div>
 {% else %}
-<p>{% if show_all or not hidden %}No services yet. <a href="/activity">Check for new recordings</a>.{% else %}Nothing recent or needing attention.{% endif %}</p>
+<p>{% if attention_only %}No services need attention. <a href="/services">Show the full services list</a>.
+  {% elif show_all or not hidden %}No services yet. <a href="/activity">Check for new recordings</a>.{% else %}Nothing recent or needing attention.{% endif %}</p>
 {% endif %}
 {% endblock %}
