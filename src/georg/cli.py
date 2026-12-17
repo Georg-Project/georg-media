@@ -756,7 +756,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--exclude-part",
         action="append",
         default=[],
-        help="exclude a recording part by file name or position (repeatable)",
+        help="exclude a recording part by file name or 1-based position (repeatable)",
     )
     reprocess.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     reprocess.set_defaults(handler=_reprocess)

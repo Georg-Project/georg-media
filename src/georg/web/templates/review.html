@@ -21,12 +21,11 @@
   <p class="hint">The source files are joined in this order. Excluded parts stay available so you can include them again later.</p>
   <div class="scroll">
   <table>
-    <thead><tr><th scope="col">Part</th><th scope="col">Recorded</th><th scope="col">Modified</th><th scope="col">Size</th><th scope="col">Status</th></tr></thead>
+    <thead><tr><th scope="col">Part</th><th scope="col">Modified</th><th scope="col">Size</th><th scope="col">Status</th></tr></thead>
     <tbody>
     {% for part in parts %}
       <tr>
         <td>{{ part.position + 1 }}. {{ part.name }}</td>
-        <td>{{ service.recorded_at.strftime("%Y-%m-%d %H:%M UTC") if service.recorded_at else "—" }}</td>
         <td>{{ part.modified_at.strftime("%Y-%m-%d %H:%M UTC") if part.modified_at else "—" }}</td>
         <td>{{ human_bytes(part.size) if part.size is not none else "—" }}</td>
         <td>
