@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}History: {{ module.name }}{% endblock %}
+{% block content %}
+<p class="hint"><a href="/admin/inputs-outputs">&larr; Back to Inputs &amp; Outputs</a></p>
+<h1>Configuration history: <code>{{ module.name }}</code> <span class="badge">{{ module.type_label }}</span></h1>
+<p>Every version ever saved is kept. Restoring an older version creates a new current version with the same settings and secrets.</p>
+
+<table class="settings">
+  <thead>
+    <tr>
+      <th>Version</th>
+      <th>Source</th>
+      <th>Created</th>
+      <th>Last worked</th>
+      <th>Settings</th>
+      <th>Action</th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for v in versions %}
+    <tr>
+      <th scope="row">
+        v{{ v.number }}
+        {% if v.is_current %}<span class="badge">Current</span>{% endif %}
+      </th>
+      <td>
+        {{ v.source }}
+        {% if v.restored_from %}<span class="hint">(from v{{ v.restored_from }})</span>{% endif %}
+      </td>
+      <td>{{ v.created_at.strftime("%Y-%m-%d %H:%M UTC") }}</td>
+      <td>
+        {% if v.last_worked_at %}
+        <span class="badge">Known good</span> {{ v.last_worked_at.strftime("%Y-%m-%d %H:%M UTC") }}
+        {% else %}
+        <span class="hint">Never</span>
+        {% endif %}
+      </td>
+      <td>
+        {% if module.kind == "output" %}
+        <div class="hint">renditions: {{ v.renditions | join(", ") if v.renditions else "—" }}; transcript: {{ "yes" if v.transcript else "no" }}</div>
+        {% endif %}
+        {% for k, val in v.options %}
+        <div><code>{{ k }}</code>: {{ val }}</div>
+        {% endfor %}
+      </td>
+      <td>
+        {% if not v.is_current %}
+        <form method="post" action="/admin/inputs-outputs/{{ module.id }}/restore/{{ v.id }}" class="inline">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="small">Restore</button>
+        </form>
+        {% else %}
+        <span class="hint">Active version</span>
+        {% endif %}
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endblock %}

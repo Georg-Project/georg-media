@@ -1,0 +1,554 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Admin routes for managing versioned input/output configurations and history."""
+
+from collections.abc import Callable
+from typing import Annotated, Any, Literal
+
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import HTMLResponse, PlainTextResponse, Response
+from sqlalchemy.orm import Session, sessionmaker
+
+from georg.core.checks import CheckResult, ConnectionCheck
+from georg.core.config import GeorgConfig, OutputConfig
+from georg.core.errors import ConfigError
+from georg.core.secrets import load_secret_box
+from georg.db.module_store import (
+    create_module_with_secrets,
+    make_secret_resolver,
+    restore_module_version,
+    save_module_version,
+)
+from georg.db.repositories import AuditRepository, ModuleConfigRepository
+from georg.notify import redact
+from georg.pipeline.registry import build_input, build_output
+from georg.web.auth import CurrentUser
+from georg.web.module_forms import (
+    INPUT_TYPE_LABELS,
+    MODULE_NAME_RE,
+    OUTPUT_TYPE_LABELS,
+    UI_CREATABLE_INPUT_TYPES,
+    UI_CREATABLE_OUTPUT_TYPES,
+    build_candidate_for_test,
+    fields_for,
+    format_field_value,
+    parse_form_options,
+    secret_status,
+)
+from georg.web.settings_view import fmt, mask
+
+SOURCE_LABELS = {
+    "toml_import": "Imported from file",
+    "ui": "Edited",
+    "restore": "Restored",
+}
+
+
+def register_module_routes(
+    app: FastAPI,
+    *,
+    config: GeorgConfig,
+    sessions: sessionmaker[Session],
+    readers: sessionmaker[Session],
+    admin_user: Callable[..., CurrentUser],
+    render: Callable[..., HTMLResponse],
+    redirect: Callable[[str], Response],
+    flash: Callable[..., None],
+    apply_database_settings: Callable[[], dict[str, Any]],
+    run_check: Callable[[Callable[[], CheckResult]], CheckResult],
+    has_check: Callable[[str, str], bool],
+) -> None:
+    """Register `/admin/inputs-outputs` routes on `app`."""
+    Admin = Annotated[CurrentUser, Depends(admin_user)]
+
+    def audit(
+        session: Session, actor: CurrentUser, action: str, target: str | None, **detail: Any
+    ) -> None:
+        AuditRepository(session).add(actor.id, action, target, detail)
+
+    def _type_label(kind: str, module_type: str) -> str:
+        table = INPUT_TYPE_LABELS if kind == "input" else OUTPUT_TYPE_LABELS
+        return table.get(module_type, module_type)
+
+    def _secrets_key_configured() -> bool:
+        try:
+            return load_secret_box() is not None
+        except ConfigError:
+            return False
+
+    @app.get("/admin/inputs-outputs", response_class=HTMLResponse)
+    def list_modules(request: Request, user: Admin) -> HTMLResponse:
+        with readers() as session:
+            repo = ModuleConfigRepository(session)
+            inputs = []
+            outputs = []
+            for mod in repo.list_all():
+                ver = repo.current_version(mod.id)
+                all_vers = repo.versions(mod.id)
+                last_worked = ver.last_worked_at or next(
+                    (v.last_worked_at for v in all_vers if v.last_worked_at is not None), None
+                )
+                row = {
+                    "id": mod.id,
+                    "kind": mod.kind,
+                    "name": mod.name,
+                    "module_type": mod.module_type,
+                    "type_label": _type_label(mod.kind, mod.module_type),
+                    "enabled": mod.enabled,
+                    "version_number": ver.number,
+                    "version_count": len(all_vers),
+                    "created_at": ver.created_at,
+                    "last_worked_at": ver.last_worked_at,
+                    "any_last_worked_at": last_worked,
+                    "checkable": has_check(mod.kind, mod.module_type),
+                }
+                if mod.kind == "input":
+                    inputs.append(row)
+                else:
+                    outputs.append(row)
+        return render(
+            request,
+            "admin_inputs_outputs.html",
+            {
+                "inputs": inputs,
+                "outputs": outputs,
+                "secrets_key_configured": _secrets_key_configured(),
+                "input_types": [(t, INPUT_TYPE_LABELS[t]) for t in UI_CREATABLE_INPUT_TYPES],
+                "output_types": [(t, OUTPUT_TYPE_LABELS[t]) for t in UI_CREATABLE_OUTPUT_TYPES],
+            },
+            user=user,
+        )
+
+    def _render_form(
+        request: Request,
+        user: CurrentUser,
+        *,
+        kind: Literal["input", "output"],
+        module_type: str,
+        mode: Literal["new", "edit"],
+        module_id: int | None = None,
+        name: str = "",
+        options: dict[str, Any] | None = None,
+        renditions: tuple[str, ...] = (),
+        transcript: bool = False,
+        has_ciphertext: bool = False,
+        error: str | None = None,
+    ) -> HTMLResponse:
+        opts = options or {}
+        box_ok = _secrets_key_configured()
+        specs = fields_for(module_type)
+        rendered_fields = [
+            {
+                "spec": spec,
+                "value": format_field_value(spec, opts),
+                "secret_status": (
+                    secret_status(
+                        opts.get(spec.name),
+                        has_ciphertext=has_ciphertext,
+                        box_configured=box_ok,
+                    )
+                    if spec.is_secret
+                    else None
+                ),
+            }
+            for spec in specs
+        ]
+        return render(
+            request,
+            "admin_module_form.html",
+            {
+                "mode": mode,
+                "kind": kind,
+                "module_type": module_type,
+                "type_label": _type_label(kind, module_type),
+                "module_id": module_id,
+                "name": name,
+                "fields": rendered_fields,
+                "available_renditions": [r.name for r in config.renditions],
+                "selected_renditions": set(renditions),
+                "transcript": transcript,
+                "checkable": has_check(kind, module_type),
+                "secrets_key_configured": box_ok,
+                "error": error,
+            },
+            user=user,
+            status_code=400 if error else 200,
+        )
+
+    @app.get("/admin/inputs-outputs/new", response_class=HTMLResponse)
+    def new_module_form(
+        request: Request,
+        user: Admin,
+        kind: str = "output",
+        module_type: str = "",
+    ) -> Response:
+        if kind not in ("input", "output"):
+            return PlainTextResponse("kind must be input or output", status_code=400)
+        allowed = UI_CREATABLE_INPUT_TYPES if kind == "input" else UI_CREATABLE_OUTPUT_TYPES
+        chosen = module_type if module_type in allowed else allowed[0]
+        return _render_form(
+            request,
+            user,
+            kind="input" if kind == "input" else "output",
+            module_type=chosen,
+            mode="new",
+        )
+
+    @app.post("/admin/inputs-outputs/new", response_class=HTMLResponse)
+    async def create_module(request: Request, user: Admin) -> Response:
+        form = await request.form()
+        kind_raw = str(form.get("kind", "")).strip()
+        module_type = str(form.get("module_type", "")).strip()
+        name = str(form.get("name", "")).strip()
+        if kind_raw not in ("input", "output"):
+            return PlainTextResponse("invalid kind", status_code=400)
+        kind: Literal["input", "output"] = "input" if kind_raw == "input" else "output"
+        allowed = UI_CREATABLE_INPUT_TYPES if kind == "input" else UI_CREATABLE_OUTPUT_TYPES
+        if module_type not in allowed:
+            return PlainTextResponse("unsupported module type", status_code=400)
+        renditions = tuple(str(r) for r in form.getlist("renditions"))
+        transcript = bool(form.get("transcript"))
+
+        if not MODULE_NAME_RE.match(name):
+            return _render_form(
+                request,
+                user,
+                kind=kind,
+                module_type=module_type,
+                mode="new",
+                name=name,
+                renditions=renditions,
+                transcript=transcript,
+                error="Name must start with a lowercase letter and use only a-z, 0-9, _ or -.",
+            )
+
+        options, new_secrets, _, err = parse_form_options(module_type, form)
+        if err:
+            return _render_form(
+                request,
+                user,
+                kind=kind,
+                module_type=module_type,
+                mode="new",
+                name=name,
+                options=options,
+                renditions=renditions,
+                transcript=transcript,
+                error=err,
+            )
+
+        try:
+            with sessions.begin() as session:
+                repo = ModuleConfigRepository(session)
+                if repo.by_name(kind, name) is not None:
+                    raise ConfigError(f"An {kind} named {name!r} already exists.")
+                _, ver = create_module_with_secrets(
+                    session,
+                    kind=kind,
+                    name=name,
+                    module_type=module_type,
+                    options=options,
+                    secrets=new_secrets,
+                    renditions=renditions if kind == "output" else (),
+                    transcript=transcript if kind == "output" else False,
+                    created_by=user.id,
+                )
+                audit(
+                    session,
+                    user,
+                    "module.create",
+                    f"{kind}:{name}",
+                    module_type=module_type,
+                    version=ver.number,
+                )
+        except ConfigError as exc:
+            return _render_form(
+                request,
+                user,
+                kind=kind,
+                module_type=module_type,
+                mode="new",
+                name=name,
+                options=options,
+                renditions=renditions,
+                transcript=transcript,
+                error=str(exc),
+            )
+        apply_database_settings()
+        flash(request, f"Added {kind} {name} (v1).")
+        return redirect("/admin/inputs-outputs")
+
+    @app.get("/admin/inputs-outputs/{module_id}/edit", response_class=HTMLResponse)
+    def edit_module_form(request: Request, module_id: int, user: Admin) -> Response:
+        with readers() as session:
+            repo = ModuleConfigRepository(session)
+            try:
+                mod = repo.get(module_id)
+                ver = repo.current_version(module_id)
+            except KeyError:
+                return PlainTextResponse("module not found", status_code=404)
+            kind: Literal["input", "output"] = "input" if mod.kind == "input" else "output"
+            return _render_form(
+                request,
+                user,
+                kind=kind,
+                module_type=mod.module_type,
+                mode="edit",
+                module_id=mod.id,
+                name=mod.name,
+                options=dict(ver.options),
+                renditions=tuple(ver.renditions),
+                transcript=ver.transcript,
+                has_ciphertext=ver.secrets_ciphertext is not None,
+            )
+
+    @app.post("/admin/inputs-outputs/{module_id}/edit", response_class=HTMLResponse)
+    async def save_module_edit(request: Request, module_id: int, user: Admin) -> Response:
+        form = await request.form()
+        with readers() as session:
+            repo = ModuleConfigRepository(session)
+            try:
+                mod = repo.get(module_id)
+                prev = repo.current_version(module_id)
+            except KeyError:
+                return PlainTextResponse("module not found", status_code=404)
+            kind: Literal["input", "output"] = "input" if mod.kind == "input" else "output"
+            module_type = mod.module_type
+            name = mod.name
+            prev_options = dict(prev.options)
+            has_ciphertext = prev.secrets_ciphertext is not None
+
+        renditions = tuple(str(r) for r in form.getlist("renditions"))
+        transcript = bool(form.get("transcript"))
+        options, new_secrets, clear_secrets, err = parse_form_options(
+            module_type, form, existing_options=prev_options
+        )
+        if err:
+            return _render_form(
+                request,
+                user,
+                kind=kind,
+                module_type=module_type,
+                mode="edit",
+                module_id=module_id,
+                name=name,
+                options=options or prev_options,
+                renditions=renditions,
+                transcript=transcript,
+                has_ciphertext=has_ciphertext,
+                error=err,
+            )
+        try:
+            with sessions.begin() as session:
+                ver = save_module_version(
+                    session,
+                    module_id,
+                    options=options,
+                    new_secrets=new_secrets,
+                    clear_secrets=clear_secrets,
+                    renditions=renditions if kind == "output" else None,
+                    transcript=transcript if kind == "output" else None,
+                    created_by=user.id,
+                )
+                audit(
+                    session,
+                    user,
+                    "module.update",
+                    f"{kind}:{name}",
+                    version=ver.number,
+                    secrets_updated=sorted(new_secrets),
+                    secrets_cleared=sorted(clear_secrets),
+                )
+        except ConfigError as exc:
+            return _render_form(
+                request,
+                user,
+                kind=kind,
+                module_type=module_type,
+                mode="edit",
+                module_id=module_id,
+                name=name,
+                options=options,
+                renditions=renditions,
+                transcript=transcript,
+                has_ciphertext=has_ciphertext,
+                error=str(exc),
+            )
+        apply_database_settings()
+        flash(request, f"Saved {name} as v{ver.number}.")
+        return redirect("/admin/inputs-outputs")
+
+    async def _test_unsaved(
+        request: Request, user: CurrentUser, *, module_id: int | None
+    ) -> HTMLResponse:
+        form = await request.form()
+        existing_options: dict[str, Any] = {}
+        existing_vid: int | None = None
+        if module_id is not None:
+            with readers() as session:
+                repo = ModuleConfigRepository(session)
+                mod = repo.get(module_id)
+                ver = repo.current_version(module_id)
+                kind: Literal["input", "output"] = "input" if mod.kind == "input" else "output"
+                module_type = mod.module_type
+                name = mod.name
+                existing_options = dict(ver.options)
+                existing_vid = ver.id
+        else:
+            kind_raw = str(form.get("kind", "output")).strip()
+            kind = "input" if kind_raw == "input" else "output"
+            module_type = str(form.get("module_type", "")).strip()
+            name = str(form.get("name", "")).strip() or "test"
+
+        renditions = tuple(str(r) for r in form.getlist("renditions"))
+        transcript = bool(form.get("transcript"))
+        options, new_secrets, _, err = parse_form_options(
+            module_type, form, existing_options=existing_options
+        )
+        if err:
+            result = CheckResult(False, err)
+            return render(request, "_check_result.html", {"result": result}, user=user)
+
+        candidate, resolver = build_candidate_for_test(
+            kind,
+            name,
+            module_type,
+            options,
+            new_secrets,
+            renditions=renditions,
+            transcript=transcript,
+            existing_version_id=existing_vid,
+            base_resolver=make_secret_resolver(readers),
+        )
+
+        def check_fn() -> CheckResult:
+            if isinstance(candidate, OutputConfig):
+                module: object = build_output(
+                    candidate, timezone=config.timezone, resolver=resolver
+                )
+            else:
+                module = build_input(candidate, resolver=resolver)
+            if not isinstance(module, ConnectionCheck):
+                return CheckResult(False, "No test available.")
+            return module.check()
+
+        result = run_check(check_fn)
+        # Redact any newly submitted (unsaved) secrets too.
+        extra_secrets = [v for v in new_secrets.values() if v]
+        if extra_secrets:
+            result = CheckResult(result.ok, redact(result.message, extra_secrets))
+        with sessions.begin() as session:
+            audit(session, user, "module.test", f"{kind}:{name}", ok=result.ok)
+        return render(request, "_check_result.html", {"result": result}, user=user)
+
+    @app.post("/admin/inputs-outputs/test", response_class=HTMLResponse)
+    async def test_new_module(request: Request, user: Admin) -> HTMLResponse:
+        return await _test_unsaved(request, user, module_id=None)
+
+    @app.post("/admin/inputs-outputs/{module_id}/test", response_class=HTMLResponse)
+    async def test_existing_module(request: Request, module_id: int, user: Admin) -> HTMLResponse:
+        return await _test_unsaved(request, user, module_id=module_id)
+
+    @app.post("/admin/inputs-outputs/{module_id}/toggle")
+    def toggle_module(request: Request, module_id: int, user: Admin) -> Response:
+        with sessions.begin() as session:
+            repo = ModuleConfigRepository(session)
+            try:
+                mod = repo.get(module_id)
+            except KeyError:
+                return PlainTextResponse("module not found", status_code=404)
+            new_state = not mod.enabled
+            repo.set_enabled(module_id, new_state)
+            audit(
+                session,
+                user,
+                "module.enable" if new_state else "module.disable",
+                f"{mod.kind}:{mod.name}",
+            )
+            name = mod.name
+        apply_database_settings()
+        flash(request, f"{'Enabled' if new_state else 'Disabled'} {name}.")
+        return redirect("/admin/inputs-outputs")
+
+    @app.post("/admin/inputs-outputs/{module_id}/remove")
+    def remove_module(request: Request, module_id: int, user: Admin) -> Response:
+        with sessions.begin() as session:
+            repo = ModuleConfigRepository(session)
+            try:
+                mod = repo.get(module_id)
+            except KeyError:
+                return PlainTextResponse("module not found", status_code=404)
+            repo.soft_delete(module_id)
+            audit(session, user, "module.remove", f"{mod.kind}:{mod.name}")
+            name = mod.name
+        apply_database_settings()
+        flash(request, f"Removed {name}. Its configuration history was kept.")
+        return redirect("/admin/inputs-outputs")
+
+    @app.get("/admin/inputs-outputs/{module_id}/history", response_class=HTMLResponse)
+    def module_history(request: Request, module_id: int, user: Admin) -> Response:
+        with readers() as session:
+            repo = ModuleConfigRepository(session)
+            try:
+                mod = repo.get(module_id)
+            except KeyError:
+                return PlainTextResponse("module not found", status_code=404)
+            all_versions = repo.versions(module_id)
+            by_id = {v.id: v.number for v in all_versions}
+            rows = [
+                {
+                    "id": v.id,
+                    "number": v.number,
+                    "is_current": v.id == mod.current_version_id,
+                    "source": SOURCE_LABELS.get(v.source, v.source),
+                    "restored_from": (
+                        by_id.get(v.restored_from_version_id)
+                        if v.restored_from_version_id
+                        else None
+                    ),
+                    "created_at": v.created_at,
+                    "last_worked_at": v.last_worked_at,
+                    "options": [(k, fmt(val)) for k, val in sorted(mask(v.options).items())],
+                    "renditions": tuple(v.renditions),
+                    "transcript": v.transcript,
+                }
+                for v in all_versions
+            ]
+            return render(
+                request,
+                "admin_module_history.html",
+                {
+                    "module": {
+                        "id": mod.id,
+                        "kind": mod.kind,
+                        "name": mod.name,
+                        "type_label": _type_label(mod.kind, mod.module_type),
+                        "enabled": mod.enabled,
+                    },
+                    "versions": rows,
+                },
+                user=user,
+            )
+
+    @app.post("/admin/inputs-outputs/{module_id}/restore/{version_id}")
+    def restore_version(request: Request, module_id: int, version_id: int, user: Admin) -> Response:
+        try:
+            with sessions.begin() as session:
+                repo = ModuleConfigRepository(session)
+                mod = repo.get(module_id)
+                target = repo.get_version(version_id)
+                new_ver = restore_module_version(session, module_id, version_id, created_by=user.id)
+                audit(
+                    session,
+                    user,
+                    "module.restore",
+                    f"{mod.kind}:{mod.name}",
+                    from_version=target.number,
+                    to_version=new_ver.number,
+                )
+                from_num, to_num = target.number, new_ver.number
+        except (KeyError, ConfigError) as exc:
+            flash(request, str(exc), category="error")
+            return redirect(f"/admin/inputs-outputs/{module_id}/history")
+        apply_database_settings()
+        flash(request, f"Restored v{from_num} as v{to_num}.")
+        return redirect(f"/admin/inputs-outputs/{module_id}/history")

@@ -417,7 +417,9 @@ def test_admin_changes_validates_reverts_and_audits_a_setting(env: Env) -> None:
     page = env.client.get("/admin/settings").text
     assert 'name="key" value="retention.days"' in page
     assert 'name="key" value="outputs.website.options.status"' in page
-    assert 'name="key" value="inputs.drive.options.stable_minutes"' in page
+    assert 'name="key" value="outputs.website.options.content_prefix"' in page
+    assert 'name="key" value="outputs.website.options.filename"' in page
+    assert "/admin/inputs-outputs" in page
     assert "Rendition sermon: bitrate_kbps" in page
 
     bad = _post(env, "/admin/settings", key="retention.days", value="-1")
@@ -585,9 +587,10 @@ def test_editable_settings_cover_processing_and_publishing_defaults(tmp_path: Pa
     assert "processors.detector.options.temperature" in rows
     assert "processors.transcriber.options.beam_size" in rows
     assert "processors.formatter.options.mode" in rows
-    assert "inputs.drive.options.stable_minutes" in rows
-    assert rows["outputs.site.transcript"].kind == "bool"
+    assert "inputs.drive.options.stable_minutes" not in rows
+    assert "outputs.site.transcript" not in rows
     assert rows["outputs.site.options.content_prefix"].nullable
+    assert rows["outputs.site.options.filename"].module_backed
     assert rows["outputs.site.options.status"].choices == ("draft", "private", "publish")
     assert not any("base_url" in key or "api_key" in key or "cache_dir" in key for key in rows)
     basic = {key for key, row in rows.items() if not row.advanced}

@@ -3,6 +3,12 @@
 {% block content %}
 <h1>Settings</h1>
 <script src="{{ url_for('static', path='settings.js').path }}" defer></script>
+{% if user.is_admin %}
+<p>
+  <a href="/admin/inputs-outputs" class="button">Manage Inputs &amp; Outputs</a>
+  <span class="hint">Add, edit, test, or restore input and output configurations.</span>
+</p>
+{% endif %}
 {% set advanced_count = editable | selectattr("advanced") | list | length %}
 <p><label class="toggle"><input type="checkbox" id="show-advanced"> Show advanced settings
   <span class="hint">({{ advanced_count }} more editable settings)</span></label></p>
@@ -52,6 +58,10 @@
         {% else %}
         <strong>{{ fmt(row.value) }}</strong><br>
         {% endif %}
+        {% if row.module_backed %}
+        <span class="badge">managed in Inputs &amp; Outputs</span>
+        {% if user.is_admin %}<a href="/admin/inputs-outputs" class="hint">view history</a>{% endif %}
+        {% else %}
         <span class="badge{% if row.overridden %} warning{% endif %}">{{ "changed in Georg" if row.overridden else "from file" }}</span>
         <span class="hint">file: {{ fmt(row.file_value) }}</span>
         {% if row.overridden and user.is_admin %}
@@ -60,6 +70,7 @@
           <input type="hidden" name="key" value="{{ row.key }}">
           <button type="submit" class="small">Revert to file</button>
         </form>
+        {% endif %}
         {% endif %}
       </td>
     </tr>

@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block title %}Inputs &amp; Outputs{% endblock %}
+{% block content %}
+<p class="hint"><a href="/admin/settings">&larr; Back to Settings</a></p>
+<h1>Inputs &amp; Outputs</h1>
+<p>Every saved configuration is kept with when it was created and when it last worked, so you can restore a known-good version in one click.</p>
+
+{% if not secrets_key_configured %}
+<p class="flash" role="status">
+  <strong>Database secrets are not enabled yet.</strong>
+  <code>env:NAME</code> references work as-is. To save passwords or keys directly in Georg, set <code>GEORG_SECRETS_KEY</code> (run <code>georg secrets generate-key</code>).
+</p>
+{% endif %}
+
+{% macro module_table(items, kind, add_types) %}
+<div class="section-actions">
+  {% for type_id, label in add_types %}
+  <a href="/admin/inputs-outputs/new?kind={{ kind }}&amp;module_type={{ type_id }}" class="button small">+ Add {{ label }}</a>
+  {% endfor %}
+</div>
+{% if items %}
+<table class="settings">
+  <thead>
+    <tr>
+      <th>Name</th>
+      <th>Type</th>
+      <th>Status</th>
+      <th>Version</th>
+      <th>Last worked</th>
+      <th>Actions</th>
+    </tr>
+  </thead>
+  <tbody>
+  {% for m in items %}
+    <tr>
+      <th scope="row"><code>{{ m.name }}</code></th>
+      <td>{{ m.type_label }}</td>
+      <td><span class="badge{% if not m.enabled %} warning{% endif %}">{{ "Active" if m.enabled else "Disabled" }}</span></td>
+      <td>v{{ m.version_number }} <span class="hint">({{ m.version_count }} saved)</span></td>
+      <td>
+        {% if m.last_worked_at %}
+        <span class="badge">Worked</span> {{ m.last_worked_at.strftime("%Y-%m-%d %H:%M UTC") }}
+        {% elif m.any_last_worked_at %}
+        <span class="hint">This version not yet; earlier worked {{ m.any_last_worked_at.strftime("%Y-%m-%d") }}</span>
+        {% else %}
+        <span class="hint">Never</span>
+        {% endif %}
+      </td>
+      <td>
+        <a href="/admin/inputs-outputs/{{ m.id }}/edit" class="small">Edit</a>
+        <a href="/admin/inputs-outputs/{{ m.id }}/history" class="small">History</a>
+        <form method="post" action="/admin/inputs-outputs/{{ m.id }}/toggle" class="inline">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="small">{{ "Disable" if m.enabled else "Enable" }}</button>
+        </form>
+        <form method="post" action="/admin/inputs-outputs/{{ m.id }}/remove" class="inline">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="small">Remove</button>
+        </form>
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<p class="hint">None configured.</p>
+{% endif %}
+{% endmacro %}
+
+<section aria-labelledby="s-inputs">
+  <h2 id="s-inputs">Inputs</h2>
+  {{ module_table(inputs, "input", input_types) }}
+</section>
+
+<section aria-labelledby="s-outputs">
+  <h2 id="s-outputs">Outputs</h2>
+  {{ module_table(outputs, "output", output_types) }}
+</section>
+{% endblock %}

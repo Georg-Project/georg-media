@@ -1,0 +1,110 @@
+{% extends "base.html" %}
+{% block title %}{{ "Add" if mode == "new" else "Edit" }} {{ type_label }}{% endblock %}
+{% block content %}
+<p class="hint"><a href="/admin/inputs-outputs">&larr; Back to Inputs &amp; Outputs</a></p>
+<h1>{{ "Add" if mode == "new" else "Edit" }} {{ kind }}: {{ type_label }}{% if mode == "edit" %} (<code>{{ name }}</code>){% endif %}</h1>
+
+{% if error %}<p class="flash error" role="alert">{{ error }}</p>{% endif %}
+
+<form method="post"
+      action="{{ '/admin/inputs-outputs/new' if mode == 'new' else '/admin/inputs-outputs/' ~ module_id ~ '/edit' }}"
+      id="module-config-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="kind" value="{{ kind }}">
+  <input type="hidden" name="module_type" value="{{ module_type }}">
+
+  <table class="settings">
+    <tbody>
+      <tr>
+        <th scope="row"><label for="f-name">Name</label></th>
+        <td>
+          {% if mode == "new" %}
+          <input id="f-name" type="text" name="name" value="{{ name }}" required pattern="[a-z][a-z0-9_-]*" size="30">
+          <div class="hint">Short lowercase identifier, e.g. <code>website</code> or <code>phone</code>.</div>
+          {% else %}
+          <code>{{ name }}</code> <span class="hint">(cannot be renamed)</span>
+          {% endif %}
+        </td>
+      </tr>
+
+      {% if kind == "output" %}
+      <tr>
+        <th scope="row">Renditions</th>
+        <td>
+          {% for r in available_renditions %}
+          <label class="inline"><input type="checkbox" name="renditions" value="{{ r }}"{% if r in selected_renditions %} checked{% endif %}> <code>{{ r }}</code></label>
+          {% endfor %}
+        </td>
+      </tr>
+      <tr>
+        <th scope="row"><label for="f-transcript">Include transcript</label></th>
+        <td><input id="f-transcript" type="checkbox" name="transcript" value="1"{% if transcript %} checked{% endif %}></td>
+      </tr>
+      {% endif %}
+
+      {% for item in fields %}
+      {% set spec = item.spec %}
+      <tr>
+        <th scope="row">
+          <label for="f-{{ spec.name }}">{{ spec.label }}</label>
+          {% if spec.required %}<span class="hint">*</span>{% endif %}
+        </th>
+        <td>
+          {% if spec.read_only %}
+          <code>{{ item.value }}</code> <span class="hint">(server-only)</span>
+          {% elif spec.is_secret %}
+          <div><span class="badge">{{ item.secret_status }}</span></div>
+          {% if spec.kind == "secret_textarea" %}
+          <textarea id="f-{{ spec.name }}" name="opt_{{ spec.name }}" rows="4" cols="48" autocomplete="off"
+                    placeholder="{{ 'Leave blank to keep current secret, or paste new value / env:NAME' if mode == 'edit' else 'Paste value or enter env:NAME' }}"></textarea>
+          {% else %}
+          <input id="f-{{ spec.name }}" type="password" name="opt_{{ spec.name }}" size="42" autocomplete="new-password"
+                 placeholder="{{ 'Leave blank to keep current secret, or enter new value / env:NAME' if mode == 'edit' else 'Enter value or env:NAME' }}">
+          {% endif %}
+          {% if mode == "edit" and item.secret_status != "Not set" %}
+          <div><label class="hint"><input type="checkbox" name="clear_{{ spec.name }}" value="1"> Clear stored secret</label></div>
+          {% endif %}
+          {% elif spec.kind == "bool" %}
+          <select id="f-{{ spec.name }}" name="opt_{{ spec.name }}">
+            <option value="true"{% if item.value == true %} selected{% endif %}>yes</option>
+            <option value="false"{% if item.value == false %} selected{% endif %}>no</option>
+          </select>
+          {% elif spec.kind == "choice" %}
+          <select id="f-{{ spec.name }}" name="opt_{{ spec.name }}">
+            {% for c in spec.choices %}
+            <option value="{{ c }}"{% if item.value == c %} selected{% endif %}>{{ c }}</option>
+            {% endfor %}
+          </select>
+          {% elif spec.kind == "json" %}
+          <textarea id="f-{{ spec.name }}" name="opt_{{ spec.name }}" rows="3" cols="42">{{ item.value }}</textarea>
+          <div class="hint">JSON object, e.g. <code>{}</code>.</div>
+          {% elif spec.kind == "strings" %}
+          <textarea id="f-{{ spec.name }}" name="opt_{{ spec.name }}" rows="2" cols="42">{{ item.value }}</textarea>
+          <div class="hint">One per line or comma-separated.</div>
+          {% elif spec.kind == "int" %}
+          <input id="f-{{ spec.name }}" type="number" step="1" name="opt_{{ spec.name }}" value="{{ item.value }}">
+          {% elif spec.kind == "float" %}
+          <input id="f-{{ spec.name }}" type="number" step="any" name="opt_{{ spec.name }}" value="{{ item.value }}">
+          {% else %}
+          <input id="f-{{ spec.name }}" type="text" name="opt_{{ spec.name }}" value="{{ item.value }}" size="42">
+          {% endif %}
+          {% if spec.help_text %}<div class="hint">{{ spec.help_text }}</div>{% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <p>
+    <button type="submit">Save {{ "and activate" if mode == "new" else "new version" }}</button>
+    {% if checkable %}
+    <button type="button" class="small"
+            hx-post="{{ '/admin/inputs-outputs/test' if mode == 'new' else '/admin/inputs-outputs/' ~ module_id ~ '/test' }}"
+            hx-include="#module-config-form"
+            hx-target="#unsaved-check-result"
+            hx-swap="innerHTML">Test connection</button>
+    <span id="unsaved-check-result" class="check-result" aria-live="polite"></span>
+    {% endif %}
+  </p>
+</form>
+{% endblock %}
