@@ -26,6 +26,7 @@ from georg.core.contracts import (
     TranscriptFormatter,
 )
 from georg.core.errors import ConfigError
+from georg.core.secrets import SecretResolver, is_db_secret_ref, resolve_with
 
 log = logging.getLogger(__name__)
 
@@ -63,7 +64,21 @@ OUTPUT_TYPES: dict[str, str] = {
 """Output classes are constructed with their whole `OutputConfig`."""
 
 
-def build_output(config: OutputConfig, *, timezone: str = "UTC") -> OutputTarget:
+def _resolve_db_secrets(options: dict[str, Any], resolver: SecretResolver | None) -> dict[str, Any]:
+    """Resolve `dbsecret:` tokens in a shallow copy of `options` just before module construction."""
+    out = dict(options)
+    for key, value in out.items():
+        if is_db_secret_ref(value):
+            out[key] = resolve_with(value, resolver)
+    return out
+
+
+def build_output(
+    config: OutputConfig,
+    *,
+    timezone: str = "UTC",
+    resolver: SecretResolver | None = None,
+) -> OutputTarget:
     """Construct the output; pass `timezone` to classes that take `default_timezone`."""
     target = OUTPUT_TYPES.get(config.type)
     if target is None:
@@ -71,10 +86,11 @@ def build_output(config: OutputConfig, *, timezone: str = "UTC") -> OutputTarget
         raise ConfigError(f"unknown output type {config.type!r} (known: {known})")
     module_name, _, attr = target.partition(":")
     cls = getattr(importlib.import_module(module_name), attr)
-    kwargs = {}
+    kwargs: dict[str, Any] = {}
     if "default_timezone" in inspect.signature(cls).parameters:
         kwargs["default_timezone"] = timezone
-    output: OutputTarget = cls(config, **kwargs)
+    resolved = config.model_copy(update={"options": _resolve_db_secrets(config.options, resolver)})
+    output: OutputTarget = cls(resolved, **kwargs)
     return output
 
 
@@ -85,13 +101,15 @@ def _construct(target: str, options: dict[str, Any]) -> Any:
     return factory(dict(options))
 
 
-def build_input(config: NamedModuleConfig) -> InputSource:
+def build_input(
+    config: NamedModuleConfig, *, resolver: SecretResolver | None = None
+) -> InputSource:
     """Construct the input registered for `config.type`."""
     target = INPUT_TYPES.get(config.type)
     if target is None:
         known = ", ".join(sorted(INPUT_TYPES))
         raise ConfigError(f"unknown input type {config.type!r} (known: {known})")
-    source: InputSource = _construct(target, config.options)
+    source: InputSource = _construct(target, _resolve_db_secrets(config.options, resolver))
     return source
 
 

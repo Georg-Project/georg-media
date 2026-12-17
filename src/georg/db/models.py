@@ -17,6 +17,7 @@ from sqlalchemy import (
     Date,
     ForeignKey,
     Index,
+    LargeBinary,
     MetaData,
     String,
     Text,
@@ -50,6 +51,8 @@ INSTANCE_STATES: Final = ("active", "paused", "frozen")
 """`instance_identity.state`: 'active' normally; 'paused' after `georg import`, until
 `georg resume`; 'frozen' after `georg export`, permanently — the source never
 discovers or publishes again, so two deployments can't act on the same church."""
+MODULE_KINDS: Final = ("input", "output")
+MODULE_VERSION_SOURCES: Final = ("toml_import", "ui", "restore")
 ARTIFACT_KINDS: Final = (
     "source_media",
     "service_audio",
@@ -155,6 +158,61 @@ class SettingOverride(Base):
     value: Mapped[Any] = mapped_column(JSON)
     updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
     updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+
+
+class ModuleConfig(Base):
+    """One configured input or output; its history lives in `module_config_versions`."""
+
+    __tablename__ = "module_configs"
+    __table_args__ = (
+        UniqueConstraint("kind", "name"),
+        CheckConstraint(_in("kind", MODULE_KINDS), name="kind"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str]
+    name: Mapped[str]
+    module_type: Mapped[str]
+    enabled: Mapped[bool] = mapped_column(default=True)
+    current_version_id: Mapped[int | None] = mapped_column(
+        ForeignKey("module_config_versions.id", use_alter=True)
+    )
+    position: Mapped[int] = mapped_column(default=0)
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
+    deleted_at: Mapped[datetime | None]
+
+
+class ModuleConfigVersion(Base):
+    """One immutable snapshot of an input or output configuration.
+
+    SQLite triggers forbid DELETE and forbid UPDATE on every column except
+    advancing `last_worked_at` (and `georg export` clearing `secrets_ciphertext`).
+    """
+
+    __tablename__ = "module_config_versions"
+    __table_args__ = (
+        UniqueConstraint("module_config_id", "number"),
+        CheckConstraint("number >= 1", name="number"),
+        CheckConstraint(_in("source", MODULE_VERSION_SOURCES), name="source"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    module_config_id: Mapped[int] = mapped_column(
+        ForeignKey("module_configs.id", ondelete="RESTRICT"), index=True
+    )
+    number: Mapped[int]
+    renditions: Mapped[list[str]] = mapped_column(default=list)
+    transcript: Mapped[bool] = mapped_column(default=False)
+    options: Mapped[dict[str, Any]] = mapped_column("options_json", default=dict)
+    secrets_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary)
+    source: Mapped[str]
+    restored_from_version_id: Mapped[int | None] = mapped_column(
+        ForeignKey("module_config_versions.id")
+    )
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    last_worked_at: Mapped[datetime | None]
 
 
 class Service(Base):
@@ -354,6 +412,7 @@ class InstanceIdentity(Base):
     church_id: Mapped[str] = mapped_column(unique=True)
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
     state: Mapped[str] = mapped_column(default="active")
+    modules_seeded_at: Mapped[datetime | None]
 
 
 class Publication(Base):

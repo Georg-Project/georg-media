@@ -27,8 +27,13 @@ from georg import __version__
 from georg.core.checks import CheckResult, ConnectionCheck
 from georg.core.config import GeorgConfig
 from georg.core.errors import ConfigError
-from georg.core.settings import apply_overrides, replace_config, value_at
+from georg.core.settings import apply_overrides, assemble_config, replace_config, value_at
 from georg.db.models import USER_ROLES
+from georg.db.module_store import (
+    active_module_snapshots,
+    load_effective_config,
+    make_secret_resolver,
+)
 from georg.db.repositories import AuditRepository, SettingsRepository, UserRepository
 from georg.db.types import utcnow
 from georg.jobs.queue import JobQueue
@@ -283,7 +288,6 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
     file_config = deps.file_config
     render, redirect, flash = deps.render, deps.redirect, deps.flash
     executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="georg-check")
-    hidden = secret_values(config)
 
     def admin_user(user: Annotated[CurrentUser, Depends(current_user)]) -> CurrentUser:
         if not user.is_admin:
@@ -310,7 +314,10 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
             result = future.result(timeout=CHECK_TIMEOUT_S)
         except TimeoutError:
             result = CheckResult(False, f"No answer within {CHECK_TIMEOUT_S:.0f} s.")
-        return CheckResult(result.ok, redact(result.message, hidden))
+        return CheckResult(
+            result.ok,
+            redact(result.message, secret_values(config, resolver=make_secret_resolver(readers))),
+        )
 
     # --- users ------------------------------------------------------------------------
 
@@ -591,10 +598,10 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
             return SettingsRepository(session).values()
 
     def apply_database_settings() -> dict[str, Any]:
-        """Refresh the shared runtime config from file + rows; returns the rows."""
-        overrides = load_overrides()
-        replace_config(config, apply_overrides(file_config, overrides))
-        return overrides
+        """Refresh the shared runtime config from file + DB; returns the override rows."""
+        effective, _ = load_effective_config(file_config, sessions)
+        replace_config(config, effective)
+        return load_overrides()
 
     def settings_page(
         request: Request, user: CurrentUser, *, error: str | None = None
@@ -638,8 +645,10 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
         proposed[key] = value
         if (companion := rendition_rate_companion(key, value)) is not None:
             proposed[companion[0]] = companion[1]
+        with readers() as session:
+            modules = active_module_snapshots(session)
         try:
-            candidate = apply_overrides(file_config, proposed)
+            candidate = assemble_config(file_config, proposed, modules)
             validate_module_setting(candidate, key)
         except Exception as exc:
             message = str(exc)
@@ -743,16 +752,19 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
     @app.post("/admin/checks/{kind}/{name}", response_class=HTMLResponse)
     def run_module_check(request: Request, kind: str, name: str, user: Admin) -> Response:
         build: Callable[[], object]
+        resolver = make_secret_resolver(readers)
         if kind == "input":
             found_input = next((i for i in config.inputs if i.name == name), None)
             if found_input is None:
                 return PlainTextResponse(f"no input named {name!r}", status_code=404)
-            build = lambda: build_input(found_input)  # noqa: E731
+            build = lambda: build_input(found_input, resolver=resolver)  # noqa: E731
         elif kind == "output":
             found_output = next((o for o in config.outputs if o.name == name), None)
             if found_output is None:
                 return PlainTextResponse(f"no output named {name!r}", status_code=404)
-            build = lambda: build_output(found_output, timezone=config.timezone)  # noqa: E731
+            build = lambda: build_output(  # noqa: E731
+                found_output, timezone=config.timezone, resolver=resolver
+            )
         elif kind == "email" and name == "smtp":
             smtp = config.review.smtp
             if smtp is None:

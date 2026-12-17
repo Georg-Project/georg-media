@@ -116,6 +116,68 @@ def _rewrite_paths(db_path: Path, replacements: Mapping[str, str]) -> int:
     return changed
 
 
+def _scrub_secrets(db: Path) -> None:
+    """Clear encrypted and literal module secrets from an exported database snapshot."""
+    from georg.core.config import SECRET_PREFIX
+    from georg.core.secrets import DB_SECRET_PLACEHOLDER, DB_SECRET_PREFIX, MODULE_SECRET_FIELDS
+
+    conn = sqlite3.connect(db)
+    try:
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'module_config_versions'"
+        ).fetchone()
+        if not exists:
+            return
+        cleared_ct = conn.execute(
+            "UPDATE module_config_versions SET secrets_ciphertext = NULL"
+            " WHERE secrets_ciphertext IS NOT NULL"
+        ).rowcount
+        rows = list(
+            conn.execute(
+                "SELECT v.id, m.module_type, v.options_json"
+                " FROM module_config_versions v"
+                " JOIN module_configs m ON m.id = v.module_config_id"
+            )
+        )
+        triggers = list(conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'"))
+        scrubbed: list[tuple[str, int]] = []
+        for ver_id, module_type, raw_json in rows:
+            secret_fields = MODULE_SECRET_FIELDS.get(module_type, ())
+            if not secret_fields:
+                continue
+            opts = json.loads(raw_json)
+            if not isinstance(opts, dict):
+                continue
+            changed = False
+            for field in secret_fields:
+                val = opts.get(field)
+                if (
+                    isinstance(val, str)
+                    and val
+                    and not val.startswith(SECRET_PREFIX)
+                    and not val.startswith(DB_SECRET_PREFIX)
+                ):
+                    opts[field] = DB_SECRET_PLACEHOLDER
+                    changed = True
+            if changed:
+                scrubbed.append((json.dumps(opts), ver_id))
+        if scrubbed:
+            for name, _ in triggers:
+                conn.execute(f"DROP TRIGGER {name}")
+            for new_json, ver_id in scrubbed:
+                conn.execute(
+                    "UPDATE module_config_versions SET options_json = ? WHERE id = ?",
+                    (new_json, ver_id),
+                )
+            for _, sql in triggers:
+                conn.execute(sql)
+        conn.commit()
+        if cleared_ct or scrubbed:
+            conn.execute("VACUUM")
+    finally:
+        conn.close()
+
+
 def _option_paths(dump: Mapping[str, Any]) -> dict[str, str]:
     """Locator -> absolute path in configured module/section options (input roots,
     model caches, key files): deployment-specific, so they are tokenized on export
@@ -214,6 +276,7 @@ def export_bundle(
         snapshot = tmp / BUNDLE_DB
         _backup(db_path, snapshot)
         cells = _rewrite_paths(snapshot, tokens)
+        _scrub_secrets(snapshot)
 
         missing: list[str] = []
         conn = sqlite3.connect(snapshot)
@@ -430,7 +493,11 @@ def resume(
         publications = session.scalars(stmt).all()
         pubs = [(p.target_name, p.publication_key) for p in publications]
 
-    configured = {o.name: o for o in config.outputs}
+    from georg.db.module_store import load_effective_config, make_secret_resolver
+
+    effective, _ = load_effective_config(config, sessions, seed=False)
+    resolver = make_secret_resolver(sessions)
+    configured = {o.name: o for o in effective.outputs}
     report = ResumeReport(state=state, resumed=False, checked=len(pubs))
     for target_name, key in pubs:
         target = (targets or {}).get(target_name)
@@ -439,7 +506,7 @@ def resume(
             if output_config is None:
                 report.unverifiable.append(f"{target_name}: {key} (target not configured)")
                 continue
-            target = build_output(output_config, timezone=config.timezone)
+            target = build_output(output_config, timezone=effective.timezone, resolver=resolver)
         try:
             existing = target.find_existing(key)
         except Exception as exc:

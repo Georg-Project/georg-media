@@ -65,8 +65,10 @@ class GoogleDriveInputOptions(BaseModel):
 
     folder_id: str = Field(min_length=1)
     """The shared folder that contains one subfolder per service; may be "env:NAME"."""
-    credentials_file: str = "env:GOOGLE_APPLICATION_CREDENTIALS"
+    credentials_file: str | None = "env:GOOGLE_APPLICATION_CREDENTIALS"
     """Service account key or `georg drive-login` file, usually "env:NAME"."""
+    credentials_json: str | None = None
+    """In-memory credentials JSON (e.g. stored encrypted in the database)."""
     subject: str | None = None
     """Workspace user a service account impersonates (domain-wide delegation)."""
     folder_pattern: str = "????-??-??*"
@@ -175,7 +177,11 @@ class GoogleDriveInput:
         self.folder_id = resolve_secret(opts.folder_id)
         client = http_client or httpx.Client(timeout=opts.timeout_s, follow_redirects=True)
         tokens = credentials or GoogleTokens(
-            opts.credentials_file, [SCOPE_READONLY], subject=opts.subject, http_client=client
+            opts.credentials_file,
+            [SCOPE_READONLY],
+            credentials_json=opts.credentials_json,
+            subject=opts.subject,
+            http_client=client,
         )
         self._tokens = tokens
         self._drive = DriveClient(tokens, client, attempts=opts.attempts, sleep=sleep)

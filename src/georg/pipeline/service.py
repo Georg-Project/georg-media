@@ -7,8 +7,9 @@ import mimetypes
 import shutil
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import Final
 
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -31,10 +32,12 @@ from georg.core.types import (
     SourceItem,
 )
 from georg.db.models import Artifact
+from georg.db.module_store import make_secret_resolver
 from georg.db.repositories import (
     ActivityRepository,
     ArtifactRepository,
     IdentityRepository,
+    ModuleConfigRepository,
     PublicationRepository,
     SermonRepository,
     ServiceRepository,
@@ -73,6 +76,22 @@ def _require_active(session: Session) -> None:
 
 
 INPUT_HINT = "input"
+DISCOVER_STAMP_MIN_AGE: Final = timedelta(minutes=10)
+"""Minimum interval between `last_worked_at` writes from periodic input discovery."""
+
+
+def _stamp_worked(
+    sessions: sessionmaker[Session],
+    version_id: int | None,
+    *,
+    min_age: timedelta | None = None,
+) -> None:
+    if version_id is None:
+        return
+    with sessions.begin() as session:
+        ModuleConfigRepository(session).stamp_worked(version_id, min_age=min_age)
+
+
 """`Service.hints` key naming the configured input that discovered it."""
 PROCESS = "process"
 DISCOVER = "discover"
@@ -94,8 +113,9 @@ def discover(
     if floor is not None and (since is None or since.date() < floor):
         since = datetime(floor.year, floor.month, floor.day, tzinfo=UTC)
     new_ids = []
+    resolver = make_secret_resolver(sessions)
     for input_config in config.inputs:
-        source = build_input(input_config)
+        source = build_input(input_config, resolver=resolver)
         for item in source.discover(since):
             item = item.model_copy(update={"hints": {**item.hints, INPUT_HINT: input_config.name}})
             with sessions.begin() as session:
@@ -112,6 +132,7 @@ def discover(
                 queue.enqueue(PROCESS, {"service_id": service_id})
                 new_ids.append(service_id)
                 log.info("discovered service %d: %s", service_id, item.title or item.source_ref)
+        _stamp_worked(sessions, input_config.version_id, min_age=DISCOVER_STAMP_MIN_AGE)
     return new_ids
 
 
@@ -162,7 +183,9 @@ def process_service(
     if not included:
         raise ModuleError(f"service {service_id} has no included recording parts")
 
-    result, out_dir, used = _run(config, service_id, item, included, input_name, processors, cache)
+    result, out_dir, used = _run(
+        config, sessions, service_id, item, included, input_name, processors, cache
+    )
     with sessions.begin() as session:
         sermon_audio_id = _store_files(session, store, config, service_id, result, out_dir)
         _record_run(session, service_id, cache.root, used)
@@ -236,6 +259,7 @@ def render_revision(
         input_name = service.hints.get(INPUT_HINT)
     result, out_dir, used = _run(
         config,
+        sessions,
         service_id,
         item,
         included,
@@ -296,6 +320,7 @@ def render_revision(
 
 def _run(
     config: GeorgConfig,
+    sessions: sessionmaker[Session],
     service_id: int,
     item: SourceItem,
     included: tuple[object, ...],
@@ -312,11 +337,13 @@ def _run(
         raise ModuleError(f"service {service_id} has no included recording parts")
     work = config.data_dir / "work" / str(service_id)
     item = item.model_copy(update={"parts": included})
-    source = build_input(_input_config(config, input_name))
+    input_cfg = _input_config(config, input_name)
+    source = build_input(input_cfg, resolver=make_secret_resolver(sessions))
     if isinstance(source, MediaInputSource):
         parts: Sequence[MediaInput] = source.fetch_media(item, work / "parts")
     else:
         parts = source.fetch(item, work / "parts")
+    _stamp_worked(sessions, input_cfg.version_id)
     out_dir = work / "out"
     shutil.rmtree(out_dir, ignore_errors=True)
     document_texts: Mapping[str, str] = {}
@@ -597,10 +624,12 @@ def publish_sermon(
     is retried, except a `PublicationConflictError`, which waits for a reviewer.
     """
     store = store or LocalStore.for_data_dir(config.data_dir)
+    resolver = make_secret_resolver(sessions)
+    version_ids = {c.name: c.version_id for c in config.outputs}
     targets = (
         list(outputs)
         if outputs is not None
-        else [build_output(c, timezone=config.timezone) for c in config.outputs]
+        else [build_output(c, timezone=config.timezone, resolver=resolver) for c in config.outputs]
     )
     if only is not None:
         targets = [t for t in targets if t.name in only]
@@ -708,6 +737,8 @@ def publish_sermon(
                     "url": ref.url or ref.external_id,
                 },
             )
+            if (vid := version_ids.get(target.name)) is not None:
+                ModuleConfigRepository(session).stamp_worked(vid)
         statuses[target.name] = "published"
         log.info(
             "sermon %d: published to %s: %s", sermon_id, target.name, ref.url or ref.external_id

@@ -59,8 +59,10 @@ class GoogleDriveUploadOptions(BaseModel):
 
     folder_id: str = Field(min_length=1)
     """Archive folder, may be "env:NAME"; for a service account, on a shared drive."""
-    credentials_file: str = "env:GOOGLE_APPLICATION_CREDENTIALS"
+    credentials_file: str | None = "env:GOOGLE_APPLICATION_CREDENTIALS"
     """Service account key or `georg drive-login` file, usually "env:NAME"."""
+    credentials_json: str | None = None
+    """In-memory credentials JSON (e.g. stored encrypted in the database)."""
     subject: str | None = None
     """Workspace user a service account impersonates (domain-wide delegation)."""
     filename: str = "{date}.mp3"
@@ -151,7 +153,11 @@ class GoogleDriveUploadOutput:
         self.renditions = frozenset({opts.rendition})
         client = http_client or httpx.Client(timeout=opts.timeout_s, follow_redirects=True)
         tokens = credentials or GoogleTokens(
-            opts.credentials_file, [SCOPE_DRIVE], subject=opts.subject, http_client=client
+            opts.credentials_file,
+            [SCOPE_DRIVE],
+            credentials_json=opts.credentials_json,
+            subject=opts.subject,
+            http_client=client,
         )
         self._tokens = tokens
         self._drive = DriveClient(tokens, client, attempts=opts.attempts, sleep=sleep)

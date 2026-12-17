@@ -5,6 +5,7 @@ The upload goes to a temporary name in the target directory, its size is checked
 and it is then renamed over the final name, so readers never see a partial file.
 """
 
+import io
 import posixpath
 import stat
 import string
@@ -35,6 +36,8 @@ class SftpOptions(BaseModel):
     password: str | None = None
     """Usually "env:NAME"."""
     key_path: Path | None = None
+    private_key: str | None = None
+    """In-memory PEM private key (e.g. stored encrypted in the database)."""
     key_passphrase: str | None = None
     """Usually "env:NAME"."""
     known_hosts: Path | None = None
@@ -81,10 +84,33 @@ class SftpClient(Protocol):
 Connector = Callable[[], AbstractContextManager[SftpClient]]
 
 
+def _load_private_key(pem: str, passphrase: str | None) -> paramiko.PKey:
+    """Parse an in-memory PEM private key (Ed25519, RSA, or ECDSA)."""
+    key_classes: tuple[type[paramiko.PKey], ...] = (
+        paramiko.Ed25519Key,
+        paramiko.RSAKey,
+        paramiko.ECDSAKey,
+    )
+    last_error: Exception | None = None
+    for cls in key_classes:
+        try:
+            return cls.from_private_key(io.StringIO(pem), password=passphrase)
+        except paramiko.PasswordRequiredException as exc:
+            raise ConfigError("SFTP private key requires a passphrase") from exc
+        except paramiko.SSHException as exc:
+            last_error = exc
+    raise ConfigError(f"cannot parse SFTP private key: {last_error}")
+
+
 def paramiko_connector(options: SftpOptions) -> Connector:
     """Connect with host-key verification always on (unknown hosts are rejected)."""
     password = resolve_secret(options.password) if options.password else None
     passphrase = resolve_secret(options.key_passphrase) if options.key_passphrase else None
+    pkey = (
+        _load_private_key(resolve_secret(options.private_key), passphrase)
+        if options.private_key
+        else None
+    )
 
     @contextmanager
     def connect() -> Iterator[SftpClient]:
@@ -100,13 +126,18 @@ def paramiko_connector(options: SftpOptions) -> Connector:
                 port=options.port,
                 username=options.username,
                 password=password,
-                key_filename=str(options.key_path.expanduser()) if options.key_path else None,
-                passphrase=passphrase,
+                pkey=pkey,
+                key_filename=(
+                    str(options.key_path.expanduser())
+                    if pkey is None and options.key_path
+                    else None
+                ),
+                passphrase=passphrase if pkey is None else None,
                 timeout=options.timeout_s,
                 banner_timeout=options.timeout_s,
                 auth_timeout=options.timeout_s,
                 allow_agent=False,
-                look_for_keys=options.key_path is None and password is None,
+                look_for_keys=pkey is None and options.key_path is None and password is None,
             )
             sftp = ssh.open_sftp()
             try:

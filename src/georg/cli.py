@@ -85,6 +85,13 @@ def _db_upgrade(args: argparse.Namespace) -> int:
     return 0
 
 
+def _secrets_generate_key(_: argparse.Namespace) -> int:
+    from georg.core.secrets import generate_key
+
+    print(generate_key())
+    return 0
+
+
 def _db_wait_idle(args: argparse.Namespace) -> int:
     """Exit 0 once the jobs table has no running job, else 1 after --timeout."""
     import time
@@ -199,13 +206,11 @@ def _open(args: argparse.Namespace) -> tuple["GeorgConfig", "Engine"]:
 
 
 def _with_saved_settings(config: "GeorgConfig", engine: "Engine") -> "GeorgConfig":
-    from georg.core.settings import apply_overrides
     from georg.db.engine import session_factory
-    from georg.db.repositories import SettingsRepository
+    from georg.db.module_store import load_effective_config
 
-    with session_factory(engine)() as session:
-        overrides = SettingsRepository(session).values()
-    return apply_overrides(config, overrides)
+    effective, _ = load_effective_config(config, session_factory(engine))
+    return effective
 
 
 def _discover(args: argparse.Namespace) -> int:
@@ -928,6 +933,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--interval", type=float, default=5.0, help="seconds between checks (default: 5)"
     )
     wait_idle.set_defaults(handler=_db_wait_idle)
+
+    secrets_parser = commands.add_parser("secrets", help="manage secret encryption keys")
+    secrets_commands = secrets_parser.add_subparsers(
+        dest="secrets_command", metavar="COMMAND", required=True
+    )
+    gen_key = secrets_commands.add_parser(
+        "generate-key",
+        help="print a fresh base64url 256-bit key for GEORG_SECRETS_KEY",
+    )
+    gen_key.set_defaults(handler=_secrets_generate_key)
     return parser
 
 

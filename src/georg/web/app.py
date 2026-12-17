@@ -31,6 +31,7 @@ from georg.core.errors import ConfigError
 from georg.core.types import ServiceBoundaries
 from georg.db.engine import session_factory
 from georg.db.models import USER_ROLES, Artifact, Publication, SermonRevision, Service
+from georg.db.module_store import make_secret_resolver
 from georg.db.repositories import (
     ActivityRepository,
     ArtifactRepository,
@@ -610,7 +611,13 @@ def create_app(
             posts: list[dict[str, Any]] | None
             try:
                 lookup = getattr(
-                    build_output(target, timezone=config.timezone), "sermons_between", None
+                    build_output(
+                        target,
+                        timezone=config.timezone,
+                        resolver=make_secret_resolver(readers),
+                    ),
+                    "sermons_between",
+                    None,
                 )
                 posts = list(lookup(first, last)) if callable(lookup) else []
             except Exception:
@@ -634,7 +641,13 @@ def create_app(
             if hit is None or now - hit[0] >= WEBSITE_CACHE_S:
                 try:
                     lookup = getattr(
-                        build_output(target, timezone=config.timezone), "preacher_names", None
+                        build_output(
+                            target,
+                            timezone=config.timezone,
+                            resolver=make_secret_resolver(readers),
+                        ),
+                        "preacher_names",
+                        None,
                     )
                     found = list(lookup()) if callable(lookup) else []
                 except Exception:
@@ -839,6 +852,7 @@ def create_app(
                 site: Any = build_output(
                     target.model_copy(update={"options": {**target.options, "attempts": 1}}),
                     timezone=config.timezone,
+                    resolver=make_secret_resolver(readers),
                 )
                 request = pending_request(config, session, sermon_id, site, store=store)
                 sending = site.fields_to_send(request) if request else frozenset()

@@ -7,12 +7,27 @@ input, processor, or output modules.
 """
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from copy import deepcopy
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Literal
 
 from georg.core.config import GeorgConfig
 from georg.core.errors import ConfigError
+from georg.core.secrets import DB_SECRET_PLACEHOLDER, db_secret_ref
+
+
+@dataclass(frozen=True)
+class ModuleSnapshot:
+    """Active input or output configuration read from the database."""
+
+    kind: Literal["input", "output"]
+    name: str
+    module_type: str
+    version_id: int
+    options: Mapping[str, Any]
+    renditions: tuple[str, ...] = ()
+    transcript: bool = False
 
 
 def value_at(config: GeorgConfig, key: str) -> Any:
@@ -95,6 +110,86 @@ def apply_overrides(config: GeorgConfig, overrides: Mapping[str, Any]) -> GeorgC
         raise ConfigError(f"settings overrides make the configuration invalid: {exc}") from exc
 
 
+def _materialize_options(options: Mapping[str, Any], version_id: int) -> dict[str, Any]:
+    """Replace stored-secret placeholders with version-bound `dbsecret:` references."""
+    out: dict[str, Any] = {}
+    for key, value in options.items():
+        if value == DB_SECRET_PLACEHOLDER:
+            out[key] = db_secret_ref(version_id, key)
+        else:
+            out[key] = deepcopy(value)
+    return out
+
+
+def assemble_config(
+    config: GeorgConfig,
+    overrides: Mapping[str, Any],
+    modules: Sequence[ModuleSnapshot] | None = None,
+) -> GeorgConfig:
+    """Build the effective configuration from TOML, DB overrides, and DB module configs.
+
+    When `modules` is None, behaves identically to `apply_overrides` (TOML inputs/outputs).
+    When `modules` is provided, active DB module rows replace `config.inputs` and
+    `config.outputs`, and any remaining `inputs.*`/`outputs.*` override keys are ignored.
+    """
+    if modules is None:
+        return apply_overrides(config, overrides)
+    module_overrides = {
+        k: v for k, v in overrides.items() if k.startswith("inputs.") or k.startswith("outputs.")
+    }
+    other_overrides = {k: v for k, v in overrides.items() if k not in module_overrides}
+    base = apply_overrides(config, other_overrides)
+    data = base.model_dump(mode="json")
+    data["inputs"] = [
+        {
+            "name": m.name,
+            "type": m.module_type,
+            "options": _materialize_options(m.options, m.version_id),
+            "version_id": m.version_id,
+        }
+        for m in modules
+        if m.kind == "input"
+    ]
+    data["outputs"] = [
+        {
+            "name": m.name,
+            "type": m.module_type,
+            "options": _materialize_options(m.options, m.version_id),
+            "renditions": list(m.renditions),
+            "transcript": m.transcript,
+            "version_id": m.version_id,
+        }
+        for m in modules
+        if m.kind == "output"
+    ]
+    try:
+        assembled = GeorgConfig.model_validate(data)
+    except ValueError as exc:
+        raise ConfigError(f"database module configs make the configuration invalid: {exc}") from exc
+    if not module_overrides:
+        return assembled
+    present_inputs = {m.name for m in assembled.inputs}
+    present_outputs = {m.name for m in assembled.outputs}
+    applicable = {
+        k: v
+        for k, v in module_overrides.items()
+        if (k.startswith("inputs.") and k.split(".")[1] in present_inputs)
+        or (k.startswith("outputs.") and k.split(".")[1] in present_outputs)
+    }
+    if not applicable:
+        return assembled
+    overridden = apply_overrides(assembled, applicable)
+    overridden_inputs = {k.split(".")[1] for k in applicable if k.startswith("inputs.")}
+    overridden_outputs = {k.split(".")[1] for k in applicable if k.startswith("outputs.")}
+    for inp in overridden.inputs:
+        if inp.name in overridden_inputs:
+            object.__setattr__(inp, "version_id", None)
+    for out in overridden.outputs:
+        if out.name in overridden_outputs:
+            object.__setattr__(out, "version_id", None)
+    return overridden
+
+
 def replace_config(target: GeorgConfig, source: GeorgConfig) -> None:
     """Copy `source`'s validated state into the shared `target` object.
 
@@ -106,6 +201,10 @@ def replace_config(target: GeorgConfig, source: GeorgConfig) -> None:
         object.__setattr__(target, name, getattr(source, name))
 
 
-def fingerprint(overrides: Mapping[str, Any]) -> str:
-    """Stable comparison value for a set of overrides."""
-    return json.dumps(overrides, sort_keys=True, separators=(",", ":"), default=str)
+def fingerprint(
+    overrides: Mapping[str, Any],
+    module_state: Sequence[tuple[int, int | None, bool, str | None]] | None = None,
+) -> str:
+    """Stable comparison value for overrides plus module configuration state."""
+    payload: Any = overrides if module_state is None else {"o": overrides, "m": list(module_state)}
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)

@@ -6,6 +6,7 @@
 | Alembic | Database schema migrations | MIT | Pulls in Mako (MIT) and MarkupSafe (BSD-3-Clause). |
 | FFmpeg | Audio/video processing, invoked as a subprocess | LGPL/GPL (distribution build) | The container image ships Debian's FFmpeg package; its source is available from Debian. Georg does not link to FFmpeg. |
 | paramiko | SFTP client for the `sftp` file-drop output | LGPL-2.1 | Used unmodified as a library, which LGPL permits from AGPL code; pulls in `cryptography` (Apache-2.0/BSD), `bcrypt` (Apache-2.0), `PyNaCl` (Apache-2.0), `invoke` (BSD). `LGPL` is on the allow-list in `scripts/check_licenses.py`. |
+| cryptography | AES-256-GCM encryption for database-stored module secrets (`georg.core.secrets`) | Apache-2.0 / BSD-3-Clause | Already pulled in by paramiko; declared directly because `georg.core.secrets` imports it. |
 | FastAPI, Starlette | Web framework for the review UI (`georg.web`) | MIT | Starlette's `FileResponse` serves artifacts with HTTP Range support. Pulls in pydantic (MIT), annotated-doc (MIT), typing-inspection (MIT), and opentelemetry-api (Apache-2.0). |
 | Jinja2 | Server-rendered HTML templates | BSD-3-Clause | Pulls in MarkupSafe (BSD-3-Clause). |
 | uvicorn | ASGI server for `georg web` | BSD-3-Clause | Pulls in click (BSD-3-Clause). |

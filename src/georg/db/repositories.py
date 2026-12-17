@@ -10,7 +10,7 @@ import json
 import uuid
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any, NamedTuple
 
 from sqlalchemy import func, select
@@ -31,12 +31,16 @@ from georg.core.types import (
 from georg.db.models import (
     ARTIFACT_KINDS,
     INSTANCE_STATES,
+    MODULE_KINDS,
+    MODULE_VERSION_SOURCES,
     USER_ROLES,
     ActivityEvent,
     Approval,
     Artifact,
     AuditLog,
     InstanceIdentity,
+    ModuleConfig,
+    ModuleConfigVersion,
     Publication,
     Sermon,
     SermonRevision,
@@ -112,6 +116,16 @@ class IdentityRepository:
             raise RepositoryError(f"unknown instance state {state!r}")
         self._row().state = state
         self.session.flush()
+
+    def modules_seeded_at(self) -> datetime | None:
+        return self.session.scalar(select(InstanceIdentity.modules_seeded_at).limit(1))
+
+    def mark_modules_seeded(self, at: datetime | None = None) -> datetime:
+        row = self._row()
+        when = at or utcnow()
+        row.modules_seeded_at = when
+        self.session.flush()
+        return when
 
 
 class UserRepository:
@@ -342,6 +356,211 @@ class SettingsRepository:
         self.session.delete(row)
         self.session.flush()
         return True
+
+
+class ModuleConfigRepository:
+    """Versioned input/output module configurations and their immutable history."""
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def get(self, module_id: int) -> ModuleConfig:
+        return _get(self.session, ModuleConfig, module_id)
+
+    def get_version(self, version_id: int) -> ModuleConfigVersion:
+        return _get(self.session, ModuleConfigVersion, version_id)
+
+    def by_name(self, kind: str, name: str) -> ModuleConfig | None:
+        stmt = select(ModuleConfig).where(ModuleConfig.kind == kind, ModuleConfig.name == name)
+        return self.session.scalars(stmt).one_or_none()
+
+    def list_all(
+        self, *, kind: str | None = None, include_deleted: bool = False
+    ) -> Sequence[ModuleConfig]:
+        stmt = select(ModuleConfig)
+        if kind is not None:
+            stmt = stmt.where(ModuleConfig.kind == kind)
+        if not include_deleted:
+            stmt = stmt.where(ModuleConfig.deleted_at.is_(None))
+        stmt = stmt.order_by(ModuleConfig.kind, ModuleConfig.position, ModuleConfig.id)
+        return self.session.scalars(stmt).all()
+
+    def list_active(
+        self, *, kind: str | None = None
+    ) -> list[tuple[ModuleConfig, ModuleConfigVersion]]:
+        """Enabled, non-deleted modules paired with their current version, in order."""
+        stmt = (
+            select(ModuleConfig, ModuleConfigVersion)
+            .join(ModuleConfigVersion, ModuleConfig.current_version_id == ModuleConfigVersion.id)
+            .where(ModuleConfig.deleted_at.is_(None), ModuleConfig.enabled.is_(True))
+        )
+        if kind is not None:
+            stmt = stmt.where(ModuleConfig.kind == kind)
+        stmt = stmt.order_by(ModuleConfig.kind, ModuleConfig.position, ModuleConfig.id)
+        return [(row[0], row[1]) for row in self.session.execute(stmt).all()]
+
+    def current_version(self, module_id: int) -> ModuleConfigVersion:
+        module = self.get(module_id)
+        if module.current_version_id is None:
+            raise NotFoundError(f"ModuleConfig {module_id} has no current version")
+        return self.get_version(module.current_version_id)
+
+    def versions(self, module_id: int) -> Sequence[ModuleConfigVersion]:
+        stmt = (
+            select(ModuleConfigVersion)
+            .where(ModuleConfigVersion.module_config_id == module_id)
+            .order_by(ModuleConfigVersion.number.desc())
+        )
+        return self.session.scalars(stmt).all()
+
+    def next_version_number(self, module_id: int) -> int:
+        highest = self.session.scalar(
+            select(func.max(ModuleConfigVersion.number)).where(
+                ModuleConfigVersion.module_config_id == module_id
+            )
+        )
+        return (highest or 0) + 1
+
+    def create(
+        self,
+        kind: str,
+        name: str,
+        module_type: str,
+        *,
+        options: Mapping[str, Any],
+        renditions: Sequence[str] = (),
+        transcript: bool = False,
+        secrets_ciphertext: bytes | None = None,
+        source: str = "ui",
+        created_by: int | None = None,
+        enabled: bool = True,
+        position: int | None = None,
+    ) -> tuple[ModuleConfig, ModuleConfigVersion]:
+        if kind not in MODULE_KINDS:
+            raise RepositoryError(f"unknown module kind {kind!r}")
+        if source not in MODULE_VERSION_SOURCES:
+            raise RepositoryError(f"unknown version source {source!r}")
+        if position is None:
+            max_pos = self.session.scalar(
+                select(func.max(ModuleConfig.position)).where(ModuleConfig.kind == kind)
+            )
+            position = 0 if max_pos is None else max_pos + 1
+        module = ModuleConfig(
+            kind=kind,
+            name=name,
+            module_type=module_type,
+            enabled=enabled,
+            position=position,
+        )
+        self.session.add(module)
+        self.session.flush()
+        version = ModuleConfigVersion(
+            module_config_id=module.id,
+            number=1,
+            renditions=list(renditions),
+            transcript=transcript,
+            options=dict(options),
+            secrets_ciphertext=secrets_ciphertext,
+            source=source,
+            created_by=created_by,
+        )
+        self.session.add(version)
+        self.session.flush()
+        module.current_version_id = version.id
+        self.session.flush()
+        return module, version
+
+    def add_version(
+        self,
+        module_id: int,
+        *,
+        options: Mapping[str, Any],
+        renditions: Sequence[str] = (),
+        transcript: bool = False,
+        secrets_ciphertext: bytes | None = None,
+        source: str = "ui",
+        created_by: int | None = None,
+        restored_from_version_id: int | None = None,
+        undelete: bool = False,
+    ) -> ModuleConfigVersion:
+        if source not in MODULE_VERSION_SOURCES:
+            raise RepositoryError(f"unknown version source {source!r}")
+        module = self.get(module_id)
+        number = self.next_version_number(module_id)
+        version = ModuleConfigVersion(
+            module_config_id=module_id,
+            number=number,
+            renditions=list(renditions),
+            transcript=transcript,
+            options=dict(options),
+            secrets_ciphertext=secrets_ciphertext,
+            source=source,
+            restored_from_version_id=restored_from_version_id,
+            created_by=created_by,
+        )
+        self.session.add(version)
+        self.session.flush()
+        module.current_version_id = version.id
+        module.updated_at = utcnow()
+        if undelete and module.deleted_at is not None:
+            module.deleted_at = None
+        self.session.flush()
+        return version
+
+    def set_enabled(self, module_id: int, enabled: bool) -> ModuleConfig:
+        module = self.get(module_id)
+        module.enabled = enabled
+        module.updated_at = utcnow()
+        self.session.flush()
+        return module
+
+    def soft_delete(self, module_id: int) -> ModuleConfig:
+        module = self.get(module_id)
+        now = utcnow()
+        module.deleted_at = now
+        module.enabled = False
+        module.updated_at = now
+        self.session.flush()
+        return module
+
+    def stamp_worked(
+        self,
+        version_id: int,
+        *,
+        at: datetime | None = None,
+        min_age: timedelta | None = None,
+    ) -> bool:
+        """Record that `version_id` succeeded in a real operation.
+
+        When `min_age` is set (e.g. 10 minutes for input discovery polls), skip the
+        write if `last_worked_at` is already newer than `at - min_age`. Returns True
+        when the row was updated.
+        """
+        version = self.session.get(ModuleConfigVersion, version_id)
+        if version is None:
+            return False
+        when = at or utcnow()
+        if version.last_worked_at is not None:
+            if when <= version.last_worked_at:
+                return False
+            if min_age is not None and (when - version.last_worked_at) < min_age:
+                return False
+        version.last_worked_at = when
+        self.session.flush()
+        return True
+
+    def fingerprint_state(self) -> list[tuple[int, int | None, bool, str | None]]:
+        """Compact snapshot of module config state for reload detection."""
+        stmt = select(
+            ModuleConfig.id,
+            ModuleConfig.current_version_id,
+            ModuleConfig.enabled,
+            ModuleConfig.deleted_at,
+        ).order_by(ModuleConfig.id)
+        return [
+            (row[0], row[1], row[2], row[3].isoformat() if row[3] is not None else None)
+            for row in self.session.execute(stmt).all()
+        ]
 
 
 class ServiceRepository:

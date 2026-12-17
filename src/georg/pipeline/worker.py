@@ -13,9 +13,10 @@ from typing import Any
 from sqlalchemy import Engine
 
 from georg.core.config import GeorgConfig
-from georg.core.settings import apply_overrides, fingerprint, replace_config
+from georg.core.settings import replace_config
 from georg.db.engine import session_factory
-from georg.db.repositories import ActivityRepository, ServiceRepository, SettingsRepository
+from georg.db.module_store import load_effective_config_if_changed
+from georg.db.repositories import ActivityRepository, ServiceRepository
 from georg.idle import IdleWatchdog
 from georg.jobs.queue import JobQueue, LeasedJob, LeaseLostError
 from georg.notify import SmtpFactory, notify_job_failed, notify_review
@@ -89,6 +90,8 @@ class Worker:
         self.config = config
         self._file_config = config.model_copy(deep=True)
         self.sessions = session_factory(engine)
+        self._readers = session_factory(engine, immediate=False)
+        self._modules_seeded = False
         self.queue = queue or JobQueue(engine)
         self.worker_id = worker_id or f"{socket.gethostname()}:{os.getpid()}"
         self._processors = processors
@@ -121,14 +124,19 @@ class Worker:
         }
 
     def refresh_settings(self) -> None:
-        """Apply current database overrides before building modules or running a job."""
-        with self.sessions() as session:
-            overrides = SettingsRepository(session).values()
-        current = fingerprint(overrides)
-        if current == self._settings_fingerprint:
+        """Apply current DB overrides and module configs before building modules or jobs."""
+        changed = load_effective_config_if_changed(
+            self._file_config,
+            self._readers,
+            current_fingerprint=self._settings_fingerprint,
+            seed=not self._modules_seeded,
+        )
+        self._modules_seeded = True
+        if changed is None:
             return
+        effective, current = changed
         first = self._settings_fingerprint is None
-        replace_config(self.config, apply_overrides(self._file_config, overrides))
+        replace_config(self.config, effective)
         self._settings_fingerprint = current
         if not first and not self._processors_injected:
             self._processors = None

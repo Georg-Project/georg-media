@@ -15,6 +15,8 @@ from types import UnionType
 from typing import Any, Final, Literal, Union, get_args, get_origin
 
 from georg.core.config import SECRET_PREFIX, GeorgConfig
+from georg.core.errors import ConfigError
+from georg.core.secrets import DB_SECRET_PREFIX, SecretResolver, is_db_secret_ref
 from georg.core.settings import value_at_data
 from georg.db.engine import DB_FILENAME
 
@@ -71,6 +73,8 @@ def mask(value: Any, key: str = "") -> Any:
     """`value` with every env reference described and every secret-looking key hidden."""
     if isinstance(value, str) and value.startswith(SECRET_PREFIX):
         return env_reference(value)
+    if isinstance(value, str) and value.startswith(DB_SECRET_PREFIX):
+        return "stored in Georg"
     if isinstance(value, Mapping):
         return {k: mask(v, str(k)) for k, v in value.items()}
     if isinstance(value, list | tuple):
@@ -83,11 +87,13 @@ def mask(value: Any, key: str = "") -> Any:
 
 
 def _is_reference(value: object) -> bool:
-    return isinstance(value, str) and value.startswith(SECRET_PREFIX)
+    return isinstance(value, str) and (
+        value.startswith(SECRET_PREFIX) or value.startswith(DB_SECRET_PREFIX)
+    )
 
 
-def secret_values(config: GeorgConfig) -> list[str]:
-    """Every value `mask` hides: resolved env references and secret-looking literals.
+def secret_values(config: GeorgConfig, *, resolver: SecretResolver | None = None) -> list[str]:
+    """Every value `mask` hides: resolved env/DB references and secret-looking literals.
     Used to redact connection check messages."""
 
     def walk(value: Any, key: str) -> Iterator[str]:
@@ -96,6 +102,14 @@ def secret_values(config: GeorgConfig) -> list[str]:
                 resolved = os.environ.get(value.removeprefix(SECRET_PREFIX))
                 if resolved:
                     yield resolved
+            elif is_db_secret_ref(value):
+                if resolver is not None:
+                    try:
+                        resolved = resolver(value)
+                    except ConfigError:
+                        resolved = ""
+                    if resolved:
+                        yield resolved
             elif SECRET_KEY.search(key):
                 yield value
         elif isinstance(value, Mapping):
@@ -395,14 +409,17 @@ def editable_settings(
     direct("discovery.start_date", "Discovery start date", "date", nullable=True)
     direct("processors.sermon_transcribe_pad_ms", "Sermon transcription padding (ms)", "int")
 
-    for input_config in file_data["inputs"]:
-        if input_config["type"] != "google_drive":
+    file_inputs_by_name = {i["name"]: i for i in file_data["inputs"]}
+    for effective_input in effective_data["inputs"]:
+        if effective_input["type"] != "google_drive":
             continue
         from georg.modules.inputs.google_drive import GoogleDriveInputOptions
 
-        name = input_config["name"]
-        effective_input = next(i for i in effective_data["inputs"] if i["name"] == name)
-        file_options = _scalar_options(GoogleDriveInputOptions, input_config["options"])
+        name = effective_input["name"]
+        file_input = file_inputs_by_name.get(name)
+        file_options = (
+            _scalar_options(GoogleDriveInputOptions, file_input["options"]) if file_input else {}
+        )
         effective_options = _scalar_options(GoogleDriveInputOptions, effective_input["options"])
         if "stable_minutes" in effective_options:
             value, kind, nullable = effective_options["stable_minutes"]
@@ -437,22 +454,24 @@ def editable_settings(
                 nullable=nullable,
             )
 
-    for file_output, effective_output in zip(
-        file_data["outputs"], effective_data["outputs"], strict=True
-    ):
-        if file_output["type"] != "wordpress":
+    file_outputs_by_name = {o["name"]: o for o in file_data["outputs"]}
+    for effective_output in effective_data["outputs"]:
+        if effective_output["type"] != "wordpress":
             continue
         from georg.modules.outputs.wordpress import WordPressOptions
 
-        name = file_output["name"]
+        name = effective_output["name"]
+        file_output = file_outputs_by_name.get(name)
         add(
             f"outputs.{name}.transcript",
             f"WordPress output {name}: include transcript",
             "bool",
             effective_output["transcript"],
-            file_output["transcript"],
+            file_output["transcript"] if file_output else effective_output["transcript"],
         )
-        file_options = _scalar_options(WordPressOptions, file_output["options"])
+        file_options = (
+            _scalar_options(WordPressOptions, file_output["options"]) if file_output else {}
+        )
         effective_options = _scalar_options(WordPressOptions, effective_output["options"])
         for option, (value, kind, nullable) in sorted(effective_options.items()):
             file_value = file_options.get(option, effective_options[option])[0]
