@@ -388,9 +388,9 @@ def editable_settings(
             advanced=advanced,
         )
 
-    direct("review.notify", "Review email recipients", "emails", advanced=False)
-    direct("review.preachers", "Always-offered preacher names", "strings", advanced=False)
-    direct("retention.days", "Retention days", "int", advanced=False)
+    direct("review.notify", "Review email recipients", "emails")
+    direct("review.preachers", "Always-offered preacher names", "strings")
+    direct("retention.days", "Retention days", "int")
     direct("idle_shutdown_minutes", "Idle power-off minutes", "int", nullable=True)
     direct("discovery.start_date", "Discovery start date", "date", nullable=True)
     direct("processors.sermon_transcribe_pad_ms", "Sermon transcription padding (ms)", "int")
@@ -451,7 +451,6 @@ def editable_settings(
             "bool",
             effective_output["transcript"],
             file_output["transcript"],
-            advanced=False,
         )
         file_options = _scalar_options(WordPressOptions, file_output["options"])
         effective_options = _scalar_options(WordPressOptions, effective_output["options"])
@@ -465,7 +464,7 @@ def editable_settings(
                 file_value,
                 nullable=nullable,
                 choices=("draft", "private", "publish") if option == "status" else (),
-                advanced=option != "status",
+                advanced=option not in ("status", "content_prefix", "filename"),
             )
 
     rendition_fields = ("channels", "sample_rate", "bitrate_kbps", "vbr_quality")
