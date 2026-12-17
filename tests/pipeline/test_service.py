@@ -652,16 +652,28 @@ def test_publish_records_activity_events(config: GeorgConfig, engine: Engine) ->
         SermonRepository(s).approve(revision_id, approved_by=user.id)
     bad = FakeOutput("website", {"sermon"}, fail=ModuleError("down", retryable=True))
     with pytest.raises(ModuleError):
-        publish_sermon(config, sessions, sermon_id, outputs=[bad])
+        publish_sermon(config, sessions, sermon_id, outputs=[bad], approver="Jane Reviewer")
     events = _events(engine)
     assert any(
         kind == "publish" and level == "error" and "Publish to website failed" in message
         for kind, level, message in events
     )
     bad.fail = None
-    publish_sermon(config, sessions, sermon_id, outputs=[bad])
+    publish_sermon(config, sessions, sermon_id, outputs=[bad], approver="Jane Reviewer")
+    conflict = FakeOutput(
+        "copy",
+        {"sermon"},
+        fail=PublicationConflictError("edited", fields=["title"]),
+    )
+    publish_sermon(config, sessions, sermon_id, outputs=[conflict], approver="Jane Reviewer")
     events = _events(engine)
     assert any(
         kind == "publish" and level == "info" and message == "Published to website"
         for kind, level, message in events
     )
+    with sessions() as s:
+        publish_events = [
+            event for event in ActivityRepository(s).recent(100) if event.kind == "publish"
+        ]
+    assert len(publish_events) == 3
+    assert all(event.detail.get("approver") == "Jane Reviewer" for event in publish_events)

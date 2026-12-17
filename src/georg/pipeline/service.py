@@ -670,6 +670,7 @@ def publish_sermon(
 
     statuses: dict[str, str] = {}
     errors: list[ModuleError] = []
+    actor_detail = {"approver": approver} if approver else {}
     for target in targets:
         missing = target.renditions - content.files.keys()
         if missing:
@@ -723,7 +724,12 @@ def publish_sermon(
                     "publish",
                     f"Publish to {target.name} paused: the website was edited; needs a decision",
                     service_id=content.service_id,
-                    detail={"sermon_id": sermon_id, "target": target.name, "error": str(exc)},
+                    detail={
+                        "sermon_id": sermon_id,
+                        "target": target.name,
+                        "error": str(exc),
+                        **actor_detail,
+                    },
                 )
             log.warning("sermon %d: %s", sermon_id, exc)
             continue
@@ -738,7 +744,7 @@ def publish_sermon(
                     f"Publish to {target.name} failed: {exc}",
                     level="error",
                     service_id=content.service_id,
-                    detail={"sermon_id": sermon_id, "target": target.name},
+                    detail={"sermon_id": sermon_id, "target": target.name, **actor_detail},
                 )
             continue
         with sessions.begin() as session:
@@ -751,6 +757,7 @@ def publish_sermon(
                     "sermon_id": sermon_id,
                     "target": target.name,
                     "url": ref.url or ref.external_id,
+                    **actor_detail,
                 },
             )
             if (vid := version_ids.get(target.name)) is not None:

@@ -1370,6 +1370,12 @@ def test_activity_page_lists_events_and_filters(env: Env) -> None:
         f"/sermons/{env.sermon_id}/approve",
         data={"csrf_token": token, "revision_id": str(env.revision_id), "note": ""},
     )
+    with session_factory(env.engine)() as s:
+        from georg.db.repositories import ActivityRepository
+
+        event = next(e for e in ActivityRepository(s).recent(10) if e.kind == "review")
+    assert event.message.startswith("rev approved revision")
+    assert event.detail["approver"] == "rev"
     html = env.client.get("/activity").text
     assert "<h1>Activity</h1>" in html
     assert "approved revision" in html
