@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Admin routes for managing versioned input/output configurations and history."""
 
+import asyncio
 from collections.abc import Callable
 from typing import Annotated, Any, Literal
 
@@ -75,13 +76,34 @@ def register_module_routes(
         except ConfigError:
             return False
 
+    def _validate_output_invariants(
+        name: str,
+        module_type: str,
+        options: dict[str, Any],
+        renditions: tuple[str, ...],
+        transcript: bool,
+    ) -> str | None:
+        candidate = OutputConfig(
+            name=name,
+            type=module_type,
+            options=dict(options),
+            renditions=renditions,
+            transcript=transcript,
+        )
+        try:
+            build_output(candidate, timezone=config.timezone, resolver=lambda _: "placeholder")
+        except Exception as exc:
+            return str(exc)
+        return None
+
     @app.get("/admin/inputs-outputs", response_class=HTMLResponse)
     def list_modules(request: Request, user: Admin) -> HTMLResponse:
         with readers() as session:
             repo = ModuleConfigRepository(session)
             inputs = []
             outputs = []
-            for mod in repo.list_all():
+            removed = []
+            for mod in repo.list_all(include_deleted=True):
                 ver = repo.current_version(mod.id)
                 all_vers = repo.versions(mod.id)
                 last_worked = ver.last_worked_at or next(
@@ -94,6 +116,8 @@ def register_module_routes(
                     "module_type": mod.module_type,
                     "type_label": _type_label(mod.kind, mod.module_type),
                     "enabled": mod.enabled,
+                    "deleted_at": mod.deleted_at,
+                    "version_id": ver.id,
                     "version_number": ver.number,
                     "version_count": len(all_vers),
                     "created_at": ver.created_at,
@@ -101,7 +125,9 @@ def register_module_routes(
                     "any_last_worked_at": last_worked,
                     "checkable": has_check(mod.kind, mod.module_type),
                 }
-                if mod.kind == "input":
+                if mod.deleted_at is not None:
+                    removed.append(row)
+                elif mod.kind == "input":
                     inputs.append(row)
                 else:
                     outputs.append(row)
@@ -111,6 +137,7 @@ def register_module_routes(
             {
                 "inputs": inputs,
                 "outputs": outputs,
+                "removed": removed,
                 "secrets_key_configured": _secrets_key_configured(),
                 "input_types": [(t, INPUT_TYPE_LABELS[t]) for t in UI_CREATABLE_INPUT_TYPES],
                 "output_types": [(t, OUTPUT_TYPE_LABELS[t]) for t in UI_CREATABLE_OUTPUT_TYPES],
@@ -222,6 +249,8 @@ def register_module_routes(
             )
 
         options, new_secrets, _, err = parse_form_options(module_type, form)
+        if not err and kind == "output":
+            err = _validate_output_invariants(name, module_type, options, renditions, transcript)
         if err:
             return _render_form(
                 request,
@@ -322,6 +351,8 @@ def register_module_routes(
         options, new_secrets, clear_secrets, err = parse_form_options(
             module_type, form, existing_options=prev_options
         )
+        if not err and kind == "output":
+            err = _validate_output_invariants(name, module_type, options, renditions, transcript)
         if err:
             return _render_form(
                 request,
@@ -431,7 +462,7 @@ def register_module_routes(
                 return CheckResult(False, "No test available.")
             return module.check()
 
-        result = run_check(check_fn)
+        result = await asyncio.to_thread(run_check, check_fn)
         # Redact any newly submitted (unsaved) secrets too.
         extra_secrets = [v for v in new_secrets.values() if v]
         if extra_secrets:
@@ -537,6 +568,9 @@ def register_module_routes(
                 mod = repo.get(module_id)
                 target = repo.get_version(version_id)
                 new_ver = restore_module_version(session, module_id, version_id, created_by=user.id)
+                if mod.deleted_at is not None:
+                    mod.deleted_at = None
+                    mod.enabled = True
                 audit(
                     session,
                     user,

@@ -76,4 +76,38 @@
   <h2 id="s-outputs">Outputs</h2>
   {{ module_table(outputs, "output", output_types) }}
 </section>
+
+{% if removed %}
+<details>
+  <summary>Removed inputs &amp; outputs ({{ removed | length }})</summary>
+  <table class="settings">
+    <thead>
+      <tr>
+        <th>Name</th>
+        <th>Kind</th>
+        <th>Type</th>
+        <th>Last version</th>
+        <th>Actions</th>
+      </tr>
+    </thead>
+    <tbody>
+    {% for m in removed %}
+      <tr>
+        <th scope="row"><code>{{ m.name }}</code></th>
+        <td>{{ m.kind }}</td>
+        <td>{{ m.type_label }}</td>
+        <td>v{{ m.version_number }} <span class="hint">({{ m.version_count }} saved)</span></td>
+        <td>
+          <a href="/admin/inputs-outputs/{{ m.id }}/history" class="small">History</a>
+          <form method="post" action="/admin/inputs-outputs/{{ m.id }}/restore/{{ m.version_id }}" class="inline">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="small">Restore</button>
+          </form>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</details>
+{% endif %}
 {% endblock %}
