@@ -30,7 +30,9 @@ class CurrentUser:
 
     @property
     def actor_name(self) -> str:
-        """The name outputs record for this user's publish action."""
+        """The display name outputs record, qualified by the unique username."""
+        if self.display_name and self.display_name != self.username:
+            return f"{self.display_name} ({self.username})"
         return self.display_name or self.username
 
     @property

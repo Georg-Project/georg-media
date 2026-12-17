@@ -242,9 +242,10 @@ def test_callback_keeps_the_wordpress_display_name(client: TestClient) -> None:
     assert session["wordpress_display_name"] == "The Editor"
 
 
-def test_actor_name_prefers_the_wordpress_display_name() -> None:
+def test_actor_name_qualifies_the_wordpress_display_name() -> None:
     user = CurrentUser(1, "editor", "reviewer", display_name="The Editor")
-    assert user.actor_name == "The Editor"
+    assert user.actor_name == "The Editor (editor)"
+    assert CurrentUser(1, "editor", "reviewer", display_name="editor").actor_name == "editor"
     assert CurrentUser(1, "editor", "reviewer").actor_name == "editor"
 
 

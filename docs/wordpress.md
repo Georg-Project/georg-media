@@ -153,8 +153,9 @@ a multipart body, so it could not be hashed.)
 
 ## Recording who approved an update
 
-Georg sends optional `approver` in the JSON body of the sermon `PUT`: the display name or
-username of the person who approved or started the publish. Because it is in the raw JSON
+Georg sends optional `approver` in the JSON body of the sermon `PUT`: the display name of
+the person who approved or started the publish, qualified by their unique username
+(`Jane Example (jane)`) when those differ. Because it is in the raw JSON
 body, the body's SHA-256 in the signed canonical string covers it; changing it invalidates
 the signature. A retried job keeps the payload's original approver while signing each HTTP
 attempt afresh.
