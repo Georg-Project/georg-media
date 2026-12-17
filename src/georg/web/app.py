@@ -838,15 +838,20 @@ def create_app(
         return None
 
     def publish_payload(
-        session: Session, sermon_id: int, approver: str | None = None
+        session: Session,
+        sermon_id: int,
+        approver: str | None = None,
+        revision_id: int | None = None,
     ) -> dict[str, Any] | None:
         """The publish job for an approval: every output. A website that already holds the
         sermon gets only the fields changed since it last accepted a revision, and refuses
         fields edited there (a conflict, resolved through "Update website…")."""
         payload: dict[str, Any] = {"sermon_id": sermon_id}
-        revision = SermonRepository(session).current_revision(sermon_id)
-        if revision is not None:
-            payload["revision_id"] = revision.id
+        if revision_id is None:
+            revision = SermonRepository(session).current_revision(sermon_id)
+            revision_id = revision.id if revision is not None else None
+        if revision_id is not None:
+            payload["revision_id"] = revision_id
         if approver:
             payload["approver"] = approver
         return payload
@@ -1105,7 +1110,9 @@ def create_app(
                         "approver": user.actor_name,
                     },
                 )
-                payload = publish_payload(session, sermon_id, approver=user.actor_name)
+                payload = publish_payload(
+                    session, sermon_id, approver=user.actor_name, revision_id=revision_id
+                )
         except NotCurrentRevisionError:
             _flash(request, "A newer revision exists; review it before approving.", "error")
             return _redirect(f"/sermons/{sermon_id}")
@@ -1153,7 +1160,9 @@ def create_app(
             _flash(request, "Approve the current revision before publishing.", "error")
             return _redirect(f"/sermons/{sermon_id}")
         if not website:
-            payload = publish_payload(session, sermon_id, approver=user.actor_name)
+            payload = publish_payload(
+                session, sermon_id, approver=user.actor_name, revision_id=current.id
+            )
         elif website not in {o.name for o in config.outputs if o.type == "wordpress"}:
             raise NotFoundError(f"no website output {website!r}")
         elif decision == "overwrite" and confirm != "yes":
