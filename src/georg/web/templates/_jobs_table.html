@@ -2,17 +2,17 @@
 {% if jobs %}
 <div class="scroll">
 <table>
-  <thead><tr><th scope="col">#</th><th scope="col">Kind</th><th scope="col">Payload</th><th scope="col">Status</th><th scope="col">Attempts</th><th scope="col">Created</th><th scope="col">Last error</th></tr></thead>
+  <thead><tr><th scope="col">#</th><th scope="col">Job</th><th scope="col">Status</th><th scope="col">Attempts</th><th scope="col">Created</th><th scope="col">Last error</th><th scope="col">Payload</th></tr></thead>
   <tbody>
-  {% for job in jobs %}
+  {% for row in jobs %}
     <tr>
-      <td>{{ job.id }}</td>
-      <td>{{ job.kind }}</td>
-      <td><code>{{ job.payload | tojson }}</code></td>
-      <td><span class="badge {{ job.status }}">{{ job.status }}</span></td>
-      <td>{{ job.attempts }}/{{ job.max_attempts }}</td>
-      <td class="nowrap">{{ job.created_at.strftime("%Y-%m-%d %H:%M") }} UTC</td>
-      <td>{% if job.last_error %}<pre class="error">{{ job.last_error }}</pre>{% endif %}</td>
+      <td>{{ row.job.id }}</td>
+      <td>{{ row.label }}</td>
+      <td><span class="badge {{ row.job.status }}">{{ row.job.status }}</span></td>
+      <td>{{ row.job.attempts }}/{{ row.job.max_attempts }}</td>
+      <td class="nowrap">{{ row.job.created_at.strftime("%Y-%m-%d %H:%M") }} UTC</td>
+      <td>{% if row.job.last_error %}<pre class="error">{{ row.job.last_error }}</pre>{% endif %}</td>
+      <td><details class="mono"><summary>details</summary><code>{{ row.job.payload | tojson }}</code></details></td>
     </tr>
   {% endfor %}
   </tbody>

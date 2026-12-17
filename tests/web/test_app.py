@@ -629,7 +629,9 @@ def test_jobs_page_and_discover(env: Env) -> None:
     assert "Checking for new recordings" in response.text
     env.client.post("/activity/discover", data={"csrf_token": token})
     assert _jobs(env, "discover") == [{}]
-    assert "discover" in env.client.get("/activity/queue").text
+    html = env.client.get("/activity/queue").text
+    assert "Checking for new recordings" in html
+    assert "<summary>details</summary>" in html
 
 
 def test_htmx_is_served_locally(env: Env) -> None:

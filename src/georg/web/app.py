@@ -738,33 +738,13 @@ def create_app(
         )
         running: list[dict[str, Any]] = []
         for job in [j for st in ACTIVE_STATUSES for j in queue.list(status=st)]:
-            service_id = job.payload.get("service_id")
-            sermons = SermonRepository(session)
-            if not isinstance(service_id, int):
-                try:
-                    if isinstance(job.payload.get("sermon_id"), int):
-                        service_id = sermons.get(job.payload["sermon_id"]).service_id
-                    elif isinstance(job.payload.get("revision_id"), int):
-                        revision = sermons.revision(job.payload["revision_id"])
-                        service_id = sermons.get(revision.sermon_id).service_id
-                except NotFoundError:
-                    service_id = None
-            title = None
-            summary = None
-            if isinstance(service_id, int):
-                try:
-                    svc = ServiceRepository(session).get(service_id)
-                    title = svc.title or svc.source_ref
-                    if job.kind == PROCESS:
-                        summary = svc.status_summary
-                except NotFoundError:
-                    pass
+            service = job_service(session, job)
             running.append(
                 {
                     "kind": job.kind,
                     "status": job.status,
-                    "title": title,
-                    "summary": summary,
+                    "title": (service.title or service.source_ref) if service else None,
+                    "summary": service.status_summary if service and job.kind == PROCESS else None,
                     "attempts": job.attempts,
                     "id": job.id,
                 }
@@ -1171,10 +1151,50 @@ def create_app(
 
     # --- activity ---------------------------------------------------------------------
 
-    def jobs_context() -> dict[str, Any]:
+    JOB_LABELS: Final = {
+        "process": "Processing",
+        "render": "Rendering audio",
+        "publish": "Publishing",
+        "discover": "Checking for new recordings",
+        "cleanup": "Retention cleanup",
+        "notify": "Sending review email",
+    }
+
+    def job_service(session: Session, job: JobInfo) -> Service | None:
+        """The service a job works on, from its service, sermon or revision payload id."""
+        service_id = job.payload.get("service_id")
+        sermons = SermonRepository(session)
+        if not isinstance(service_id, int):
+            try:
+                if isinstance(job.payload.get("sermon_id"), int):
+                    service_id = sermons.get(job.payload["sermon_id"]).service_id
+                elif isinstance(job.payload.get("revision_id"), int):
+                    revision = sermons.revision(job.payload["revision_id"])
+                    service_id = sermons.get(revision.sermon_id).service_id
+            except NotFoundError:
+                return None
+        if not isinstance(service_id, int):
+            return None
+        try:
+            return ServiceRepository(session).get(service_id)
+        except NotFoundError:
+            return None
+
+    def job_label(session: Session, job: JobInfo) -> str:
+        """The friendly one-liner for a job, e.g. "Processing — Baptism of Our Lord"."""
+        label = JOB_LABELS.get(job.kind, job.kind)
+        service = job_service(session, job)
+        if service is not None:
+            label += f" — {service.title or service.source_ref}"
+        return label
+
+    def jobs_context(session: Session) -> dict[str, Any]:
         jobs = [j for s in (*ACTIVE_STATUSES, "failed") for j in queue.list(status=s)]
         jobs.sort(key=lambda j: j.id, reverse=True)
-        return {"jobs": jobs, "discovering": bool(active_jobs(DISCOVER))}
+        return {
+            "jobs": [{"job": j, "label": job_label(session, j)} for j in jobs],
+            "discovering": bool(active_jobs(DISCOVER)),
+        }
 
     ACTIVITY_KINDS: Final = (
         "discovery",
@@ -1278,7 +1298,7 @@ def create_app(
         if kind not in ACTIVITY_KINDS:
             kind = None
         context = {
-            **jobs_context(),
+            **jobs_context(session),
             "events": activity_events(session, kind, errors, include_audit=user.is_admin),
             "kinds": ACTIVITY_KINDS,
             "kind": kind,
@@ -1287,8 +1307,8 @@ def create_app(
         return render(request, "activity.html", context, user=user)
 
     @app.get("/activity/queue", response_class=HTMLResponse)
-    def activity_queue(request: Request, user: User) -> HTMLResponse:
-        return render(request, "_jobs_table.html", jobs_context(), user=user)
+    def activity_queue(request: Request, user: User, session: DB) -> HTMLResponse:
+        return render(request, "_jobs_table.html", jobs_context(session), user=user)
 
     @app.get("/jobs")
     def jobs_redirect(request: Request) -> Response:
