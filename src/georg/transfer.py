@@ -491,7 +491,11 @@ def resume(
         publications = session.scalars(stmt).all()
         pubs = [(p.target_name, p.publication_key) for p in publications]
 
-    configured = {o.name: o for o in config.outputs}
+    from georg.db.module_store import load_effective_config, make_secret_resolver
+
+    effective, _ = load_effective_config(config, sessions, seed=False)
+    resolver = make_secret_resolver(sessions)
+    configured = {o.name: o for o in effective.outputs}
     report = ResumeReport(state=state, resumed=False, checked=len(pubs))
     for target_name, key in pubs:
         target = (targets or {}).get(target_name)
@@ -500,7 +504,7 @@ def resume(
             if output_config is None:
                 report.unverifiable.append(f"{target_name}: {key} (target not configured)")
                 continue
-            target = build_output(output_config, timezone=config.timezone)
+            target = build_output(output_config, timezone=effective.timezone, resolver=resolver)
         try:
             existing = target.find_existing(key)
         except Exception as exc:
