@@ -27,9 +27,13 @@ from georg import __version__
 from georg.core.checks import CheckResult, ConnectionCheck
 from georg.core.config import GeorgConfig
 from georg.core.errors import ConfigError
-from georg.core.settings import apply_overrides, replace_config, value_at
+from georg.core.settings import apply_overrides, assemble_config, replace_config, value_at
 from georg.db.models import USER_ROLES
-from georg.db.module_store import load_effective_config, make_secret_resolver
+from georg.db.module_store import (
+    active_module_snapshots,
+    load_effective_config,
+    make_secret_resolver,
+)
 from georg.db.repositories import AuditRepository, SettingsRepository, UserRepository
 from georg.db.types import utcnow
 from georg.jobs.queue import JobQueue
@@ -641,8 +645,10 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
         proposed[key] = value
         if (companion := rendition_rate_companion(key, value)) is not None:
             proposed[companion[0]] = companion[1]
+        with readers() as session:
+            modules = active_module_snapshots(session)
         try:
-            candidate = apply_overrides(file_config, proposed)
+            candidate = assemble_config(file_config, proposed, modules)
             validate_module_setting(candidate, key)
         except Exception as exc:
             message = str(exc)
