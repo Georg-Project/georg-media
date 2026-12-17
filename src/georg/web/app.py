@@ -803,7 +803,7 @@ def create_app(
         show_all: Annotated[bool, Query(alias="all")] = False,
         attention_only: Annotated[bool, Query(alias="attention")] = False,
     ) -> HTMLResponse:
-        found = ServiceRepository(session).newest_first(limit=200)
+        found = ServiceRepository(session).newest_first(None if attention_only else 200)
         status = statuses(session, found)
         same_date = same_date_posts(session, found)
         recent = utcnow() - timedelta(days=RECENT_DAYS)

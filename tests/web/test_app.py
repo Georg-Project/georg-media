@@ -24,6 +24,7 @@ from georg.core.types import (
     SourcePart,
 )
 from georg.db.engine import session_factory
+from georg.db.models import Service
 from georg.db.repositories import (
     ArtifactRepository,
     PublicationRepository,
@@ -35,7 +36,12 @@ from georg.db.types import utcnow
 from georg.jobs.queue import JobQueue
 from georg.storage.local import LocalStore
 from georg.web import create_app
-from georg.web.app import _church_year_start, _configured_zone, _first_sunday_in_advent
+from georg.web.app import (
+    _church_year_start,
+    _configured_zone,
+    _first_sunday_in_advent,
+    _is_in_current_church_year,
+)
 from georg.web.auth import hash_password
 
 PASSWORD = "correct horse battery"
@@ -1344,6 +1350,9 @@ def test_church_year_starts_on_advent_1() -> None:
     assert _church_year_start(date(2026, 11, 20)) == date(2025, 11, 30)
     assert _church_year_start(date(2026, 11, 29)) == date(2026, 11, 29)
     assert _church_year_start(date(2026, 11, 28)) == date(2025, 11, 30)
+    assert _is_in_current_church_year(date(2026, 12, 17), date(2026, 12, 17))
+    assert not _is_in_current_church_year(date(2026, 12, 18), date(2026, 12, 17))
+    assert not _is_in_current_church_year(date(2027, 1, 1), date(2026, 12, 17))
 
 
 def test_dashboard_shows_cards_recent_services_and_processing(env: Env) -> None:
@@ -1370,6 +1379,25 @@ def test_services_attention_filter_is_obvious_and_only_shows_attention(env: Env)
     assert "Only services needing attention" in html
     assert 'href="/services">Show the full services list</a>' in html
     assert f'data-status="{env.service_id}">Needs review<' in html
+
+
+def test_attention_filter_includes_matches_beyond_the_normal_limit(env: Env) -> None:
+    base = date(2026, 11, 2)
+    with session_factory(env.engine).begin() as s:
+        s.add_all(
+            Service(
+                source_type="local_folder",
+                source_ref=f"filler-{n}",
+                title=f"Filler {n}",
+                service_date=base + timedelta(days=n),
+                status_summary="Published",
+            )
+            for n in range(200)
+        )
+    _login(env)
+    html = env.client.get("/services?attention=1").text
+    assert f'data-status="{env.service_id}">Needs review<' in html
+    assert "Filler" not in html
 
 
 def test_dashboard_hides_health_from_non_admins(env: Env) -> None:
