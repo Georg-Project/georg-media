@@ -43,7 +43,10 @@ UI_CREATABLE_OUTPUT_TYPES: Final[tuple[str, ...]] = (
 )
 
 READ_ONLY_FIELDS: Final[dict[str, frozenset[str]]] = {
-    "local_folder": frozenset({"root"}),
+    "local_folder": frozenset({"root", "glob"}),
+    "google_drive": frozenset({"credentials_file"}),
+    "google_drive_upload": frozenset({"credentials_file"}),
+    "sftp": frozenset({"key_path", "known_hosts"}),
 }
 
 TEXTAREA_SECRET_FIELDS: Final[frozenset[str]] = frozenset({"credentials_json", "private_key"})
@@ -253,7 +256,11 @@ def parse_form_options(
             continue
 
         field_key = f"opt_{spec.name}"
+        present = field_key in form
         raw = str(form.get(field_key, "")).strip()
+
+        if raw.startswith("dbsecret:"):
+            return {}, {}, [], f"{spec.label} cannot contain a database secret reference."
 
         if spec.is_secret:
             clear_flag = bool(form.get(f"clear_{spec.name}"))
@@ -295,6 +302,8 @@ def parse_form_options(
         elif not raw:
             if spec.nullable:
                 options[spec.name] = None
+            elif present and spec.kind == "text" and isinstance(spec.default, str):
+                options[spec.name] = ""
             elif not spec.required:
                 options[spec.name] = spec.default
             else:
@@ -355,9 +364,13 @@ def build_candidate_for_test(
 
     def candidate_resolver(value: str) -> str:
         if value.startswith("dbsecret:"):
-            _, _, field = value.removeprefix("dbsecret:").partition(":")
+            vid_str, _, field = value.removeprefix("dbsecret:").partition(":")
             if field in new_secrets:
                 return new_secrets[field]
+            if existing_version_id is not None and vid_str == str(existing_version_id):
+                if base_resolver is not None:
+                    return base_resolver(value)
+            raise ValueError("cannot resolve secret from another module version")
         if base_resolver is not None:
             return base_resolver(value)
         return resolve_secret(value)
