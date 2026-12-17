@@ -1396,3 +1396,27 @@ def test_failed_events_stand_out_on_the_activity_page(env: Env) -> None:
     assert 'class="event-error"' in html
     assert "Publish to website failed: down" in env.client.get("/activity?errors=on").text
     assert "Publish to website failed" not in env.client.get("/activity?kind=review").text
+
+
+def test_activity_hides_audit_entries_from_non_admins(env: Env) -> None:
+    with session_factory(env.engine).begin() as s:
+        from georg.db.repositories import AuditRepository
+
+        AuditRepository(s).add(1, "user.role", "rev", {"old": "viewer", "new": "reviewer"})
+    _login(env, "rev")
+    assert "Role changed for rev" not in env.client.get("/activity").text
+    assert "Role changed for rev" not in env.client.get("/activity?kind=users").text
+    _login(env, "root")
+    assert "Role changed for rev" in env.client.get("/activity").text
+    assert "Role changed for rev" in env.client.get("/activity?kind=users").text
+    assert "Role changed for rev" not in env.client.get("/activity?kind=discovery").text
+
+
+def test_dashboard_names_the_service_of_render_and_publish_jobs(env: Env) -> None:
+    _login(env)
+    env.queue.enqueue("render", {"revision_id": env.revision_id})
+    env.queue.enqueue("publish", {"sermon_id": env.sermon_id})
+    html = env.client.get("/").text
+    assert html.count("SPX 11.01.26") >= 2  # recent services plus both jobs
+    processing = html[html.index("Processing") : html.index("Recent services")]
+    assert processing.count("SPX 11.01.26") == 2

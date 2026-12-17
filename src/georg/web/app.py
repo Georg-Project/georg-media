@@ -739,11 +739,24 @@ def create_app(
         running: list[dict[str, Any]] = []
         for job in [j for st in ACTIVE_STATUSES for j in queue.list(status=st)]:
             service_id = job.payload.get("service_id")
+            sermons = SermonRepository(session)
+            if not isinstance(service_id, int):
+                try:
+                    if isinstance(job.payload.get("sermon_id"), int):
+                        service_id = sermons.get(job.payload["sermon_id"]).service_id
+                    elif isinstance(job.payload.get("revision_id"), int):
+                        revision = sermons.revision(job.payload["revision_id"])
+                        service_id = sermons.get(revision.sermon_id).service_id
+                except NotFoundError:
+                    service_id = None
             title = None
+            summary = None
             if isinstance(service_id, int):
                 try:
                     svc = ServiceRepository(session).get(service_id)
                     title = svc.title or svc.source_ref
+                    if job.kind == PROCESS:
+                        summary = svc.status_summary
                 except NotFoundError:
                     pass
             running.append(
@@ -751,11 +764,7 @@ def create_app(
                     "kind": job.kind,
                     "status": job.status,
                     "title": title,
-                    "summary": (
-                        ServiceRepository(session).get(service_id).status_summary
-                        if isinstance(service_id, int) and job.kind == PROCESS
-                        else None
-                    ),
+                    "summary": summary,
                     "attempts": job.attempts,
                     "id": job.id,
                 }
@@ -1213,6 +1222,8 @@ def create_app(
         kind: str | None,
         errors_only: bool,
         limit: int = 200,
+        *,
+        include_audit: bool = False,
     ) -> list[dict[str, Any]]:
         kinds = [kind] if kind else None
         events = ActivityRepository(session).recent(limit, kinds=kinds, errors_only=errors_only)
@@ -1227,24 +1238,32 @@ def create_app(
             }
             for e in events
         ]
-        names = {u.id: u.username for u in UserRepository(session).all()}
-        for entry in AuditRepository(session).recent(100):
-            entry_kind = audit_kind(entry.action)
-            if kind and entry_kind != kind:
-                continue
-            if errors_only:
-                continue
-            user_name = names.get(entry.user_id, "?") if entry.user_id is not None else "system"
-            rows.append(
-                {
-                    "at": entry.at,
-                    "kind": entry_kind,
-                    "level": "info",
-                    "message": audit_message(entry.action, entry.target, user_name),
-                    "detail": {"by": user_name, **entry.detail},
-                    "service_id": None,
-                }
-            )
+        if include_audit:
+            # Audit entries cover who changed accounts and settings; they stay admin-only
+            # like the old Admin page. Scan well past `limit` so a kind filter still finds
+            # matches buried under unrelated entries.
+            names = {u.id: u.username for u in UserRepository(session).all()}
+            matched = 0
+            for entry in AuditRepository(session).recent(2000):
+                if matched >= limit:
+                    break
+                entry_kind = audit_kind(entry.action)
+                if kind and entry_kind != kind:
+                    continue
+                if errors_only:
+                    continue
+                matched += 1
+                user_name = names.get(entry.user_id, "?") if entry.user_id is not None else "system"
+                rows.append(
+                    {
+                        "at": entry.at,
+                        "kind": entry_kind,
+                        "level": "info",
+                        "message": audit_message(entry.action, entry.target, user_name),
+                        "detail": {"by": user_name, **entry.detail},
+                        "service_id": None,
+                    }
+                )
         rows.sort(key=lambda r: r["at"], reverse=True)
         return rows[:limit]
 
@@ -1260,7 +1279,7 @@ def create_app(
             kind = None
         context = {
             **jobs_context(),
-            "events": activity_events(session, kind, errors),
+            "events": activity_events(session, kind, errors, include_audit=user.is_admin),
             "kinds": ACTIVITY_KINDS,
             "kind": kind,
             "errors_only": errors,
