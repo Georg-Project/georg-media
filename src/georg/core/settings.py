@@ -134,12 +134,11 @@ def assemble_config(
     """
     if modules is None:
         return apply_overrides(config, overrides)
-    filtered = {
-        k: v
-        for k, v in overrides.items()
-        if not (k.startswith("inputs.") or k.startswith("outputs."))
+    module_overrides = {
+        k: v for k, v in overrides.items() if k.startswith("inputs.") or k.startswith("outputs.")
     }
-    base = apply_overrides(config, filtered)
+    other_overrides = {k: v for k, v in overrides.items() if k not in module_overrides}
+    base = apply_overrides(config, other_overrides)
     data = base.model_dump(mode="json")
     data["inputs"] = [
         {
@@ -164,9 +163,20 @@ def assemble_config(
         if m.kind == "output"
     ]
     try:
-        return GeorgConfig.model_validate(data)
+        assembled = GeorgConfig.model_validate(data)
     except ValueError as exc:
         raise ConfigError(f"database module configs make the configuration invalid: {exc}") from exc
+    if not module_overrides:
+        return assembled
+    present_inputs = {m.name for m in assembled.inputs}
+    present_outputs = {m.name for m in assembled.outputs}
+    applicable = {
+        k: v
+        for k, v in module_overrides.items()
+        if (k.startswith("inputs.") and k.split(".")[1] in present_inputs)
+        or (k.startswith("outputs.") and k.split(".")[1] in present_outputs)
+    }
+    return apply_overrides(assembled, applicable) if applicable else assembled
 
 
 def replace_config(target: GeorgConfig, source: GeorgConfig) -> None:
