@@ -1144,7 +1144,7 @@ function georg_bridge_record_approver( $post_id, $approver, $write_hash ) {
 	if ( null === $approver ) {
 		return;
 	}
-	update_post_meta( $post_id, GEORG_BRIDGE_APPROVER_META, $approver );
+	update_post_meta( $post_id, GEORG_BRIDGE_APPROVER_META, wp_slash( $approver ) );
 	$at = gmdate( 'Y-m-d H:i:s' );
 	$history    = get_post_meta( $post_id, GEORG_BRIDGE_APPROVER_HISTORY_META, true );
 	$history    = is_array( $history ) ? array_values( $history ) : array();
@@ -1166,7 +1166,7 @@ function georg_bridge_record_approver( $post_id, $approver, $write_hash ) {
 	if ( count( $history ) > GEORG_BRIDGE_APPROVER_HISTORY_LIMIT ) {
 		$history = array_slice( $history, 0, GEORG_BRIDGE_APPROVER_HISTORY_LIMIT );
 	}
-	update_post_meta( $post_id, GEORG_BRIDGE_APPROVER_HISTORY_META, $history );
+	update_post_meta( $post_id, GEORG_BRIDGE_APPROVER_HISTORY_META, wp_slash( $history ) );
 }
 
 /**

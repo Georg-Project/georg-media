@@ -781,7 +781,7 @@ def check_lost_responses(tmp: Path) -> None:
     with httpx.Client(transport=transport, timeout=120) as client:
         audio = artifact(mp3(tmp / "retry.mp3", 5), 5)
         ref = output(attempts=2, http_client=client).publish(
-            request(key, audio, "Retry", "Once.", approver="Retry Reviewer")
+            request(key, audio, "Retry", "Once.", approver="Retry \\ Reviewer")
         )
     check(len(transport.nonces) == 4, "each lost response was retried", transport.nonces)
     check(len(set(transport.nonces)) == 4, "every retry is re-signed with a fresh nonce")
@@ -793,7 +793,7 @@ def check_lost_responses(tmp: Path) -> None:
     retried = sermon_state(int(ref.external_id))
     check(retried["att"] is not None, "retried sermon has its audio")
     check(
-        retried["approver"] == "Retry Reviewer"
+        retried["approver"] == "Retry \\ Reviewer"
         and isinstance(retried["approver_history"], list)
         and len(retried["approver_history"]) == 1,
         "retrying one job records the original approver once",
