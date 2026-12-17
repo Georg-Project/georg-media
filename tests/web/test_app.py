@@ -24,7 +24,8 @@ from georg.core.types import (
     SourcePart,
 )
 from georg.db.engine import session_factory
-from georg.db.models import Service, SourcePart as SourcePartRow
+from georg.db.models import Service
+from georg.db.models import SourcePart as SourcePartRow
 from georg.db.repositories import (
     ActivityRepository,
     ArtifactRepository,
