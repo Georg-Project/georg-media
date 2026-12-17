@@ -366,10 +366,10 @@ def test_settings_page_hides_advanced_settings_behind_a_toggle(env: Env) -> None
         "retention.days",
         "review.notify",
         "review.preachers",
-        "outputs.website.transcript",
         "renditions.sermon.bitrate_kbps",
         "idle_shutdown_minutes",
     } <= advanced
+    assert "outputs.website.transcript" not in advanced
     assert '<section class="advanced"' not in html
     assert 'aria-labelledby="s-inputs"' in html
 
@@ -405,11 +405,14 @@ def test_website_output_filename_and_content_prefix_are_editable(env: Env) -> No
     assert prefix.status_code == 200
     cleared = _post(env, "/admin/settings", key="outputs.website.options.content_prefix", value="")
     assert cleared.status_code == 200
-    with session_factory(env.engine).begin() as s:
-        from georg.db.repositories import SettingsRepository
+    with session_factory(env.engine)() as s:
+        from georg.db.repositories import ModuleConfigRepository
 
-        values = SettingsRepository(s).values()
-    assert values["outputs.website.options.content_prefix"] is None
+        repo = ModuleConfigRepository(s)
+        mod = repo.by_name("output", "website")
+        assert mod is not None
+        ver = repo.current_version(mod.id)
+    assert ver.options.get("content_prefix") is None
 
 
 def test_admin_changes_validates_reverts_and_audits_a_setting(env: Env) -> None:
@@ -417,7 +420,9 @@ def test_admin_changes_validates_reverts_and_audits_a_setting(env: Env) -> None:
     page = env.client.get("/admin/settings").text
     assert 'name="key" value="retention.days"' in page
     assert 'name="key" value="outputs.website.options.status"' in page
-    assert 'name="key" value="inputs.drive.options.stable_minutes"' in page
+    assert 'name="key" value="outputs.website.options.content_prefix"' in page
+    assert 'name="key" value="outputs.website.options.filename"' in page
+    assert "/admin/inputs-outputs" in page
     assert "Rendition sermon: bitrate_kbps" in page
 
     bad = _post(env, "/admin/settings", key="retention.days", value="-1")
@@ -585,9 +590,10 @@ def test_editable_settings_cover_processing_and_publishing_defaults(tmp_path: Pa
     assert "processors.detector.options.temperature" in rows
     assert "processors.transcriber.options.beam_size" in rows
     assert "processors.formatter.options.mode" in rows
-    assert "inputs.drive.options.stable_minutes" in rows
-    assert rows["outputs.site.transcript"].kind == "bool"
+    assert "inputs.drive.options.stable_minutes" not in rows
+    assert "outputs.site.transcript" not in rows
     assert rows["outputs.site.options.content_prefix"].nullable
+    assert rows["outputs.site.options.filename"].module_backed
     assert rows["outputs.site.options.status"].choices == ("draft", "private", "publish")
     assert not any("base_url" in key or "api_key" in key or "cache_dir" in key for key in rows)
     basic = {key for key, row in rows.items() if not row.advanced}

@@ -5,6 +5,7 @@ Routes are registered on the app by `register`; every admin page needs the admin
 and every change is written to the audit log.
 """
 
+import contextlib
 import os
 import re
 import shutil
@@ -33,8 +34,14 @@ from georg.db.module_store import (
     active_module_snapshots,
     load_effective_config,
     make_secret_resolver,
+    save_module_version,
 )
-from georg.db.repositories import AuditRepository, SettingsRepository, UserRepository
+from georg.db.repositories import (
+    AuditRepository,
+    ModuleConfigRepository,
+    SettingsRepository,
+    UserRepository,
+)
 from georg.db.types import utcnow
 from georg.jobs.queue import JobQueue
 from georg.notify import check_smtp, redact, send_test_email
@@ -47,6 +54,7 @@ from georg.web.auth import (
     hash_password,
     verify_password,
 )
+from georg.web.modules_admin import register_module_routes
 from georg.web.settings_view import (
     editable_settings,
     fmt,
@@ -671,8 +679,49 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
         try:
             row = editable_row(key)
             parsed = setting_value(row, value)
+            if row.module_backed:
+                parts = key.split(".")
+                if len(parts) != 4 or parts[0] != "outputs" or parts[2] != "options":
+                    raise FormProblem("Unsupported module-backed setting.")
+                out_name, field = parts[1], parts[3]
+                from georg.modules.outputs.wordpress import WordPressOptions
+
+                old = row.value
+                with sessions.begin() as session:
+                    repo = ModuleConfigRepository(session)
+                    mod = repo.by_name("output", out_name)
+                    if mod is None:
+                        raise FormProblem(f"Output {out_name!r} was not found.")
+                    prev = repo.current_version(mod.id)
+                    updated = dict(prev.options)
+                    updated[field] = parsed
+                    to_check = dict(updated)
+                    if to_check.get("key") == "dbsecret:":
+                        to_check["key"] = "placeholder"
+                    try:
+                        WordPressOptions.model_validate(to_check)
+                    except Exception as exc:
+                        message = str(exc)
+                        if hasattr(exc, "errors"):
+                            with contextlib.suppress(Exception):
+                                message = str(exc.errors()[0].get("msg", message))
+                        raise FormProblem(f"Invalid value for {key}: {message}") from None
+                    ver = save_module_version(session, mod.id, options=updated, created_by=user.id)
+                    audit(
+                        session,
+                        user,
+                        "settings.change",
+                        key,
+                        old=old,
+                        new=parsed,
+                        version=ver.number,
+                    )
+                apply_database_settings()
+                flash(request, f"Saved {row.label}.")
+                return redirect("/admin/settings")
+
             overrides = load_overrides()
-            candidate = validated_candidate(key, parsed, overrides)
+            validated_candidate(key, parsed, overrides)
             old = row.value
             companion = rendition_rate_companion(key, parsed)
             with sessions.begin() as session:
@@ -691,7 +740,7 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
                 audit(session, user, "settings.change", key, **detail)
         except FormProblem as exc:
             return settings_page(request, user, error=str(exc))
-        replace_config(config, candidate)
+        apply_database_settings()
         flash(request, f"Saved {row.label}.")
         return redirect("/admin/settings")
 
@@ -699,6 +748,8 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
     def revert_setting(request: Request, user: Admin, key: Annotated[str, Form()]) -> Response:
         try:
             row = editable_row(key)
+            if row.module_backed:
+                raise FormProblem("Restore previous output settings from Inputs & Outputs.")
             overrides = load_overrides()
             if key not in overrides:
                 raise FormProblem(f"{row.label} already uses the file value.")
@@ -719,7 +770,7 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
                 removed.add(companion_key)
             proposed = {k: v for k, v in overrides.items() if k not in removed}
             try:
-                candidate = apply_overrides(file_config, proposed)
+                apply_overrides(file_config, proposed)
             except Exception as exc:
                 raise FormProblem(f"Cannot revert {key}: {exc}") from None
             old = row.value
@@ -738,7 +789,7 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
                 audit(session, user, "settings.revert", key, **detail)
         except FormProblem as exc:
             return settings_page(request, user, error=str(exc))
-        replace_config(config, candidate)
+        apply_database_settings()
         flash(request, f"Reverted {row.label} to the file value.")
         return redirect("/admin/settings")
 
@@ -792,3 +843,17 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
                 lambda: send_test_email(smtp, email, instance=config.instance, factory=smtplib.SMTP)
             )
         return check_response(request, user, "email:test", result)
+
+    register_module_routes(
+        app,
+        config=config,
+        sessions=sessions,
+        readers=readers,
+        admin_user=admin_user,
+        render=render,
+        redirect=redirect,
+        flash=flash,
+        apply_database_settings=apply_database_settings,
+        run_check=run_check,
+        has_check=has_check,
+    )

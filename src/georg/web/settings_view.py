@@ -62,6 +62,8 @@ class EditableSetting:
     choices: tuple[str, ...] = ()
     advanced: bool = True
     """Hidden until the user asks for advanced settings."""
+    module_backed: bool = False
+    """Backed by `module_config_versions` rather than `setting_overrides`."""
 
 
 def env_reference(value: str) -> str:
@@ -374,6 +376,7 @@ def editable_settings(
         nullable: bool = False,
         choices: tuple[str, ...] = (),
         advanced: bool = True,
+        module_backed: bool = False,
     ) -> None:
         rows.append(
             EditableSetting(
@@ -386,6 +389,7 @@ def editable_settings(
                 nullable=nullable,
                 choices=choices,
                 advanced=advanced,
+                module_backed=module_backed,
             )
         )
 
@@ -409,30 +413,6 @@ def editable_settings(
     direct("discovery.start_date", "Discovery start date", "date", nullable=True)
     direct("processors.sermon_transcribe_pad_ms", "Sermon transcription padding (ms)", "int")
 
-    file_inputs_by_name = {i["name"]: i for i in file_data["inputs"]}
-    for effective_input in effective_data["inputs"]:
-        if effective_input["type"] != "google_drive":
-            continue
-        from georg.modules.inputs.google_drive import GoogleDriveInputOptions
-
-        name = effective_input["name"]
-        file_input = file_inputs_by_name.get(name)
-        file_options = (
-            _scalar_options(GoogleDriveInputOptions, file_input["options"]) if file_input else {}
-        )
-        effective_options = _scalar_options(GoogleDriveInputOptions, effective_input["options"])
-        if "stable_minutes" in effective_options:
-            value, kind, nullable = effective_options["stable_minutes"]
-            file_value = file_options.get("stable_minutes", effective_options["stable_minutes"])[0]
-            add(
-                f"inputs.{name}.options.stable_minutes",
-                f"Drive input {name}: stable minutes",
-                kind,
-                value,
-                file_value,
-                nullable=nullable,
-            )
-
     for role in ("detector", "transcriber", "sermon_transcriber", "formatter"):
         file_module = file_data["processors"].get(role)
         effective_module = effective_data["processors"].get(role)
@@ -454,6 +434,7 @@ def editable_settings(
                 nullable=nullable,
             )
 
+    everyday_wp = ("content_prefix", "filename", "status")
     file_outputs_by_name = {o["name"]: o for o in file_data["outputs"]}
     for effective_output in effective_data["outputs"]:
         if effective_output["type"] != "wordpress":
@@ -462,18 +443,14 @@ def editable_settings(
 
         name = effective_output["name"]
         file_output = file_outputs_by_name.get(name)
-        add(
-            f"outputs.{name}.transcript",
-            f"WordPress output {name}: include transcript",
-            "bool",
-            effective_output["transcript"],
-            file_output["transcript"] if file_output else effective_output["transcript"],
-        )
         file_options = (
             _scalar_options(WordPressOptions, file_output["options"]) if file_output else {}
         )
         effective_options = _scalar_options(WordPressOptions, effective_output["options"])
-        for option, (value, kind, nullable) in sorted(effective_options.items()):
+        for option in everyday_wp:
+            if option not in effective_options:
+                continue
+            value, kind, nullable = effective_options[option]
             file_value = file_options.get(option, effective_options[option])[0]
             add(
                 f"outputs.{name}.options.{option}",
@@ -483,7 +460,8 @@ def editable_settings(
                 file_value,
                 nullable=nullable,
                 choices=("draft", "private", "publish") if option == "status" else (),
-                advanced=option not in ("status", "content_prefix", "filename"),
+                advanced=False,
+                module_backed=True,
             )
 
     rendition_fields = ("channels", "sample_rate", "bitrate_kbps", "vbr_quality")
