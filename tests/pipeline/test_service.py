@@ -621,6 +621,49 @@ def test_publish_sends_previous_and_parks_conflicts(config: GeorgConfig, engine:
         assert pub.published_at is not None and pub.published_at > written_at
 
 
+def test_publish_tolerates_a_purged_previous_rendition_file(
+    config: GeorgConfig, engine: Engine
+) -> None:
+    sessions = session_factory(engine)
+    sermon_id, first = processed(config, engine)
+    with sessions.begin() as s:
+        user_id = UserRepository(s).add("rev", "x", "admin").id
+        SermonRepository(s).approve(first, approved_by=user_id)
+    website = FakeOutput("website", {"sermon"})
+    publish_sermon(config, sessions, sermon_id, outputs=[website])
+
+    edited = PROPOSED.model_copy(update={"sermon_start_ms": 2_000})
+    with sessions.begin() as s:
+        repo = SermonRepository(s)
+        old = repo.revision(first)
+        second = repo.add_revision(
+            sermon_id,
+            author=f"user:{user_id}",
+            boundaries=edited,
+            metadata=repo.metadata(old),
+            transcript_markdown="edited transcript",
+        ).id
+    render_revision(config, sessions, second, processors())
+    with sessions.begin() as s:
+        SermonRepository(s).approve(second, approved_by=user_id)
+    with sessions() as s:
+        repo = SermonRepository(s)
+        old_audio = ArtifactRepository(s).get(repo.revision(first).sermon_audio_artifact_id or 0)
+        current = repo.current_revision(sermon_id)
+        assert current is not None
+        new_audio = ArtifactRepository(s).get(current.sermon_audio_artifact_id or 0)
+        assert old_audio.sha256 != new_audio.sha256
+        old_path = store_path(config, old_audio)
+    old_path.unlink()
+
+    assert publish_sermon(config, sessions, sermon_id, outputs=[website]) == {
+        "website": "published"
+    }
+    sent = website.requests[-1]
+    assert sent.previous is not None
+    assert sent.previous.files == {}
+
+
 def test_publish_waits_for_missing_renditions(config: GeorgConfig, engine: Engine) -> None:
     config = config.model_copy(
         update={"review": config.review.model_copy(update={"require_approval": False})}

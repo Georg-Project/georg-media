@@ -55,6 +55,7 @@ from georg.pipeline.local import (
     run_local,
 )
 from georg.pipeline.registry import Processors, build_input, build_output
+from georg.storage.base import ArtifactNotFoundError
 from georg.storage.local import LocalStore
 
 log = logging.getLogger(__name__)
@@ -564,7 +565,9 @@ class _Content:
     files: dict[str, ArtifactRef]
 
 
-def _content(session: Session, store: LocalStore, revision_id: int) -> _Content:
+def _content(
+    session: Session, store: LocalStore, revision_id: int, *, missing_ok: bool = False
+) -> _Content:
     sermons = SermonRepository(session)
     revision = sermons.revision(revision_id)
     metadata = sermons.metadata(revision)
@@ -572,21 +575,27 @@ def _content(session: Session, store: LocalStore, revision_id: int) -> _Content:
     renditions = _renditions_for(
         session, service, sermons.boundaries(revision), revision.source_part_refs
     )
+    files = {}
+    for name, artifact in renditions.items():
+        try:
+            path = store.path(artifact.sha256)
+        except ArtifactNotFoundError:
+            if not missing_ok:
+                raise
+            continue
+        files[name] = ArtifactRef(
+            path=path,
+            sha256=artifact.sha256,
+            size=artifact.size,
+            mime=artifact.mime,
+            duration_ms=artifact.duration_ms,
+        )
     return _Content(
         metadata=metadata,
         service_id=service.id,
         service_date=metadata.service_date or service.service_date,
         transcript=revision.transcript_markdown,
-        files={
-            name: ArtifactRef(
-                path=store.path(a.sha256),
-                sha256=a.sha256,
-                size=a.size,
-                mime=a.mime,
-                duration_ms=a.duration_ms,
-            )
-            for name, a in renditions.items()
-        },
+        files=files,
     )
 
 
@@ -642,7 +651,7 @@ def pending_request(
         return None
     publication = PublicationRepository(session).find(sermon_id, target.name)
     previous = (
-        _content(session, store, publication.published_revision_id)
+        _content(session, store, publication.published_revision_id, missing_ok=True)
         if publication and publication.published_revision_id
         else None
     )
@@ -736,7 +745,7 @@ def publish_sermon(
                 statuses[target.name] = "published"
                 continue
             previous = (
-                _content(session, store, found.published_revision_id)
+                _content(session, store, found.published_revision_id, missing_ok=True)
                 if found and found.published_revision_id
                 else None
             )
