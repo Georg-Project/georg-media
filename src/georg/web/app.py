@@ -11,7 +11,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Final
 from urllib.parse import urlsplit
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import idna
 from fastapi import Depends, FastAPI, Form, Query, Request
@@ -726,13 +726,15 @@ def create_app(
         found = ServiceRepository(session).newest_first()
         status = statuses(session, found)
         same_date = same_date_posts(session, found)
-        local_today = utcnow().astimezone(ZoneInfo(config.timezone)).date()
+        local_zone = _configured_zone(config.timezone)
+        local_today = utcnow().astimezone(local_zone).date()
         church_year_start = _church_year_start(local_today)
         this_year = [
             s
             for s in found
-            if (s.service_date or s.discovered_at.astimezone(ZoneInfo(config.timezone)).date())
-            >= church_year_start
+            if _is_in_current_church_year(
+                s.service_date or s.discovered_at.astimezone(local_zone).date(), local_today
+            )
         ]
         published = session.scalars(
             select(Publication).where(Publication.status == "published")
@@ -746,8 +748,7 @@ def create_app(
         attention_items = [
             {
                 "service": s,
-                "date": s.service_date
-                or s.discovered_at.astimezone(ZoneInfo(config.timezone)).date(),
+                "date": s.service_date or s.discovered_at.astimezone(local_zone).date(),
             }
             for s in attention
         ]
@@ -1484,6 +1485,13 @@ def _failed_processing(jobs: Sequence[JobInfo]) -> set[int]:
     return {service_id for service_id, status in latest.items() if status == "failed"}
 
 
+def _configured_zone(timezone: str) -> ZoneInfo:
+    try:
+        return ZoneInfo(timezone)
+    except ZoneInfoNotFoundError:
+        return ZoneInfo("UTC")
+
+
 def _first_sunday_in_advent(year: int) -> date:
     """Return Advent 1, the fourth Sunday before Christmas Day."""
     christmas = date(year, 12, 25)
@@ -1496,6 +1504,10 @@ def _church_year_start(today: date) -> date:
     year = today.year
     start = _first_sunday_in_advent(year)
     return start if today >= start else _first_sunday_in_advent(year - 1)
+
+
+def _is_in_current_church_year(service_day: date, today: date) -> bool:
+    return _church_year_start(today) <= service_day <= today
 
 
 def _needs_attention(status: str, same_date_posts: Sequence[object]) -> bool:

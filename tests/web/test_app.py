@@ -35,7 +35,7 @@ from georg.db.types import utcnow
 from georg.jobs.queue import JobQueue
 from georg.storage.local import LocalStore
 from georg.web import create_app
-from georg.web.app import _church_year_start, _first_sunday_in_advent
+from georg.web.app import _church_year_start, _configured_zone, _first_sunday_in_advent
 from georg.web.auth import hash_password
 
 PASSWORD = "correct horse battery"
@@ -1330,6 +1330,10 @@ def test_reprocess_button_only_where_it_works(env: Env) -> None:
     token = _csrf(env.client, f"/sermons/{env.sermon_id}")
     env.client.post(f"/sermons/{env.sermon_id}/reprocess", data={"csrf_token": token})
     assert len(_jobs(env, "process")) == 1
+
+
+def test_invalid_timezone_falls_back_to_utc() -> None:
+    assert _configured_zone("not/a-timezone").key == "UTC"
 
 
 def test_church_year_starts_on_advent_1() -> None:
