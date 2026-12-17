@@ -376,6 +376,8 @@ class SermonRevision(Base):
     transcript_markdown: Mapped[str | None] = mapped_column(Text)
     sermon_audio_artifact_id: Mapped[int | None] = mapped_column(ForeignKey("artifacts.id"))
     field_origins: Mapped[dict[str, Any]] = mapped_column("field_origins_json", default=dict)
+    source_part_refs: Mapped[list[str]] = mapped_column("source_parts_json")
+    """Ordered refs of the recording parts whose concatenation this revision's timeline uses."""
     content_hash: Mapped[str] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
 

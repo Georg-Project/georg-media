@@ -235,8 +235,27 @@ def _reprocess(args: argparse.Namespace) -> int:
     from georg.pipeline.service import PROCESS
 
     _, engine = _open(args)
-    with session_factory(engine)() as session:
-        ServiceRepository(session).get(args.service_id)
+    excluded = set(args.exclude_part or [])
+    with session_factory(engine).begin() as session:
+        service = ServiceRepository(session).get(args.service_id)
+        if excluded:
+            parts = list(service.parts)
+            selected = {
+                part.id
+                for part in parts
+                if part.name not in excluded and str(part.position + 1) not in excluded
+            }
+            unknown = excluded - {
+                value for part in parts for value in (part.name, str(part.position + 1))
+            }
+            if unknown:
+                print(f"unknown recording part(s): {', '.join(sorted(unknown))}")
+                return 1
+            if not selected:
+                print("at least one recording part must remain included")
+                return 1
+            for part in parts:
+                part.included = part.id in selected
     job_id = JobQueue(engine).enqueue(PROCESS, {"service_id": args.service_id, "reprocess": True})
     print(f"queued reprocess job {job_id} for service {args.service_id}")
     return 0
@@ -733,6 +752,12 @@ def build_parser() -> argparse.ArgumentParser:
         "worker once the sermon has a publication record.",
     )
     reprocess.add_argument("service_id", type=int)
+    reprocess.add_argument(
+        "--exclude-part",
+        action="append",
+        default=[],
+        help="exclude a recording part by file name or 1-based position (repeatable)",
+    )
     reprocess.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     reprocess.set_defaults(handler=_reprocess)
 

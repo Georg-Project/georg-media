@@ -7,7 +7,7 @@ import os
 import time
 from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Final
 from urllib.parse import urlsplit
@@ -41,6 +41,7 @@ from georg.db.repositories import (
     NotFoundError,
     PreacherChoices,
     PublicationRepository,
+    RepositoryError,
     SermonRepository,
     ServiceRepository,
     UserRepository,
@@ -49,7 +50,7 @@ from georg.db.types import utcnow
 from georg.idle import EXEMPT_PATHS, ActivityMarker, idle_state
 from georg.jobs.queue import JobInfo, JobQueue
 from georg.pipeline.registry import build_output
-from georg.pipeline.service import pending_request
+from georg.pipeline.service import artifact_matches_source_parts, pending_request
 from georg.storage.base import ArtifactNotFoundError
 from georg.storage.local import LocalStore
 from georg.web import admin
@@ -933,7 +934,9 @@ def create_app(
         boundaries = sermons.boundaries(revision)
         artifacts = ArtifactRepository(session).for_service(service.id)
         report = _load_report(store, artifacts)
-        audio = _audio_files(artifacts, boundaries, report)
+        revision_part_refs = list(revision.source_part_refs)
+        legacy_part_refs = [part.ref for part in service.parts]
+        audio = _audio_files(artifacts, boundaries, report, revision_part_refs, legacy_part_refs)
         rendered = any(a.current for a in audio) or (
             revision.sermon_audio_artifact_id is not None
             and not any(a.artifact.meta.get("boundaries") for a in audio)
@@ -954,16 +957,23 @@ def create_app(
         numbers = {r.id: r.number for r in revisions}
         publications = PublicationRepository(session).for_sermon(sermon_id)
         publishing = any(j.payload.get("sermon_id") == sermon_id for j in active_jobs(PUBLISH))
-        preview = _preview(artifacts)
-        cut_previews = _cut_previews(artifacts, boundaries)
+        preview = _preview(artifacts, revision_part_refs, legacy_part_refs)
+        cut_previews = _cut_previews(artifacts, boundaries, revision_part_refs, legacy_part_refs)
         seek = preview or next(
             (a for a in [*cut_previews, *audio] if a.name in ("service_preview", SEEK_RENDITION)),
             None,
         )
         if service.purged_at is not None:
             audio, preview, cut_previews, seek = [], None, [], None
+
+        local_zone = _configured_zone(config.timezone)
+
+        def format_file_modified(value: datetime | None) -> str:
+            return _format_local_time(value, local_zone)
+
         return {
             "service": service,
+            "parts": list(service.parts),
             "sermon": sermon,
             "revision": revision,
             "values": form_values(
@@ -1003,6 +1013,9 @@ def create_app(
             "purged": service.purged_at,
             "can_reprocess": _can_reprocess(service, publications),
             "retention_days": config.retention.days,
+            "human_bytes": human_bytes,
+            "format_file_modified": format_file_modified,
+            "current_source_part_refs": ServiceRepository.included_part_refs(service),
             "errors": [],
             "polled": False,
         }
@@ -1077,16 +1090,22 @@ def create_app(
 
     @app.post("/sermons/{sermon_id}/revisions/{revision_id}/restore")
     def restore(request: Request, sermon_id: int, revision_id: int, user: Editor) -> Response:
-        with sessions.begin() as session:
-            sermons = SermonRepository(session)
-            old = sermons.revision(revision_id)
-            current = sermons.current_revision(sermon_id)
-            if old.sermon_id != sermon_id or current is None:
-                raise NotFoundError(f"revision {revision_id} not found for sermon {sermon_id}")
-            moved = sermons.boundaries(old) != sermons.boundaries(current)
-            new = sermons.restore(revision_id, author=f"user:{user.id}")
-            message = f"Restored revision {old.number} as revision {new.number}."
-            new_id = new.id
+        try:
+            with sessions.begin() as session:
+                sermons = SermonRepository(session)
+                old = sermons.revision(revision_id)
+                current = sermons.current_revision(sermon_id)
+                if old.sermon_id != sermon_id or current is None:
+                    raise NotFoundError(f"revision {revision_id} not found for sermon {sermon_id}")
+                moved = sermons.boundaries(old) != sermons.boundaries(current)
+                new = sermons.restore(revision_id, author=f"user:{user.id}")
+                message = f"Restored revision {old.number} as revision {new.number}."
+                new_id = new.id
+        except RepositoryError as exc:
+            if isinstance(exc, NotFoundError):
+                raise
+            _flash(request, str(exc), "error")
+            return _redirect(f"/sermons/{sermon_id}")
         if moved:
             queue.enqueue(RENDER, {"revision_id": new_id})
             message += " The audio is being re-rendered."
@@ -1137,19 +1156,54 @@ def create_app(
         return _redirect(f"/sermons/{sermon_id}")
 
     @app.post("/sermons/{sermon_id}/reprocess")
-    def reprocess(request: Request, sermon_id: int, user: Editor, session: DB) -> Response:
+    def reprocess(
+        request: Request,
+        sermon_id: int,
+        user: Editor,
+        included_part_ids: Annotated[list[int] | None, Form()] = None,
+        manage_parts: Annotated[bool, Form()] = False,
+    ) -> Response:
         if user.role != "admin":
             return PlainTextResponse("Reprocessing needs an admin.", status_code=403)
-        sermon = SermonRepository(session).get(sermon_id)
-        service = ServiceRepository(session).get(sermon.service_id)
-        if not _can_reprocess(service, PublicationRepository(session).for_sermon(sermon_id)):
-            _flash(request, "This sermon is published; reprocessing would replace it.", "error")
-            return _redirect(f"/sermons/{sermon_id}")
-        queue.enqueue(PROCESS, {"service_id": sermon.service_id, "reprocess": True})
-        _flash(
-            request,
-            "Reprocessing queued; the fresh proposal will become the current revision.",
-        )
+        with sessions.begin() as write_session:
+            sermon = SermonRepository(write_session).get(sermon_id)
+            service = ServiceRepository(write_session).get(sermon.service_id)
+            if not _can_reprocess(
+                service, PublicationRepository(write_session).for_sermon(sermon_id)
+            ):
+                _flash(
+                    request,
+                    "This sermon is published; reprocessing would replace it.",
+                    "error",
+                )
+                return _redirect(f"/sermons/{sermon_id}")
+            if manage_parts:
+                selected = set(included_part_ids or [])
+                parts = list(service.parts)
+                if not selected.intersection(part.id for part in parts):
+                    _flash(request, "Select at least one recording part to include.", "error")
+                    return _redirect(f"/sermons/{sermon_id}")
+                for part in parts:
+                    part.included = part.id in selected
+                ActivityRepository(write_session).record(
+                    "review",
+                    f"{user.actor_name} selected recording parts for reprocessing"
+                    + (f" of {service.title}" if service.title else ""),
+                    service_id=service.id,
+                    detail={
+                        "sermon_id": sermon_id,
+                        "actor": user.actor_name,
+                        "included_parts": [part.name for part in parts if part.included],
+                        "excluded_parts": [part.name for part in parts if not part.included],
+                    },
+                )
+            service_id = service.id
+        if manage_parts:
+            message = "Selected recording parts saved; reprocessing queued."
+        else:
+            message = "Reprocessing queued; the fresh proposal will become the current revision."
+        queue.enqueue(PROCESS, {"service_id": service_id, "reprocess": True})
+        _flash(request, message)
         return _redirect(f"/sermons/{sermon_id}")
 
     @app.post("/sermons/{sermon_id}/publish")
@@ -1484,6 +1538,12 @@ def _failed_processing(jobs: Sequence[JobInfo]) -> set[int]:
     return {service_id for service_id, status in latest.items() if status == "failed"}
 
 
+def _format_local_time(value: datetime | None, zone: ZoneInfo) -> str:
+    if value is None:
+        return "—"
+    return value.astimezone(zone).strftime("%b %-d, %Y %-I:%M %p")
+
+
 def _configured_zone(timezone: str) -> ZoneInfo:
     try:
         return ZoneInfo(timezone)
@@ -1539,7 +1599,11 @@ def _load_report(store: LocalStore, artifacts: Any) -> dict[str, Any] | None:
 
 
 def _audio_files(
-    artifacts: Any, boundaries: ServiceBoundaries, report: dict[str, Any] | None
+    artifacts: Any,
+    boundaries: ServiceBoundaries,
+    report: dict[str, Any] | None,
+    source_part_refs: Sequence[str],
+    legacy_part_refs: Sequence[str],
 ) -> list[AudioFile]:
     """One file per rendition name: cut at the current boundaries if any, else the newest.
 
@@ -1553,7 +1617,11 @@ def _audio_files(
         report_start = value if isinstance(value, int) else None
     chosen: dict[str, AudioFile] = {}
     for a in artifacts:
-        if a.kind not in AUDIO_KINDS or a.meta.get("name") == PREVIEW_RENDITION:
+        if (
+            a.kind not in AUDIO_KINDS
+            or a.meta.get("name") == PREVIEW_RENDITION
+            or not artifact_matches_source_parts(a, source_part_refs, legacy_part_refs)
+        ):
             continue
         if a.meta.get("name") in CUT_PREVIEW_LABELS:
             continue
@@ -1617,22 +1685,38 @@ def _output_states(
     return states
 
 
-def _preview(artifacts: Any) -> AudioFile | None:
-    """The newest whole-recording preview; it starts at recording time 0."""
+def _preview(
+    artifacts: Any, source_part_refs: Sequence[str], legacy_part_refs: Sequence[str]
+) -> AudioFile | None:
+    """The newest whole-recording preview for these parts; it starts at recording time 0."""
     found = [
-        a for a in artifacts if a.kind == "rendition" and a.meta.get("name") == PREVIEW_RENDITION
+        a
+        for a in artifacts
+        if a.kind == "rendition"
+        and a.meta.get("name") == PREVIEW_RENDITION
+        and artifact_matches_source_parts(a, source_part_refs, legacy_part_refs)
     ]
     return AudioFile(found[-1], PREVIEW_RENDITION, 0, True) if found else None
 
 
-def _cut_previews(artifacts: Any, boundaries: ServiceBoundaries) -> list[AudioFile]:
+def _cut_previews(
+    artifacts: Any,
+    boundaries: ServiceBoundaries,
+    source_part_refs: Sequence[str],
+    legacy_part_refs: Sequence[str],
+) -> list[AudioFile]:
     """The low-quality copy of each cut: at the current boundaries if any, else the newest."""
     key = _bounds_key(boundaries)
     chosen: dict[str, AudioFile] = {}
     for a in artifacts:
         name = a.meta.get("name")
         cut = a.meta.get("boundaries")
-        if a.kind != "rendition" or name not in CUT_PREVIEW_LABELS or not isinstance(cut, list):
+        if (
+            a.kind != "rendition"
+            or name not in CUT_PREVIEW_LABELS
+            or not isinstance(cut, list)
+            or not artifact_matches_source_parts(a, source_part_refs, legacy_part_refs)
+        ):
             continue
         start, end = (cut[1], cut[2]) if name == "sermon_preview" else (cut[0], cut[3])
         times = f"{format_tenths(start)}\N{EN DASH}{format_tenths(end)}"

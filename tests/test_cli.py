@@ -274,6 +274,59 @@ def test_reprocess_enqueues_a_process_job(
     engine.dispose()
 
 
+def test_reprocess_can_exclude_a_recording_part(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from georg.core.types import SourceItem, SourcePart
+    from georg.db import create_engine, upgrade
+    from georg.db.engine import database_path, session_factory
+    from georg.db.repositories import ServiceRepository
+    from georg.jobs.queue import JobQueue
+
+    config = _config_file(tmp_path)
+    db_path = database_path(tmp_path / "data")
+    upgrade(db_path)
+    engine = create_engine(db_path)
+    with session_factory(engine).begin() as s:
+        service, _ = ServiceRepository(s).add_discovered(
+            SourceItem(
+                source_type="local_folder",
+                source_ref="SPX 11.01.26",
+                parts=(
+                    SourcePart(ref="1.wav", name="1.wav", size=1, checksum="x"),
+                    SourcePart(ref="2.wav", name="2.wav", size=2, checksum="y"),
+                ),
+            )
+        )
+        service_id = service.id
+
+    assert main(["reprocess", str(service_id), "--exclude-part", "2", "--config", str(config)]) == 0
+    assert "queued reprocess job" in capsys.readouterr().out
+    with session_factory(engine)() as s:
+        parts = ServiceRepository(s).get(service_id).parts
+        assert [part.included for part in parts] == [True, False]
+    assert len(JobQueue(engine).list()) == 1
+
+    assert (
+        main(
+            [
+                "reprocess",
+                str(service_id),
+                "--exclude-part",
+                "1.wav",
+                "--exclude-part",
+                "2.wav",
+                "--config",
+                str(config),
+            ]
+        )
+        == 1
+    )
+    assert "at least one recording part" in capsys.readouterr().out
+    assert len(JobQueue(engine).list()) == 1
+    engine.dispose()
+
+
 def test_cleanup_dry_run_with_days_while_off(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

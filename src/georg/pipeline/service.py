@@ -30,8 +30,9 @@ from georg.core.types import (
     SermonMetadata,
     ServiceBoundaries,
     SourceItem,
+    SourcePart,
 )
-from georg.db.models import Artifact
+from georg.db.models import Artifact, Service
 from georg.db.module_store import make_secret_resolver
 from georg.db.repositories import (
     ActivityRepository,
@@ -54,6 +55,7 @@ from georg.pipeline.local import (
     run_local,
 )
 from georg.pipeline.registry import Processors, build_input, build_output
+from georg.storage.base import ArtifactNotFoundError
 from georg.storage.local import LocalStore
 
 log = logging.getLogger(__name__)
@@ -170,6 +172,7 @@ def process_service(
         included = tuple(
             part for part, row in zip(item.parts, service.parts, strict=True) if row.included
         )
+        source_part_refs = [part.ref for part in included]
         input_name = service.hints.get(INPUT_HINT)
         existing = SermonRepository(session).for_service(service_id)
         has_revisions = any(sermon.current_revision_id for sermon in existing)
@@ -187,7 +190,9 @@ def process_service(
         config, sessions, service_id, item, included, input_name, processors, cache
     )
     with sessions.begin() as session:
-        sermon_audio_id = _store_files(session, store, config, service_id, result, out_dir)
+        sermon_audio_id = _store_files(
+            session, store, config, service_id, result, out_dir, source_part_refs
+        )
         _record_run(session, service_id, cache.root, used)
         sermons = SermonRepository(session)
         found = sermons.for_service(service_id)
@@ -200,6 +205,7 @@ def process_service(
             transcript_markdown=result.files["transcript"].read_text(encoding="utf-8"),
             field_origins={"boundaries": processors.detector.version, **result.metadata_origins},
             sermon_audio_artifact_id=sermon_audio_id,
+            source_part_refs=source_part_refs,
         )
         service = ServiceRepository(session).get(service_id)
         service.duration_ms = result.duration_ms
@@ -246,16 +252,15 @@ def render_revision(
             and revision.transcript_markdown == parent.transcript_markdown
         )
         service_id = sermons.get(revision.sermon_id).service_id
-        expected = {spec.name for spec in config.renditions}
-        expected |= cut_preview_sources(config.renditions).keys()
-        if expected <= _rendered_names(session, service_id, boundaries):
-            return
+        source_part_refs = list(revision.source_part_refs)
         repo = ServiceRepository(session)
         service = repo.get(service_id)
+        expected = {spec.name for spec in config.renditions}
+        expected |= cut_preview_sources(config.renditions).keys()
+        if expected <= _rendered_names(session, service, boundaries, source_part_refs):
+            return
         item = repo.to_source_item(service)
-        included = tuple(
-            part for part, row in zip(item.parts, service.parts, strict=True) if row.included
-        )
+        included = _parts_for_refs(item, source_part_refs)
         input_name = service.hints.get(INPUT_HINT)
     result, out_dir, used = _run(
         config,
@@ -279,6 +284,7 @@ def render_revision(
             service_id,
             result,
             out_dir,
+            source_part_refs,
             transcript=replace_transcript,
         )
         _record_run(session, service_id, cache.root, used)
@@ -298,6 +304,7 @@ def render_revision(
                 transcript_markdown=transcript_markdown,
                 field_origins=field_origins,
                 sermon_audio_artifact_id=sermon_audio_id,
+                source_part_refs=source_part_refs,
             )
             log.info(
                 "revision %d: rendered as revision %d (%s)",
@@ -323,7 +330,7 @@ def _run(
     sessions: sessionmaker[Session],
     service_id: int,
     item: SourceItem,
-    included: tuple[object, ...],
+    included: tuple[SourcePart, ...],
     input_name: object,
     processors: Processors,
     cache: StageCache,
@@ -407,6 +414,28 @@ def _bounds_key(b: ServiceBoundaries) -> list[int]:
     return [b.service_start_ms, b.sermon_start_ms, b.sermon_end_ms, b.service_end_ms]
 
 
+def _parts_for_refs(item: SourceItem, refs: Sequence[str]) -> tuple[SourcePart, ...]:
+    by_ref = {part.ref: part for part in item.parts}
+    missing = [ref for ref in refs if ref not in by_ref]
+    if missing:
+        raise ModuleError(f"recording parts are no longer available: {', '.join(missing)}")
+    return tuple(by_ref[ref] for ref in refs)
+
+
+def artifact_matches_source_parts(
+    artifact: Artifact, source_part_refs: Sequence[str], legacy_part_refs: Sequence[str]
+) -> bool:
+    """Whether a stored artifact was cut from the same ordered recording parts.
+
+    Artifacts stored before this metadata existed are accepted only for a revision
+    using every known part, the single selection those deployments could produce.
+    """
+    stored = artifact.meta.get("source_parts")
+    if stored is None:
+        return list(source_part_refs) == list(legacy_part_refs)
+    return isinstance(stored, list) and stored == list(source_part_refs)
+
+
 def _store_files(
     session: Session,
     store: LocalStore,
@@ -414,6 +443,7 @@ def _store_files(
     service_id: int,
     result: LocalRunResult,
     out_dir: Path,
+    source_part_refs: Sequence[str],
     *,
     transcript: bool = True,
 ) -> int | None:
@@ -424,11 +454,16 @@ def _store_files(
     if transcript:
         files.append(("report", out_dir / "report.json"))
     artifacts = ArtifactRepository(session)
-    previews = {a.sha256 for a in artifacts.for_service(service_id) if _is_preview(a)}
+    legacy_refs = [part.ref for part in ServiceRepository(session).get(service_id).parts]
+    previews = {
+        a.sha256
+        for a in artifacts.for_service(service_id)
+        if _is_preview(a) and artifact_matches_source_parts(a, source_part_refs, legacy_refs)
+    }
     sermon_audio_id = None
     for name, path in files:
         ref = store.put(path, mime=mimetypes.guess_type(path.name)[0] or "application/json")
-        meta: dict[str, object] = {"name": name}
+        meta: dict[str, object] = {"name": name, "source_parts": list(source_part_refs)}
         if name == PREVIEW:
             if ref.sha256 in previews:
                 continue
@@ -466,29 +501,42 @@ def _is_preview(artifact: Artifact) -> bool:
     return artifact.kind == "rendition" and artifact.meta.get("name") == PREVIEW
 
 
-def _rendered_names(session: Session, service_id: int, boundaries: ServiceBoundaries) -> set[str]:
-    """Names of everything already cut at these boundaries, cut previews included."""
+def _rendered_names(
+    session: Session,
+    service: Service,
+    boundaries: ServiceBoundaries,
+    source_part_refs: Sequence[str],
+) -> set[str]:
+    """Names of everything already cut at these boundaries from the same parts."""
     key = _bounds_key(boundaries)
+    legacy_refs = [part.ref for part in service.parts]
     return {
         str(a.meta.get("name"))
-        for a in ArtifactRepository(session).for_service(service_id)
-        if a.kind in ("rendition", "sermon_audio") and a.meta.get("boundaries") == key
+        for a in ArtifactRepository(session).for_service(service.id)
+        if a.kind in ("rendition", "sermon_audio")
+        and a.meta.get("boundaries") == key
+        and artifact_matches_source_parts(a, source_part_refs, legacy_refs)
     }
 
 
 def _renditions_for(
-    session: Session, service_id: int, boundaries: ServiceBoundaries
+    session: Session,
+    service: Service,
+    boundaries: ServiceBoundaries,
+    source_part_refs: Sequence[str],
 ) -> dict[str, Artifact]:
-    """The newest stored rendition of each name cut at exactly these boundaries.
+    """The newest stored rendition of each name cut at exactly these boundaries and parts.
 
     Cut previews are left out: outputs never publish them.
     """
     key = _bounds_key(boundaries)
+    legacy_refs = [part.ref for part in service.parts]
     found: dict[str, Artifact] = {}
-    for artifact in ArtifactRepository(session).for_service(service_id):
+    for artifact in ArtifactRepository(session).for_service(service.id):
         if (
             artifact.kind in ("rendition", "sermon_audio")
             and artifact.meta.get("boundaries") == key
+            and artifact_matches_source_parts(artifact, source_part_refs, legacy_refs)
             and not artifact.meta.get("preview")
         ):
             name = str(artifact.meta.get("name"))
@@ -517,27 +565,37 @@ class _Content:
     files: dict[str, ArtifactRef]
 
 
-def _content(session: Session, store: LocalStore, revision_id: int) -> _Content:
+def _content(
+    session: Session, store: LocalStore, revision_id: int, *, missing_ok: bool = False
+) -> _Content:
     sermons = SermonRepository(session)
     revision = sermons.revision(revision_id)
     metadata = sermons.metadata(revision)
     service = ServiceRepository(session).get(sermons.get(revision.sermon_id).service_id)
-    renditions = _renditions_for(session, service.id, sermons.boundaries(revision))
+    renditions = _renditions_for(
+        session, service, sermons.boundaries(revision), revision.source_part_refs
+    )
+    files = {}
+    for name, artifact in renditions.items():
+        try:
+            path = store.path(artifact.sha256)
+        except ArtifactNotFoundError:
+            if not missing_ok:
+                raise
+            continue
+        files[name] = ArtifactRef(
+            path=path,
+            sha256=artifact.sha256,
+            size=artifact.size,
+            mime=artifact.mime,
+            duration_ms=artifact.duration_ms,
+        )
     return _Content(
         metadata=metadata,
         service_id=service.id,
         service_date=metadata.service_date or service.service_date,
         transcript=revision.transcript_markdown,
-        files={
-            name: ArtifactRef(
-                path=store.path(a.sha256),
-                sha256=a.sha256,
-                size=a.size,
-                mime=a.mime,
-                duration_ms=a.duration_ms,
-            )
-            for name, a in renditions.items()
-        },
+        files=files,
     )
 
 
@@ -593,7 +651,7 @@ def pending_request(
         return None
     publication = PublicationRepository(session).find(sermon_id, target.name)
     previous = (
-        _content(session, store, publication.published_revision_id)
+        _content(session, store, publication.published_revision_id, missing_ok=True)
         if publication and publication.published_revision_id
         else None
     )
@@ -687,7 +745,7 @@ def publish_sermon(
                 statuses[target.name] = "published"
                 continue
             previous = (
-                _content(session, store, found.published_revision_id)
+                _content(session, store, found.published_revision_id, missing_ok=True)
                 if found and found.published_revision_id
                 else None
             )

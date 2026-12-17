@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
+import json
 from pathlib import Path
 
 import pytest
@@ -159,6 +160,55 @@ def test_upgrade_recreates_tables_that_other_rows_reference(tmp_path: Path) -> N
             assert conn.execute(text("PRAGMA foreign_keys")).scalar() == 1
     finally:
         engine.dispose()
+
+
+def test_revision_source_parts_backfill_uses_currently_included_parts(tmp_path: Path) -> None:
+    path = tmp_path / "old.sqlite3"
+    upgrade(path, "0012")
+    engine = create_engine(path)
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO services (id, source_type, source_ref, hints_json, discovered_at,"
+                    " cache_entries) VALUES (1, 'local_folder', 'svc', '{}', '2026-11-01', '[]')"
+                )
+            )
+            for row in (
+                "(3, 1, 2, 'part-c', 'c.mp4', 1)",
+                "(1, 1, 0, 'part-a', 'a.mp4', 1)",
+                "(2, 1, 1, 'part-b', 'b.mp4', 0)",
+            ):
+                conn.execute(
+                    text(
+                        "INSERT INTO source_parts (id, service_id, position, ref, name, included)"
+                        f" VALUES {row}"
+                    )
+                )
+            conn.execute(text("INSERT INTO sermons (id, service_id) VALUES (1, 1)"))
+            conn.execute(
+                text(
+                    "INSERT INTO sermon_revisions (id, sermon_id, number, author,"
+                    " service_start_ms, sermon_start_ms, sermon_end_ms, service_end_ms,"
+                    " metadata_json, field_origins_json, content_hash, created_at)"
+                    " VALUES (1, 1, 1, 'system', 0, 1, 2, 3, '{}', '{}', 'h', '2026-11-01')"
+                )
+            )
+        upgrade(path)
+        with engine.connect() as conn:
+            stored = conn.execute(
+                text("SELECT source_parts_json FROM sermon_revisions WHERE id = 1")
+            ).scalar_one()
+            nullable = conn.execute(
+                text(
+                    "SELECT \"notnull\" FROM pragma_table_info('sermon_revisions')"
+                    " WHERE name = 'source_parts_json'"
+                )
+            ).scalar_one()
+    finally:
+        engine.dispose()
+    assert json.loads(stored) == ["part-a", "part-c"]
+    assert nullable == 1
 
 
 def test_pending_migration_writes_a_consistent_backup(tmp_path: Path) -> None:

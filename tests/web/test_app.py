@@ -25,7 +25,9 @@ from georg.core.types import (
 )
 from georg.db.engine import session_factory
 from georg.db.models import Service
+from georg.db.models import SourcePart as SourcePartRow
 from georg.db.repositories import (
+    ActivityRepository,
     ArtifactRepository,
     PublicationRepository,
     SermonRepository,
@@ -80,9 +82,11 @@ def _key(b: ServiceBoundaries) -> list[int]:
 def _config(tmp_path: Path, review: dict[str, object] | None = None) -> GeorgConfig:
     review = dict(review or {})
     outputs = review.pop("outputs", ())
+    timezone = review.pop("timezone", "UTC")
     return GeorgConfig.model_validate({
         "review": review,
         "outputs": outputs,
+        "timezone": timezone,
         "instance": "test",
         "data_dir": tmp_path / "data",
         "inputs": [{"name": "drive", "type": "local_folder", "options": {"root": tmp_path}}],
@@ -109,6 +113,7 @@ def env(engine: Engine, tmp_path: Path, request: pytest.FixtureRequest) -> Itera
     with session_factory(engine).begin() as s:
         UserRepository(s).add("rev", hash_password(PASSWORD), "reviewer")
         UserRepository(s).add("root", hash_password(PASSWORD), "admin")
+        UserRepository(s).add("look", hash_password(PASSWORD), "viewer")
         service, _ = ServiceRepository(s).add_discovered(item)
         artifacts = ArtifactRepository(s)
         audio = artifacts.add(
@@ -452,6 +457,46 @@ def test_restore_creates_revision_and_renders_moved_boundaries(env: Env) -> None
     assert _jobs(env, "render")[-1] == {"revision_id": restored_id}
 
 
+def test_restore_across_different_recording_parts_is_refused(env: Env) -> None:
+    with session_factory(env.engine).begin() as session:
+        service = ServiceRepository(session).get(env.service_id)
+        service.parts.append(
+            SourcePartRow(
+                position=1,
+                ref="2.wav",
+                name="2.wav",
+                size=2,
+                checksum="y",
+                included=True,
+            )
+        )
+        sermons = SermonRepository(session)
+        current = sermons.current_revision(env.sermon_id)
+        assert current is not None
+        sermons.add_revision(
+            env.sermon_id,
+            author="user:1",
+            boundaries=sermons.boundaries(current),
+            metadata=sermons.metadata(current),
+        )
+        ServiceRepository(session).set_part_included(service.parts[0].id, False)
+    _login(env)
+    page = env.client.get(f"/sermons/{env.sermon_id}").text
+    assert "Made from different recording parts" in page
+    assert "Include the same parts and reprocess" in page
+
+    token = _csrf(env.client, f"/sermons/{env.sermon_id}")
+    response = env.client.post(
+        f"/sermons/{env.sermon_id}/revisions/{env.revision_id}/restore",
+        data={"csrf_token": token},
+    )
+    assert "This revision was made from different recording parts (1.wav)" in response.text
+    assert "Include the same parts and reprocess, or restore a newer revision." in response.text
+    with session_factory(env.engine)() as session:
+        assert len(SermonRepository(session).revisions(env.sermon_id)) == 2
+    assert _jobs(env, "render") == []
+
+
 def test_approve_enqueues_publish(env: Env) -> None:
     _login(env)
     token = _csrf(env.client, f"/sermons/{env.sermon_id}")
@@ -594,20 +639,81 @@ def test_approving_a_stale_revision_is_refused(env: Env) -> None:
     assert _jobs(env, "publish") == []
 
 
+def test_recording_parts_are_visible_to_viewers_but_read_only(env: Env) -> None:
+    _login(env, username="look")
+    page = env.client.get(f"/sermons/{env.sermon_id}").text
+    assert "Recording parts" in page
+    assert "1.wav" in page
+    assert "Included" in page
+    assert "included_part_ids" not in page
+    assert "Reprocess with selected parts" not in page
+
+
+@pytest.mark.parametrize("env", [{"timezone": "America/Chicago"}], indirect=True)
+def test_recording_part_modified_time_uses_configured_timezone(env: Env) -> None:
+    with session_factory(env.engine).begin() as session:
+        part = ServiceRepository(session).get(env.service_id).parts[0]
+        part.modified_at = datetime(2026, 7, 19, 13, 43, tzinfo=UTC)
+    _login(env, username="look")
+    page = env.client.get(f"/sermons/{env.sermon_id}").text
+    assert "File modified" in page
+    assert "Jul 19, 2026 8:43 AM" in page
+
+
 def test_reprocess_button_is_admin_only(env: Env) -> None:
     _login(env)
-    assert "reprocess" not in env.client.get(f"/sermons/{env.sermon_id}").text
+    assert "recording-parts-form" not in env.client.get(f"/sermons/{env.sermon_id}").text
     token = _csrf(env.client, f"/sermons/{env.sermon_id}")
     response = env.client.post(f"/sermons/{env.sermon_id}/reprocess", data={"csrf_token": token})
     assert response.status_code == 403
     assert _jobs(env, "process") == []
 
     _login(env, username="root")
-    assert "Reprocess this service" in env.client.get(f"/sermons/{env.sermon_id}").text
+    assert "Reprocess with selected parts" in env.client.get(f"/sermons/{env.sermon_id}").text
     token = _csrf(env.client, f"/sermons/{env.sermon_id}")
     response = env.client.post(f"/sermons/{env.sermon_id}/reprocess", data={"csrf_token": token})
     assert "Reprocessing queued" in response.text
     assert _jobs(env, "process") == [{"service_id": env.service_id, "reprocess": True}]
+
+
+def test_admin_can_select_recording_parts_and_reprocess(env: Env) -> None:
+    with session_factory(env.engine).begin() as session:
+        service = ServiceRepository(session).get(env.service_id)
+        service.parts.append(
+            SourcePartRow(
+                position=1,
+                ref="2.wav",
+                name="2.wav",
+                size=2_000,
+                checksum="y",
+                included=True,
+            )
+        )
+        first_id = service.parts[0].id
+    _login(env, username="root")
+    token = _csrf(env.client, f"/sermons/{env.sermon_id}")
+    empty = env.client.post(
+        f"/sermons/{env.sermon_id}/reprocess",
+        data={"csrf_token": token, "manage_parts": "true"},
+    )
+    assert "Select at least one recording part" in empty.text
+    assert _jobs(env, "process") == []
+    response = env.client.post(
+        f"/sermons/{env.sermon_id}/reprocess",
+        data={
+            "csrf_token": token,
+            "manage_parts": "true",
+            "included_part_ids": str(first_id),
+        },
+    )
+    assert "Selected recording parts saved" in response.text
+    assert _jobs(env, "process") == [{"service_id": env.service_id, "reprocess": True}]
+    with session_factory(env.engine)() as session:
+        parts = ServiceRepository(session).get(env.service_id).parts
+        assert [part.included for part in parts] == [True, False]
+        event = next(e for e in ActivityRepository(session).recent(10) if e.kind == "review")
+        assert event.detail["included_parts"] == ["1.wav"]
+        assert event.detail["excluded_parts"] == ["2.wav"]
 
 
 def test_artifact_supports_range_requests(env: Env) -> None:
@@ -1325,14 +1431,19 @@ def test_reprocess_button_only_where_it_works(env: Env) -> None:
     _login(env, username="root")
     with session_factory(env.engine).begin() as s:
         PublicationRepository(s).prepare(env.sermon_id, "website", env.revision_id, "georg:t:k")
-    assert "Reprocess this service" not in env.client.get(f"/sermons/{env.sermon_id}").text
+    assert "Reprocess with selected parts" not in env.client.get(f"/sermons/{env.sermon_id}").text
     token = _csrf(env.client, f"/sermons/{env.sermon_id}")
     response = env.client.post(f"/sermons/{env.sermon_id}/reprocess", data={"csrf_token": token})
+    assert "reprocessing would replace it" in response.text
+    response = env.client.post(
+        f"/sermons/{env.sermon_id}/reprocess",
+        data={"csrf_token": token, "manage_parts": "true"},
+    )
     assert "reprocessing would replace it" in response.text
     assert _jobs(env, "process") == []
     with session_factory(env.engine).begin() as s:
         ServiceRepository(s).get(env.service_id).purged_at = utcnow()
-    assert "Reprocess this service" in env.client.get(f"/sermons/{env.sermon_id}").text
+    assert "Reprocess with selected parts" in env.client.get(f"/sermons/{env.sermon_id}").text
     token = _csrf(env.client, f"/sermons/{env.sermon_id}")
     env.client.post(f"/sermons/{env.sermon_id}/reprocess", data={"csrf_token": token})
     assert len(_jobs(env, "process")) == 1

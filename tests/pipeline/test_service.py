@@ -3,6 +3,7 @@ import dataclasses
 import os
 import re
 import time
+from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -14,7 +15,15 @@ from test_local_run import PROPOSED, processors, tone
 
 from georg.core.config import GeorgConfig, OutputConfig
 from georg.core.errors import ModuleError, PublicationConflictError
-from georg.core.types import ExternalRef, PublicationRequest
+from georg.core.types import (
+    ArtifactRef,
+    AudioSegment,
+    BoundaryProposal,
+    ExternalRef,
+    PublicationRequest,
+    ServiceBoundaries,
+    Transcript,
+)
 from georg.db.engine import session_factory
 from georg.db.models import Artifact
 from georg.db.repositories import (
@@ -31,7 +40,7 @@ from georg.jobs.queue import JobQueue
 from georg.media.ffmpeg import probe
 from georg.modules.processors.metadata import RulesMetadataGenerator
 from georg.pipeline import Worker, discover, process_service, publish_sermon, render_revision
-from georg.pipeline.service import _renditions_for
+from georg.pipeline.service import _bounds_key, _rendered_names, _renditions_for
 from georg.storage.local import LocalStore
 
 
@@ -82,16 +91,23 @@ def test_discover_then_worker_proposes_a_revision(config: GeorgConfig, engine: E
                          "sermon_audio", "transcript_formatted"]  # fmt: skip
         cuts = cut_previews(s, service_id)
         assert sorted(cuts) == ["sermon_preview", "service_preview"]
+        part_refs = [part.ref for part in ServiceRepository(s).get(service_id).parts]
+        assert revision.source_part_refs == part_refs
         assert cuts["sermon_preview"].meta == {
             "name": "sermon_preview", "span": "sermon", "preview": True,
             "boundaries": [1_000, 4_000, 8_000, 11_000],
+            "source_parts": part_refs,
         }  # fmt: skip
         assert abs((cuts["sermon_preview"].duration_ms or 0) - 4_000) < 200
         assert abs((cuts["service_preview"].duration_ms or 0) - 10_000) < 200
         info = probe(store_path(config, cuts["service_preview"]))
         assert (info.channels, info.sample_rate) == (1, 22050)
         [preview] = previews(s, service_id)
-        assert preview.meta == {"name": "preview", "span": "recording"}
+        assert preview.meta == {
+            "name": "preview",
+            "span": "recording",
+            "source_parts": part_refs,
+        }
         assert abs((preview.duration_ms or 0) - 12_000) < 200
         assert revision.sermon_audio_artifact_id is not None
         service = ServiceRepository(s).get(service_id)
@@ -102,13 +118,51 @@ def test_discover_then_worker_proposes_a_revision(config: GeorgConfig, engine: E
     assert process_service(config, sessions, service_id, processors()) is None
 
 
+def test_rediscovery_preserves_part_exclusions(config: GeorgConfig, engine: Engine) -> None:
+    sessions = session_factory(engine)
+    queue = JobQueue(engine)
+    [service_id] = discover(config, sessions, queue)
+    with sessions.begin() as s:
+        service = ServiceRepository(s).get(service_id)
+        ServiceRepository(s).set_part_included(service.parts[1].id, False)
+
+    assert discover(config, sessions, queue) == []
+    with sessions() as s:
+        parts = ServiceRepository(s).get(service_id).parts
+        assert [part.name for part in parts] == ["1.wav", "2.wav"]
+        assert [part.included for part in parts] == [True, False]
+
+
 def test_reprocess_adds_a_second_system_revision(config: GeorgConfig, engine: Engine) -> None:
     sessions = session_factory(engine)
     sermon_id, first_id = processed(config, engine)
-    with sessions() as s:
+    with sessions.begin() as s:
         service_id = SermonRepository(s).get(sermon_id).service_id
+        service = ServiceRepository(s).get(service_id)
+        ServiceRepository(s).set_part_included(service.parts[1].id, False)
 
-    new_id = process_service(config, sessions, service_id, processors(), reprocess=True)
+    class ShortDetector:
+        version = "short-detector-1"
+
+        def detect(
+            self,
+            segments: Sequence[AudioSegment],
+            duration_ms: int,
+            transcript: Transcript | None,
+        ) -> BoundaryProposal:
+            return BoundaryProposal(
+                boundaries=ServiceBoundaries(
+                    service_start_ms=500,
+                    sermon_start_ms=1_000,
+                    sermon_end_ms=4_000,
+                    service_end_ms=4_800,
+                ),
+                confidence=0.9,
+                explanation="short fake",
+            )
+
+    procs = dataclasses.replace(processors(), detector=ShortDetector())
+    new_id = process_service(config, sessions, service_id, procs, reprocess=True)
     assert new_id is not None and new_id != first_id
     with sessions() as s:
         sermons = SermonRepository(s)
@@ -117,8 +171,11 @@ def test_reprocess_adds_a_second_system_revision(config: GeorgConfig, engine: En
         assert current.author == "system"
         assert current.number == 2
         assert current.parent_revision_id == first.id
+        service = ServiceRepository(s).get(service_id)
+        assert first.source_part_refs == [part.ref for part in service.parts]
+        assert current.source_part_refs == [service.parts[0].ref]
         assert sermons.get(sermon_id).current_revision_id == new_id
-        assert ServiceRepository(s).get(service_id).status_summary == "awaiting review"
+        assert service.status_summary == "awaiting review"
 
 
 def test_reprocess_is_refused_once_published(config: GeorgConfig, engine: Engine) -> None:
@@ -291,11 +348,17 @@ def test_render_adds_missing_cut_previews(config: GeorgConfig, engine: Engine) -
     sermon_id, revision_id = processed(config, engine)
     with sessions.begin() as s:
         service_id = SermonRepository(s).get(sermon_id).service_id
+        service = ServiceRepository(s).get(service_id)
+        ServiceRepository(s).set_part_included(service.parts[1].id, False)
         for artifact in cut_previews(s, service_id).values():
             s.delete(artifact)  # as if rendered before cut previews existed
     render_revision(config, sessions, revision_id, processors())
     with sessions() as s:
-        assert sorted(cut_previews(s, service_id)) == ["sermon_preview", "service_preview"]
+        cuts = cut_previews(s, service_id)
+        assert sorted(cuts) == ["sermon_preview", "service_preview"]
+        service = ServiceRepository(s).get(service_id)
+        all_refs = [part.ref for part in service.parts]
+        assert all(cut.meta["source_parts"] == all_refs for cut in cuts.values())
 
 
 def test_publication_never_uses_cut_previews(config: GeorgConfig, engine: Engine) -> None:
@@ -304,9 +367,59 @@ def test_publication_never_uses_cut_previews(config: GeorgConfig, engine: Engine
     with sessions() as s:
         sermons = SermonRepository(s)
         service_id = sermons.get(sermon_id).service_id
-        boundaries = sermons.boundaries(sermons.revision(revision_id))
-        names = set(_renditions_for(s, service_id, boundaries))
+        service = ServiceRepository(s).get(service_id)
+        revision = sermons.revision(revision_id)
+        boundaries = sermons.boundaries(revision)
+        names = set(_renditions_for(s, service, boundaries, revision.source_part_refs))
     assert names == {"sermon", "service_hq", "service_phone"}
+
+
+def test_equal_timestamp_cut_from_other_recording_parts_is_not_reused(
+    config: GeorgConfig, engine: Engine
+) -> None:
+    sessions = session_factory(engine)
+    sermon_id, revision_id = processed(config, engine)
+    with sessions() as s:
+        sermons = SermonRepository(s)
+        service_id = sermons.get(sermon_id).service_id
+        service = ServiceRepository(s).get(service_id)
+        revision = sermons.revision(revision_id)
+        boundaries = sermons.boundaries(revision)
+        refs = list(revision.source_part_refs)
+    assert len(refs) == 2
+
+    def add_cut(sha256: str, parts: list[str]) -> None:
+        with sessions.begin() as s:
+            service = ServiceRepository(s).get(service_id)
+            ArtifactRepository(s).add(
+                service.id,
+                "rendition",
+                ArtifactRef(
+                    path=Path("/unused"),
+                    sha256=sha256,
+                    size=1,
+                    mime="audio/mpeg",
+                    duration_ms=1,
+                ),
+                storage_key=sha256,
+                meta={
+                    "name": "equal_cut",
+                    "boundaries": _bounds_key(boundaries),
+                    "source_parts": parts,
+                },
+            )
+
+    matching = "c" * 64
+    add_cut("b" * 64, refs[:1])
+    with sessions() as s:
+        service = ServiceRepository(s).get(service_id)
+        assert "equal_cut" not in _renditions_for(s, service, boundaries, refs)
+        assert "equal_cut" not in _rendered_names(s, service, boundaries, refs)
+    add_cut(matching, refs)
+    with sessions() as s:
+        service = ServiceRepository(s).get(service_id)
+        assert _renditions_for(s, service, boundaries, refs)["equal_cut"].sha256 == matching
+        assert "equal_cut" in _rendered_names(s, service, boundaries, refs)
 
 
 def test_render_preserves_edited_metadata_and_replaces_unedited_transcript(
@@ -506,6 +619,49 @@ def test_publish_sends_previous_and_parks_conflicts(config: GeorgConfig, engine:
         assert pub is not None and pub.status == "published"
         assert pub.published_revision_id == second and pub.conflict_fields is None
         assert pub.published_at is not None and pub.published_at > written_at
+
+
+def test_publish_tolerates_a_purged_previous_rendition_file(
+    config: GeorgConfig, engine: Engine
+) -> None:
+    sessions = session_factory(engine)
+    sermon_id, first = processed(config, engine)
+    with sessions.begin() as s:
+        user_id = UserRepository(s).add("rev", "x", "admin").id
+        SermonRepository(s).approve(first, approved_by=user_id)
+    website = FakeOutput("website", {"sermon"})
+    publish_sermon(config, sessions, sermon_id, outputs=[website])
+
+    edited = PROPOSED.model_copy(update={"sermon_start_ms": 2_000})
+    with sessions.begin() as s:
+        repo = SermonRepository(s)
+        old = repo.revision(first)
+        second = repo.add_revision(
+            sermon_id,
+            author=f"user:{user_id}",
+            boundaries=edited,
+            metadata=repo.metadata(old),
+            transcript_markdown="edited transcript",
+        ).id
+    render_revision(config, sessions, second, processors())
+    with sessions.begin() as s:
+        SermonRepository(s).approve(second, approved_by=user_id)
+    with sessions() as s:
+        repo = SermonRepository(s)
+        old_audio = ArtifactRepository(s).get(repo.revision(first).sermon_audio_artifact_id or 0)
+        current = repo.current_revision(sermon_id)
+        assert current is not None
+        new_audio = ArtifactRepository(s).get(current.sermon_audio_artifact_id or 0)
+        assert old_audio.sha256 != new_audio.sha256
+        old_path = store_path(config, old_audio)
+    old_path.unlink()
+
+    assert publish_sermon(config, sessions, sermon_id, outputs=[website]) == {
+        "website": "published"
+    }
+    sent = website.requests[-1]
+    assert sent.previous is not None
+    assert sent.previous.files == {}
 
 
 def test_publish_waits_for_missing_renditions(config: GeorgConfig, engine: Engine) -> None:

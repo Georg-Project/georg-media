@@ -16,6 +16,39 @@
 
 {% include "_render_status.html" %}
 
+<section aria-labelledby="parts-h">
+  <h2 id="parts-h">Recording parts</h2>
+  <p class="hint">The source files are joined in this order. Excluded parts stay available so you can include them again later.</p>
+  <div class="scroll">
+  <table>
+    <thead><tr><th scope="col">Part</th><th scope="col">File modified</th><th scope="col">Size</th><th scope="col">Status</th></tr></thead>
+    <tbody>
+    {% for part in parts %}
+      <tr>
+        <td>{{ part.position + 1 }}. {{ part.name }}</td>
+        <td>{{ format_file_modified(part.modified_at) }}</td>
+        <td>{{ human_bytes(part.size) if part.size is not none else "—" }}</td>
+        <td>
+          {% if user.is_admin and can_reprocess %}
+          <label class="inline-check nowrap"><input type="checkbox" name="included_part_ids" value="{{ part.id }}" form="recording-parts-form"{% if part.included %} checked{% endif %}> Included</label>
+          {% else %}
+          {{ "Included" if part.included else "Excluded" }}
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% if user.is_admin and can_reprocess %}
+  <form method="post" action="/sermons/{{ sermon.id }}/reprocess" id="recording-parts-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="manage_parts" value="true">
+    <button type="submit">Reprocess with selected parts</button>
+  </form>
+  {% endif %}
+</section>
+
 {% if purged %}
 {% include "_purged.html" %}
 {% else %}
@@ -176,10 +209,15 @@
         <td>{{ r.field_origins | dictsort | selectattr(1, "equalto", "user") | map(attribute=0) | join(", ") }}</td>
         <td>
           {% if r.id != revision.id and user.can_edit %}
-          <form method="post" action="/sermons/{{ sermon.id }}/revisions/{{ r.id }}/restore">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <button type="submit" class="small">Restore</button>
-          </form>
+            {% if r.source_part_refs == current_source_part_refs %}
+            <form method="post" action="/sermons/{{ sermon.id }}/revisions/{{ r.id }}/restore">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit" class="small">Restore</button>
+            </form>
+            {% else %}
+            <button type="button" class="small" disabled>Restore</button>
+            <div class="hint">Made from different recording parts. Include the same parts and reprocess, or restore a newer revision.</div>
+            {% endif %}
           {% endif %}
         </td>
       </tr>
