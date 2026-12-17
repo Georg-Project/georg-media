@@ -106,7 +106,11 @@ main:has(#show-advanced:not(:checked)) .advanced,
 main:has(#show-advanced:checked) .basic-only { display: none; }
 
 .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: .75rem; margin: .75rem 0; }
-.card { background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: .8rem 1rem; }
+.card { position: relative; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: .8rem 1rem; }
+.card-link { display: block; }
+.card-link::after { content: ""; position: absolute; inset: 0; z-index: 1; }
+.card-link:hover { text-decoration: none; }
+.attention-list { position: relative; z-index: 2; }
 .card-number { font-family: var(--serif); font-size: 1.9rem; font-weight: 700; color: var(--midnight); margin: 0; }
 .card-label { margin: .1rem 0 0; color: var(--muted); }
 .card-sub { margin: .15rem 0 0; font-size: .85rem; color: var(--muted); }

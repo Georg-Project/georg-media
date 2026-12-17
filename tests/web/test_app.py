@@ -35,6 +35,7 @@ from georg.db.types import utcnow
 from georg.jobs.queue import JobQueue
 from georg.storage.local import LocalStore
 from georg.web import create_app
+from georg.web.app import _church_year_start, _first_sunday_in_advent
 from georg.web.auth import hash_password
 
 PASSWORD = "correct horse battery"
@@ -1331,19 +1332,40 @@ def test_reprocess_button_only_where_it_works(env: Env) -> None:
     assert len(_jobs(env, "process")) == 1
 
 
+def test_church_year_starts_on_advent_1() -> None:
+    assert _first_sunday_in_advent(2022) == date(2022, 11, 27)
+    assert _first_sunday_in_advent(2023) == date(2023, 12, 3)
+    assert _first_sunday_in_advent(2026) == date(2026, 11, 29)
+    assert _church_year_start(date(2026, 12, 17)) == date(2026, 11, 29)
+    assert _church_year_start(date(2026, 11, 20)) == date(2025, 11, 30)
+    assert _church_year_start(date(2026, 11, 29)) == date(2026, 11, 29)
+    assert _church_year_start(date(2026, 11, 28)) == date(2025, 11, 30)
+
+
 def test_dashboard_shows_cards_recent_services_and_processing(env: Env) -> None:
     _login(env)
     job_id = env.queue.enqueue("process", {"service_id": env.service_id})
     html = env.client.get("/").text
     assert "<h1>Dashboard</h1>" in html
-    assert "Services this year" in html
+    assert "Services this church year" in html
     assert "Sermons published" in html
     assert "SPX 11.01.26" in html  # recent services
     assert "Needs review" in html
+    assert 'href="/services?attention=1"' in html
+    assert f'href="/services/{env.service_id}">' in html
+    assert "2026-11-01" in html and "SPX 11.01.26" in html
     assert "Processing" in html  # the processing card lists the queued job
     env.queue.cancel(job_id)
     html = env.client.get("/").text
     assert "processing-card" not in html
+
+
+def test_services_attention_filter_is_obvious_and_only_shows_attention(env: Env) -> None:
+    _login(env)
+    html = env.client.get("/services?attention=1").text
+    assert "Only services needing attention" in html
+    assert 'href="/services">Show the full services list</a>' in html
+    assert f'data-status="{env.service_id}">Needs review<' in html
 
 
 def test_dashboard_hides_health_from_non_admins(env: Env) -> None:

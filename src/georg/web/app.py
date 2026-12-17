@@ -726,12 +726,13 @@ def create_app(
         found = ServiceRepository(session).newest_first()
         status = statuses(session, found)
         same_date = same_date_posts(session, found)
-        year = utcnow().year
+        local_today = utcnow().astimezone(ZoneInfo(config.timezone)).date()
+        church_year_start = _church_year_start(local_today)
         this_year = [
             s
             for s in found
-            if (s.service_date and s.service_date.year == year)
-            or (s.service_date is None and s.discovered_at.year == year)
+            if (s.service_date or s.discovered_at.astimezone(ZoneInfo(config.timezone)).date())
+            >= church_year_start
         ]
         published = session.scalars(
             select(Publication).where(Publication.status == "published")
@@ -741,6 +742,14 @@ def create_app(
             s
             for s in found
             if _needs_attention(status[s.id], same_date.get(s.id, {}).get("posts", []))
+        ]
+        attention_items = [
+            {
+                "service": s,
+                "date": s.service_date
+                or s.discovered_at.astimezone(ZoneInfo(config.timezone)).date(),
+            }
+            for s in attention
         ]
         recent = [
             {"service": svc, "status": status[svc.id]}
@@ -775,6 +784,7 @@ def create_app(
             "services_this_year": len(this_year),
             "sermons_published": sermons_published,
             "attention": attention,
+            "attention_items": attention_items,
             "status_of": status,
             "recent": recent,
             "last_service": last,
@@ -790,6 +800,7 @@ def create_app(
         user: User,
         session: DB,
         show_all: Annotated[bool, Query(alias="all")] = False,
+        attention_only: Annotated[bool, Query(alias="attention")] = False,
     ) -> HTMLResponse:
         found = ServiceRepository(session).newest_first(limit=200)
         status = statuses(session, found)
@@ -801,10 +812,14 @@ def create_app(
             row = {"service": service, "status": status[service.id], "same_date": posts}
             row["shown"] = service.discovered_at >= recent or _needs_attention(row["status"], posts)
             rows.append(row)
-        visible = rows if show_all else [r for r in rows if r["shown"]]
+        if attention_only:
+            visible = [r for r in rows if _needs_attention(r["status"], r["same_date"])]
+        else:
+            visible = rows if show_all else [r for r in rows if r["shown"]]
         context = {
             "rows": visible,
             "show_all": show_all,
+            "attention_only": attention_only,
             "hidden": len(rows) - len([r for r in rows if r["shown"]]),
             "recent_days": RECENT_DAYS,
         }
@@ -1467,6 +1482,20 @@ def _failed_processing(jobs: Sequence[JobInfo]) -> set[int]:
         if job.kind == PROCESS and isinstance(service_id, int):
             latest[service_id] = job.status
     return {service_id for service_id, status in latest.items() if status == "failed"}
+
+
+def _first_sunday_in_advent(year: int) -> date:
+    """Return Advent 1, the fourth Sunday before Christmas Day."""
+    christmas = date(year, 12, 25)
+    sunday_before_christmas = christmas - timedelta(days=christmas.weekday() + 1)
+    return sunday_before_christmas - timedelta(days=21)
+
+
+def _church_year_start(today: date) -> date:
+    """Return the Advent 1 date for the church year containing ``today``."""
+    year = today.year
+    start = _first_sunday_in_advent(year)
+    return start if today >= start else _first_sunday_in_advent(year - 1)
 
 
 def _needs_attention(status: str, same_date_posts: Sequence[object]) -> bool:

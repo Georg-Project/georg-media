@@ -5,7 +5,8 @@
 <div class="cards">
   <div class="card">
     <p class="card-number">{{ services_this_year }}</p>
-    <p class="card-label">Services this year</p>
+    <p class="card-label">Services this church year</p>
+    <p class="card-sub">{% if last_service %}Last service: {{ last_service.service_date.strftime("%a, %b %-d") }}{% else %}No services yet{% endif %}</p>
   </div>
   <div class="card">
     <p class="card-number">{{ sermons_published }}</p>
@@ -13,12 +14,18 @@
   </div>
   <div class="card{% if not attention %} card-ok{% endif %}">
     {% if attention %}
-    <p class="card-number">{{ attention|length }}</p>
-    <p class="card-label">{% if attention|length == 1 %}Needs{% else %}Need{% endif %} attention</p>
+    <a class="card-link" href="/services?attention=1">
+      <p class="card-number">{{ attention|length }}</p>
+      <p class="card-label">{% if attention|length == 1 %}Needs{% else %}Need{% endif %} attention</p>
+    </a>
+    {% if attention|length <= 3 %}
+    <ul class="attention-list">
+      {% for item in attention_items %}<li><a href="/services/{{ item.service.id }}">{{ item.date }} — {{ item.service.title or item.service.source_ref }}</a></li>{% endfor %}
+    </ul>
+    {% endif %}
     {% else %}
     <p class="card-label card-ok-label">All up to date</p>
     {% endif %}
-    <p class="card-sub">{% if last_service %}Last service: {{ last_service.service_date.strftime("%a, %b %-d") }}{% else %}No services yet{% endif %}</p>
   </div>
 </div>
 
