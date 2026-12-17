@@ -18,7 +18,7 @@ from fastapi import Depends, FastAPI, Form, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import Engine, delete
+from sqlalchemy import Engine, delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
@@ -32,7 +32,9 @@ from georg.core.types import ServiceBoundaries
 from georg.db.engine import session_factory
 from georg.db.models import USER_ROLES, Artifact, Publication, SermonRevision, Service
 from georg.db.repositories import (
+    ActivityRepository,
     ArtifactRepository,
+    AuditRepository,
     IdentityRepository,
     NotCurrentRevisionError,
     NotFoundError,
@@ -50,6 +52,7 @@ from georg.pipeline.service import pending_request
 from georg.storage.base import ArtifactNotFoundError
 from georg.storage.local import LocalStore
 from georg.web import admin
+from georg.web.admin import health_data, human_bytes
 from georg.web.auth import (
     SESSION_USER,
     CsrfError,
@@ -694,7 +697,83 @@ def create_app(
             for s in services
         }
 
+    # --- dashboard ----------------------------------------------------------------
+
     @app.get("/", response_class=HTMLResponse)
+    def dashboard(request: Request, user: User, session: DB) -> HTMLResponse:
+        found = ServiceRepository(session).newest_first()
+        status = statuses(session, found)
+        same_date = same_date_posts(session, found)
+        year = utcnow().year
+        this_year = [
+            s
+            for s in found
+            if (s.service_date and s.service_date.year == year)
+            or (s.service_date is None and s.discovered_at.year == year)
+        ]
+        published = session.scalars(
+            select(Publication).where(Publication.status == "published")
+        ).all()
+        sermons_published = len({p.sermon_id for p in published})
+        attention = [
+            s
+            for s in found
+            if _needs_attention(status[s.id], same_date.get(s.id, {}).get("posts", []))
+        ]
+        recent = [
+            {"service": svc, "status": status[svc.id]}
+            for svc in sorted(
+                found, key=lambda x: (x.service_date or date.min, x.id), reverse=True
+            )[:5]
+        ]
+        last = next(
+            iter(
+                sorted(
+                    (s for s in found if s.service_date),
+                    key=lambda x: x.service_date or date.min,
+                    reverse=True,
+                )
+            ),
+            None,
+        )
+        running: list[dict[str, Any]] = []
+        for job in [j for st in ACTIVE_STATUSES for j in queue.list(status=st)]:
+            service_id = job.payload.get("service_id")
+            title = None
+            if isinstance(service_id, int):
+                try:
+                    svc = ServiceRepository(session).get(service_id)
+                    title = svc.title or svc.source_ref
+                except NotFoundError:
+                    pass
+            running.append(
+                {
+                    "kind": job.kind,
+                    "status": job.status,
+                    "title": title,
+                    "summary": (
+                        ServiceRepository(session).get(service_id).status_summary
+                        if isinstance(service_id, int) and job.kind == PROCESS
+                        else None
+                    ),
+                    "attempts": job.attempts,
+                    "id": job.id,
+                }
+            )
+        context = {
+            "services_this_year": len(this_year),
+            "sermons_published": sermons_published,
+            "attention": attention,
+            "status_of": status,
+            "recent": recent,
+            "last_service": last,
+            "running": sorted(running, key=lambda r: r["id"], reverse=True),
+            "health": health_data(config, queue) if user.is_admin else None,
+            "human_bytes": human_bytes,
+        }
+        return render(request, "dashboard.html", context, user=user)
+
+    @app.get("/services", response_class=HTMLResponse)
     def services(
         request: Request,
         user: User,
@@ -993,6 +1072,15 @@ def create_app(
                     raise NotFoundError(f"revision {revision_id} not found")
                 sermons.approve(revision_id, approved_by=user.id, note=note.strip() or None)
                 number = sermons.revision(revision_id).number
+                sermon = sermons.get(sermon_id)
+                service = ServiceRepository(session).get(sermon.service_id)
+                ActivityRepository(session).record(
+                    "review",
+                    f"{user.username} approved revision {number}"
+                    + (f" of {service.title}" if service.title else ""),
+                    service_id=sermon.service_id,
+                    detail={"sermon_id": sermon_id, "revision_id": revision_id},
+                )
                 payload = publish_payload(session, sermon_id)
         except NotCurrentRevisionError:
             _flash(request, "A newer revision exists; review it before approving.", "error")
@@ -1072,22 +1160,122 @@ def create_app(
             headers={"Cache-Control": "private, max-age=86400, immutable"},
         )
 
-    # --- jobs -------------------------------------------------------------------------
+    # --- activity ---------------------------------------------------------------------
 
     def jobs_context() -> dict[str, Any]:
         jobs = [j for s in (*ACTIVE_STATUSES, "failed") for j in queue.list(status=s)]
         jobs.sort(key=lambda j: j.id, reverse=True)
         return {"jobs": jobs, "discovering": bool(active_jobs(DISCOVER))}
 
-    @app.get("/jobs", response_class=HTMLResponse)
-    def jobs(request: Request, user: User) -> HTMLResponse:
-        return render(request, "jobs.html", jobs_context(), user=user)
+    ACTIVITY_KINDS: Final = (
+        "discovery",
+        "processing",
+        "publish",
+        "review",
+        "jobs",
+        "retention",
+        "settings",
+        "users",
+        "account",
+    )
 
-    @app.get("/jobs/table", response_class=HTMLResponse)
-    def jobs_table(request: Request, user: User) -> HTMLResponse:
+    def audit_kind(action: str) -> str:
+        if action.startswith("settings.") or action.startswith("check."):
+            return "settings"
+        if action.startswith("user."):
+            return "users"
+        if action.startswith("account."):
+            return "account"
+        if action.startswith("service.purge"):
+            return "retention"
+        return "settings"
+
+    def audit_message(action: str, target: str | None, user_name: str) -> str:
+        target = target or ""
+        messages = {
+            "user.add": f"User added: {target}",
+            "user.role": f"Role changed for {target}",
+            "user.disable": f"User disabled: {target}",
+            "user.enable": f"User enabled: {target}",
+            "user.email": f"Email changed for {target}",
+            "user.password_reset": f"Password reset for {target}",
+            "settings.change": f"Setting changed: {target}",
+            "settings.revert": f"Setting reverted: {target}",
+            "check.run": f"Connection test run: {target}",
+            "account.password": f"{user_name} changed their password",
+            "account.email": f"{user_name} changed their email",
+            "service.purge": f"Files removed by retention cleanup: {target}",
+        }
+        return messages.get(action, f"{action} {target}".strip())
+
+    def activity_events(
+        session: Session,
+        kind: str | None,
+        errors_only: bool,
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        kinds = [kind] if kind else None
+        events = ActivityRepository(session).recent(limit, kinds=kinds, errors_only=errors_only)
+        rows: list[dict[str, Any]] = [
+            {
+                "at": e.at,
+                "kind": e.kind,
+                "level": e.level,
+                "message": e.message,
+                "detail": e.detail,
+                "service_id": e.service_id,
+            }
+            for e in events
+        ]
+        names = {u.id: u.username for u in UserRepository(session).all()}
+        for entry in AuditRepository(session).recent(100):
+            entry_kind = audit_kind(entry.action)
+            if kind and entry_kind != kind:
+                continue
+            if errors_only:
+                continue
+            user_name = names.get(entry.user_id, "?") if entry.user_id is not None else "system"
+            rows.append(
+                {
+                    "at": entry.at,
+                    "kind": entry_kind,
+                    "level": "info",
+                    "message": audit_message(entry.action, entry.target, user_name),
+                    "detail": {"by": user_name, **entry.detail},
+                    "service_id": None,
+                }
+            )
+        rows.sort(key=lambda r: r["at"], reverse=True)
+        return rows[:limit]
+
+    @app.get("/activity", response_class=HTMLResponse)
+    def activity_page(
+        request: Request,
+        user: User,
+        session: DB,
+        kind: Annotated[str | None, Query()] = None,
+        errors: Annotated[bool, Query()] = False,
+    ) -> HTMLResponse:
+        if kind not in ACTIVITY_KINDS:
+            kind = None
+        context = {
+            **jobs_context(),
+            "events": activity_events(session, kind, errors),
+            "kinds": ACTIVITY_KINDS,
+            "kind": kind,
+            "errors_only": errors,
+        }
+        return render(request, "activity.html", context, user=user)
+
+    @app.get("/activity/queue", response_class=HTMLResponse)
+    def activity_queue(request: Request, user: User) -> HTMLResponse:
         return render(request, "_jobs_table.html", jobs_context(), user=user)
 
-    @app.post("/jobs/discover")
+    @app.get("/jobs")
+    def jobs_redirect(request: Request) -> Response:
+        return _redirect("/activity")
+
+    @app.post("/activity/discover")
     def check_recordings(request: Request, user: Editor, session: DB) -> Response:
         if (blocked := paused_notice(session)) is not None:
             _flash(request, blocked, "error")
@@ -1096,7 +1284,7 @@ def create_app(
         else:
             queue.enqueue(DISCOVER, {})
             _flash(request, "Checking for new recordings; new services appear when found.")
-        return _redirect("/jobs")
+        return _redirect("/activity")
 
     admin.register(
         app,

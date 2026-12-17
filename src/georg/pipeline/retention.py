@@ -20,7 +20,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from georg.core.config import GeorgConfig
 from georg.db.models import Artifact, Publication, Sermon, SermonRevision, Service, StageRun
-from georg.db.repositories import AuditRepository
+from georg.db.repositories import ActivityRepository, AuditRepository
 from georg.db.types import utcnow
 from georg.jobs.queue import JobQueue
 from georg.storage.local import LocalStore
@@ -185,6 +185,10 @@ def cleanup(
     _stale_cache(sessions, cache_root, now - timedelta(days=days), purged, report)
     if not dry_run:
         _delete(report.stale_cache)
+        with sessions.begin() as session:
+            pruned = ActivityRepository(session).prune_before(now - timedelta(days=days))
+        if pruned:
+            log.info("pruned %d activity events older than %d days", pruned, days)
     return report
 
 

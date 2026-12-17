@@ -266,8 +266,20 @@ def setting_value(row: Any, raw: str) -> Any:
     return raw
 
 
+def health_data(config: GeorgConfig, queue: JobQueue) -> dict[str, Any]:
+    """Version, disk space and job counts, shown to admins on the Dashboard."""
+    return {
+        "disks": [disk("Data directory", config.data_dir), disk("Root filesystem", Path("/"))],
+        "counts": queue.counts(),
+        "failed": queue.failed_since(utcnow() - FAILED_WINDOW),
+        "version": __version__,
+        "commit": git_commit(),
+        "last_finished": queue.last_finished_at(),
+    }
+
+
 def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentUser]) -> None:
-    config, sessions, readers, queue = deps.config, deps.sessions, deps.readers, deps.queue
+    config, sessions, readers = deps.config, deps.sessions, deps.readers
     file_config = deps.file_config
     render, redirect, flash = deps.render, deps.redirect, deps.flash
     executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="georg-check")
@@ -302,32 +314,10 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
 
     # --- overview and health ----------------------------------------------------------
 
-    def health() -> dict[str, Any]:
-        return {
-            "disks": [disk("Data directory", config.data_dir), disk("Root filesystem", Path("/"))],
-            "counts": queue.counts(),
-            "failed": queue.failed_since(utcnow() - FAILED_WINDOW),
-            "version": __version__,
-            "commit": git_commit(),
-            "last_finished": queue.last_finished_at(),
-        }
-
-    @app.get("/admin", response_class=HTMLResponse)
-    def admin_home(request: Request, user: Admin) -> HTMLResponse:
-        with readers() as session:
-            names = {u.id: u.username for u in UserRepository(session).all()}
-            entries = [
-                {
-                    "at": e.at,
-                    "user": names.get(e.user_id, "?") if e.user_id is not None else "system",
-                    "action": e.action,
-                    "target": e.target,
-                    "detail": e.detail,
-                }
-                for e in AuditRepository(session).recent(AUDIT_LIMIT)
-            ]
-        context = {"health": health(), "audit": entries, "human_bytes": human_bytes}
-        return render(request, "admin.html", context, user=user)
+    @app.get("/admin")
+    def admin_home(request: Request, user: User) -> Response:
+        """The admin overview is folded into the Dashboard and the Activity page."""
+        return redirect("/")
 
     # --- users ------------------------------------------------------------------------
 

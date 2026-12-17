@@ -60,13 +60,17 @@ uses a throwaway key and allows session cookies over plain HTTP; otherwise serve
 it behind HTTPS.
 
 Roles: `admin`, `reviewer` and `viewer`. Viewers see everything but can't save,
-approve, publish, reprocess or run jobs. Admins also get `/admin`, which has:
-- users: add users, change roles, reset passwords (typed, or generated and shown once),
-  and disable or enable accounts;
-- the effective settings, read-only and with secrets masked;
-- connection tests for the inputs, outputs and SMTP;
-- health: disk space, jobs, and the version (commit from `$GEORG_GIT_COMMIT` if set);
-- an audit log.
+approve, publish, reprocess or run jobs. The Dashboard (`/`) shows summary cards,
+recent services, what is processing, and — for admins — health: disk space, jobs, and
+the version (commit from `$GEORG_GIT_COMMIT` if set). The Activity page (`/activity`)
+is one chronological, filterable log of what Georg did — discoveries, processing,
+approvals, publishes, failures, retries, retention cleanups, and settings or user
+changes (the audit log) — plus the queued and running jobs and the "Check for new
+recordings" button. Admins also get `/admin/users` (hidden with WordPress sign-in,
+where users are managed on the website): add users, change roles, reset passwords
+(typed, or generated and shown once), and disable or enable accounts. `/admin/settings`
+has the effective settings, editable where allowed, with secrets masked, plus
+connection tests for the inputs, outputs and SMTP.
 
 Everyone can change their own password and email address at `/account`. With WordPress
 sign-in there is no Account page: the email address comes from the website profile.

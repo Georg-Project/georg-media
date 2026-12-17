@@ -20,11 +20,20 @@
     <a class="brand" href="/" aria-label="Georg home"><img src="{{ url_for('static', path='georg.svg').path }}" alt="Georg"></a>
     {% if user %}
     <nav aria-label="Main">
-      <a href="/">Services</a>
-      <a href="/jobs">Jobs</a>
-      {% if user.is_admin %}<a href="/admin">Admin</a>{% endif %}
-      <a href="/admin/settings">Settings</a>
-      {% if not wordpress_mode %}<a href="/account">Account</a>{% endif %}
+      {% macro navitem(href, label, icon, active) -%}
+      <a href="{{ href }}"{% if active %} aria-current="page"{% endif %}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{{ icon | safe }}</svg>
+        <span>{{ label }}</span>
+      </a>
+      {%- endmacro %}
+      {{ navitem("/", "Dashboard", '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9 21v-6h6v6"/>', request.url.path == "/") }}
+      {{ navitem("/services", "Services", '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/><path d="M8 4v5"/>', request.url.path.startswith("/services") or request.url.path.startswith("/sermons")) }}
+      {{ navitem("/activity", "Activity", '<path d="M3 12h4l3 8 4-16 3 8h4"/>', request.url.path.startswith("/activity")) }}
+      {{ navitem("/admin/settings", "Settings", '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.01a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55h.01a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.01a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.55 1z"/>', request.url.path.startswith("/admin/settings")) }}
+      {% if user.is_admin and not wordpress_mode %}
+      {{ navitem("/admin/users", "Users", '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6"/><path d="M16 5.5a3.5 3.5 0 0 1 0 5.4"/><path d="M18.5 14.6c1.9.8 3 2.4 3 5.4"/>', request.url.path.startswith("/admin/users")) }}
+      {% endif %}
+      {% if not wordpress_mode %}<a href="/account"{% if request.url.path.startswith("/account") %} aria-current="page"{% endif %}><span>Account</span></a>{% endif %}
       <form method="post" action="/logout" class="inline">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <button type="submit" class="link">Log out {{ user.username }}</button>

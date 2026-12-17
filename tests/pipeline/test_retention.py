@@ -9,6 +9,7 @@ from georg.core.types import SermonMetadata, ServiceBoundaries, SourceItem, Sour
 from georg.db.engine import session_factory
 from georg.db.models import Service
 from georg.db.repositories import (
+    ActivityRepository,
     ArtifactRepository,
     AuditRepository,
     PublicationRepository,
@@ -143,3 +144,24 @@ def test_discovery_does_not_fetch_a_purged_service_again(tmp_path: Path, engine:
     with session_factory(engine).begin() as s:
         service, new = ServiceRepository(s).add_discovered(item)
         assert not new and service.id == service_id and service.purged_at is not None
+
+
+def test_cleanup_prunes_old_activity_events(tmp_path: Path, engine: Engine) -> None:
+    config = _config(tmp_path, days=30)
+    sessions = session_factory(engine)
+    with sessions.begin() as s:
+        events = ActivityRepository(s)
+        old = events.record("discovery", "old event")
+        old.at = utcnow() - timedelta(days=31)
+        events.record("discovery", "new event")
+    cleanup(config, sessions, JobQueue(engine))
+    with sessions() as s:
+        messages = [e.message for e in ActivityRepository(s).recent()]
+    assert messages == ["new event"]
+    # dry runs delete nothing
+    with sessions.begin() as s:
+        old2 = ActivityRepository(s).record("discovery", "old again")
+        old2.at = utcnow() - timedelta(days=31)
+    cleanup(config, sessions, JobQueue(engine), dry_run=True)
+    with sessions() as s:
+        assert len(ActivityRepository(s).recent()) == 2

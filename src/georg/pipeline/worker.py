@@ -15,7 +15,7 @@ from sqlalchemy import Engine
 from georg.core.config import GeorgConfig
 from georg.core.settings import apply_overrides, fingerprint, replace_config
 from georg.db.engine import session_factory
-from georg.db.repositories import SettingsRepository
+from georg.db.repositories import ActivityRepository, ServiceRepository, SettingsRepository
 from georg.idle import IdleWatchdog
 from georg.jobs.queue import JobQueue, LeasedJob, LeaseLostError
 from georg.notify import SmtpFactory, notify_job_failed, notify_review
@@ -35,6 +35,15 @@ from georg.pipeline.service import (
 log = logging.getLogger(__name__)
 
 NOTIFY = "notify"
+
+JOB_LABELS: dict[str, str] = {
+    DISCOVER: "Check for new recordings",
+    CLEANUP: "Retention cleanup",
+    PROCESS: "Processing",
+    NOTIFY: "Review notification",
+    RENDER: "Audio rendering",
+    PUBLISH: "Publishing",
+}
 
 
 class _Heartbeat:
@@ -167,6 +176,59 @@ class Worker:
             )
         return self._processors
 
+    def _record(
+        self,
+        kind: str,
+        message: str,
+        *,
+        level: str = "info",
+        service_id: int | None = None,
+        detail: dict[str, Any] | None = None,
+    ) -> None:
+        """Write one activity event; logging the activity must never stop a job."""
+        try:
+            with self.sessions.begin() as session:
+                ActivityRepository(session).record(
+                    kind, message, level=level, service_id=service_id, detail=detail
+                )
+        except Exception:
+            log.exception("could not record activity event")
+
+    def _service_label(self, service_id: int | None) -> str | None:
+        if service_id is None:
+            return None
+        try:
+            with self.sessions() as session:
+                service = ServiceRepository(session).get(service_id)
+            return service.title or service.source_ref
+        except Exception:
+            return None
+
+    def _job_label(self, job: LeasedJob) -> str:
+        label = JOB_LABELS.get(job.kind, job.kind)
+        service_id = job.payload.get("service_id")
+        if isinstance(service_id, int):
+            title = self._service_label(service_id)
+            if title:
+                label += f" of {title}"
+        return label
+
+    def _record_success(self, job: LeasedJob, result: object) -> None:
+        detail = {"job_id": job.id, **{k: v for k, v in job.payload.items() if k != "reprocess"}}
+        service_id = job.payload.get("service_id")
+        if job.kind == DISCOVER:
+            found = result if isinstance(result, list) else []
+            message = (
+                f"Checked for new recordings; {len(found)} new"
+                if found
+                else "Checked for new recordings; nothing new"
+            )
+            self._record("discovery", message, detail={**detail, "found": len(found)})
+        elif job.kind == NOTIFY and isinstance(service_id, int):
+            self._record("review", "Review email sent", service_id=service_id, detail=detail)
+        elif job.kind == CLEANUP:
+            self._record("retention", "Retention cleanup finished", detail=detail)
+
     def run_once(self) -> bool:
         """Run the next due job; return False if there was none."""
         self.refresh_settings()
@@ -174,9 +236,10 @@ class Worker:
         if job is None:
             return False
         log.info("job %d: %s %s (attempt %d)", job.id, job.kind, job.payload, job.attempts)
+        result: object = None
         try:
             with _Heartbeat(self.queue, job):
-                self.handlers[job.kind](job.payload)
+                result = self.handlers[job.kind](job.payload)
         except Exception as exc:
             log.exception("job %d failed", job.id)
             try:
@@ -185,8 +248,25 @@ class Worker:
             except LeaseLostError:
                 log.warning("job %d: lease lost before recording the failure", job.id)
                 return True
+            label = self._job_label(job)
+            service_id = job.payload.get("service_id")
+            detail = {"job_id": job.id, "attempts": job.attempts, **job.payload}
             if status == "failed":
+                self._record(
+                    "jobs",
+                    f"{label} failed: {exc}",
+                    level="error",
+                    service_id=service_id if isinstance(service_id, int) else None,
+                    detail=detail,
+                )
                 self.notify_failures()
+            else:
+                self._record(
+                    "jobs",
+                    f"{label} failed; will try again: {exc}",
+                    service_id=service_id if isinstance(service_id, int) else None,
+                    detail=detail,
+                )
             return True
         finally:
             if self._processors is not None:
@@ -195,6 +275,8 @@ class Worker:
             self.queue.complete(job.id, self.worker_id)
         except LeaseLostError:
             log.warning("job %d: lease lost before completion; it will run again", job.id)
+        else:
+            self._record_success(job, result)
         return True
 
     def notify_failures(self) -> None:
