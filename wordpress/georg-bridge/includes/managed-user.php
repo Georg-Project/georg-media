@@ -183,6 +183,7 @@ function georg_bridge_scoped_caps( $allcaps, $caps, $args, $user ) {
 	if ( ! $request_user || (int) $user->ID !== $request_user ) {
 		return array();
 	}
+	$allcaps = array();
 	foreach ( georg_bridge_managed_capabilities() as $capability ) {
 		$allcaps[ $capability ] = true;
 	}
