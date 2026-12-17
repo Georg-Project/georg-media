@@ -728,7 +728,6 @@ def create_app(
         same_date = same_date_posts(session, found)
         local_zone = _configured_zone(config.timezone)
         local_today = utcnow().astimezone(local_zone).date()
-        church_year_start = _church_year_start(local_today)
         this_year = [
             s
             for s in found
