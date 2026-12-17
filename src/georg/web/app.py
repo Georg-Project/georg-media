@@ -964,6 +964,7 @@ def create_app(
             audio, preview, cut_previews, seek = [], None, [], None
         return {
             "service": service,
+            "parts": list(service.parts),
             "sermon": sermon,
             "revision": revision,
             "values": form_values(
@@ -1003,6 +1004,7 @@ def create_app(
             "purged": service.purged_at,
             "can_reprocess": _can_reprocess(service, publications),
             "retention_days": config.retention.days,
+            "human_bytes": human_bytes,
             "errors": [],
             "polled": False,
         }
@@ -1137,19 +1139,66 @@ def create_app(
         return _redirect(f"/sermons/{sermon_id}")
 
     @app.post("/sermons/{sermon_id}/reprocess")
-    def reprocess(request: Request, sermon_id: int, user: Editor, session: DB) -> Response:
+    def reprocess(
+        request: Request,
+        sermon_id: int,
+        user: Editor,
+        session: DB,
+        included_part_ids: Annotated[list[int] | None, Form()] = None,
+        manage_parts: Annotated[bool, Form()] = False,
+    ) -> Response:
         if user.role != "admin":
             return PlainTextResponse("Reprocessing needs an admin.", status_code=403)
-        sermon = SermonRepository(session).get(sermon_id)
-        service = ServiceRepository(session).get(sermon.service_id)
-        if not _can_reprocess(service, PublicationRepository(session).for_sermon(sermon_id)):
-            _flash(request, "This sermon is published; reprocessing would replace it.", "error")
-            return _redirect(f"/sermons/{sermon_id}")
-        queue.enqueue(PROCESS, {"service_id": sermon.service_id, "reprocess": True})
-        _flash(
-            request,
-            "Reprocessing queued; the fresh proposal will become the current revision.",
-        )
+        if manage_parts:
+            with sessions.begin() as write_session:
+                sermon = SermonRepository(write_session).get(sermon_id)
+                service = ServiceRepository(write_session).get(sermon.service_id)
+                if not _can_reprocess(
+                    service, PublicationRepository(write_session).for_sermon(sermon_id)
+                ):
+                    _flash(
+                        request,
+                        "This sermon is published; reprocessing would replace it.",
+                        "error",
+                    )
+                    return _redirect(f"/sermons/{sermon_id}")
+                selected = set(included_part_ids or [])
+                parts = list(service.parts)
+                if not selected.intersection(part.id for part in parts):
+                    _flash(request, "Select at least one recording part to include.", "error")
+                    return _redirect(f"/sermons/{sermon_id}")
+                for part in parts:
+                    part.included = part.id in selected
+                included = [part.name for part in parts if part.included]
+                excluded = [part.name for part in parts if not part.included]
+                ActivityRepository(write_session).record(
+                    "review",
+                    f"{user.actor_name} selected recording parts for reprocessing"
+                    + (f" of {service.title}" if service.title else ""),
+                    service_id=service.id,
+                    detail={
+                        "sermon_id": sermon_id,
+                        "actor": user.actor_name,
+                        "included_parts": included,
+                        "excluded_parts": excluded,
+                    },
+                )
+                service_id = service.id
+            message = "Selected recording parts saved; reprocessing queued."
+        else:
+            sermon = SermonRepository(session).get(sermon_id)
+            service = ServiceRepository(session).get(sermon.service_id)
+            if not _can_reprocess(service, PublicationRepository(session).for_sermon(sermon_id)):
+                _flash(
+                    request,
+                    "This sermon is published; reprocessing would replace it.",
+                    "error",
+                )
+                return _redirect(f"/sermons/{sermon_id}")
+            service_id = service.id
+            message = "Reprocessing queued; the fresh proposal will become the current revision."
+        queue.enqueue(PROCESS, {"service_id": service_id, "reprocess": True})
+        _flash(request, message)
         return _redirect(f"/sermons/{sermon_id}")
 
     @app.post("/sermons/{sermon_id}/publish")
