@@ -176,7 +176,18 @@ def assemble_config(
         if (k.startswith("inputs.") and k.split(".")[1] in present_inputs)
         or (k.startswith("outputs.") and k.split(".")[1] in present_outputs)
     }
-    return apply_overrides(assembled, applicable) if applicable else assembled
+    if not applicable:
+        return assembled
+    overridden = apply_overrides(assembled, applicable)
+    overridden_inputs = {k.split(".")[1] for k in applicable if k.startswith("inputs.")}
+    overridden_outputs = {k.split(".")[1] for k in applicable if k.startswith("outputs.")}
+    for inp in overridden.inputs:
+        if inp.name in overridden_inputs:
+            object.__setattr__(inp, "version_id", None)
+    for out in overridden.outputs:
+        if out.name in overridden_outputs:
+            object.__setattr__(out, "version_id", None)
+    return overridden
 
 
 def replace_config(target: GeorgConfig, source: GeorgConfig) -> None:
