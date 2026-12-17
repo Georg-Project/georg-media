@@ -1143,25 +1143,24 @@ def create_app(
         request: Request,
         sermon_id: int,
         user: Editor,
-        session: DB,
         included_part_ids: Annotated[list[int] | None, Form()] = None,
         manage_parts: Annotated[bool, Form()] = False,
     ) -> Response:
         if user.role != "admin":
             return PlainTextResponse("Reprocessing needs an admin.", status_code=403)
-        if manage_parts:
-            with sessions.begin() as write_session:
-                sermon = SermonRepository(write_session).get(sermon_id)
-                service = ServiceRepository(write_session).get(sermon.service_id)
-                if not _can_reprocess(
-                    service, PublicationRepository(write_session).for_sermon(sermon_id)
-                ):
-                    _flash(
-                        request,
-                        "This sermon is published; reprocessing would replace it.",
-                        "error",
-                    )
-                    return _redirect(f"/sermons/{sermon_id}")
+        with sessions.begin() as write_session:
+            sermon = SermonRepository(write_session).get(sermon_id)
+            service = ServiceRepository(write_session).get(sermon.service_id)
+            if not _can_reprocess(
+                service, PublicationRepository(write_session).for_sermon(sermon_id)
+            ):
+                _flash(
+                    request,
+                    "This sermon is published; reprocessing would replace it.",
+                    "error",
+                )
+                return _redirect(f"/sermons/{sermon_id}")
+            if manage_parts:
                 selected = set(included_part_ids or [])
                 parts = list(service.parts)
                 if not selected.intersection(part.id for part in parts):
@@ -1169,8 +1168,6 @@ def create_app(
                     return _redirect(f"/sermons/{sermon_id}")
                 for part in parts:
                     part.included = part.id in selected
-                included = [part.name for part in parts if part.included]
-                excluded = [part.name for part in parts if not part.included]
                 ActivityRepository(write_session).record(
                     "review",
                     f"{user.actor_name} selected recording parts for reprocessing"
@@ -1179,23 +1176,14 @@ def create_app(
                     detail={
                         "sermon_id": sermon_id,
                         "actor": user.actor_name,
-                        "included_parts": included,
-                        "excluded_parts": excluded,
+                        "included_parts": [part.name for part in parts if part.included],
+                        "excluded_parts": [part.name for part in parts if not part.included],
                     },
                 )
-                service_id = service.id
+            service_id = service.id
+        if manage_parts:
             message = "Selected recording parts saved; reprocessing queued."
         else:
-            sermon = SermonRepository(session).get(sermon_id)
-            service = ServiceRepository(session).get(sermon.service_id)
-            if not _can_reprocess(service, PublicationRepository(session).for_sermon(sermon_id)):
-                _flash(
-                    request,
-                    "This sermon is published; reprocessing would replace it.",
-                    "error",
-                )
-                return _redirect(f"/sermons/{sermon_id}")
-            service_id = service.id
             message = "Reprocessing queued; the fresh proposal will become the current revision."
         queue.enqueue(PROCESS, {"service_id": service_id, "reprocess": True})
         _flash(request, message)
