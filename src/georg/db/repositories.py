@@ -609,20 +609,6 @@ class ServiceRepository:
         if new_id is None:
             existing = self.by_source(item.source_type, item.source_ref)
             assert existing is not None
-            known = {part.ref: part for part in existing.parts}
-            next_position = max((part.position for part in existing.parts), default=-1) + 1
-            for part in item.parts:
-                row = known.get(part.ref)
-                if row is None:
-                    existing.parts.append(_part_row(next_position, part))
-                    next_position += 1
-                else:
-                    row.name = part.name
-                    row.size = part.size
-                    row.checksum = part.checksum
-                    row.modified_at = part.modified_at
-                    row.mime = part.mime
-            self.session.flush()
             return existing, False
         service = self.get(new_id)
         for position, part in enumerate(item.parts):

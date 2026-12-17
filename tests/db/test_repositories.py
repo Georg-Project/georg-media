@@ -94,26 +94,16 @@ def test_source_part_can_be_excluded(sessions: sessionmaker[Session]) -> None:
         assert not ServiceRepository(s).set_part_included(part_id, False).included
 
 
-def test_rediscovery_preserves_exclusions_and_adds_new_parts(
-    sessions: sessionmaker[Session],
-) -> None:
+def test_rediscovery_preserves_exclusions(sessions: sessionmaker[Session]) -> None:
     with sessions.begin() as s:
         service, _ = ServiceRepository(s).add_discovered(ITEM)
         ServiceRepository(s).set_part_included(service.parts[1].id, False)
 
-    updated = ITEM.model_copy(
-        update={
-            "parts": (
-                *ITEM.parts,
-                SourcePart(ref="file-c", name="part3.mp4", size=30, checksum="cc"),
-            )
-        }
-    )
     with sessions.begin() as s:
-        service, created = ServiceRepository(s).add_discovered(updated)
+        service, created = ServiceRepository(s).add_discovered(ITEM)
         assert not created
-        assert [part.included for part in service.parts] == [True, False, True]
-        assert [part.name for part in service.parts] == ["part1.mp4", "part2.mp4", "part3.mp4"]
+        assert [part.included for part in service.parts] == [True, False]
+        assert [part.name for part in service.parts] == ["part1.mp4", "part2.mp4"]
 
 
 def test_revisions_are_numbered_and_linked(sessions: sessionmaker[Session], sermon_id: int) -> None:

@@ -102,9 +102,7 @@ def test_discover_then_worker_proposes_a_revision(config: GeorgConfig, engine: E
     assert process_service(config, sessions, service_id, processors()) is None
 
 
-def test_rediscovery_preserves_part_exclusions_and_adds_new_parts(
-    config: GeorgConfig, engine: Engine
-) -> None:
+def test_rediscovery_preserves_part_exclusions(config: GeorgConfig, engine: Engine) -> None:
     sessions = session_factory(engine)
     queue = JobQueue(engine)
     [service_id] = discover(config, sessions, queue)
@@ -114,21 +112,9 @@ def test_rediscovery_preserves_part_exclusions_and_adds_new_parts(
 
     assert discover(config, sessions, queue) == []
     with sessions() as s:
-        assert [part.included for part in ServiceRepository(s).get(service_id).parts] == [
-            True,
-            False,
-        ]
-
-    folder = config.inputs[0].options["root"] / "SPX 11.01.26"
-    added = folder / "3.wav"
-    tone(added, 3, 880)
-    old = time.time() - 3600
-    os.utime(added, (old, old))
-    assert discover(config, sessions, queue) == []
-    with sessions() as s:
         parts = ServiceRepository(s).get(service_id).parts
-        assert [part.name for part in parts] == ["1.wav", "2.wav", "3.wav"]
-        assert [part.included for part in parts] == [True, False, True]
+        assert [part.name for part in parts] == ["1.wav", "2.wav"]
+        assert [part.included for part in parts] == [True, False]
 
 
 def test_reprocess_adds_a_second_system_revision(config: GeorgConfig, engine: Engine) -> None:
