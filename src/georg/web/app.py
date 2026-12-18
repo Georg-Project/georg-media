@@ -421,12 +421,6 @@ def create_app(
             if job.kind == PROCESS and job.payload.get("service_id") == service_id
         ]
 
-    def active_process_job(service_id: int) -> JobInfo | None:
-        return next(
-            (job for job in process_jobs(service_id) if job.status in ACTIVE_STATUSES),
-            None,
-        )
-
     # --- health and auth -------------------------------------------------------------
 
     @app.get("/healthz", response_class=PlainTextResponse)
@@ -1201,11 +1195,7 @@ def create_app(
     ) -> Response:
         if user.role != "admin":
             return PlainTextResponse("Reprocessing needs an admin.", status_code=403)
-        with readers() as read_session:
-            service_id = SermonRepository(read_session).get(sermon_id).service_id
-        if active_process_job(service_id) is not None:
-            _flash(request, "Reprocessing is already queued or running for this service.")
-            return _redirect(f"/sermons/{sermon_id}")
+        enqueued = False
         with sessions.begin() as write_session:
             sermon = SermonRepository(write_session).get(sermon_id)
             service = ServiceRepository(write_session).get(sermon.service_id)
@@ -1239,16 +1229,20 @@ def create_app(
                     },
                 )
             service_id = service.id
+            job_id = queue.enqueue_unless_active_in_transaction(
+                write_session.connection(),
+                PROCESS,
+                {"service_id": service_id, "reprocess": True},
+                match_payload={"service_id": service_id},
+            )
+            enqueued = job_id is not None
+            if not enqueued:
+                write_session.rollback()
         if manage_parts:
             message = "Selected recording parts saved; reprocessing queued."
         else:
             message = "Reprocessing queued; the fresh proposal will become the current revision."
-        job_id = queue.enqueue_unless_active(
-            PROCESS,
-            {"service_id": service_id, "reprocess": True},
-            match_payload={"service_id": service_id},
-        )
-        if job_id is None:
+        if not enqueued:
             _flash(request, "Reprocessing is already queued or running for this service.")
         else:
             _flash(request, message)

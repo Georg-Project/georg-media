@@ -117,32 +117,45 @@ class JobQueue:
         cannot both enqueue the same active work. Payload matching is a subset match:
         every entry in `match_payload` must equal the same entry in the active job.
         """
+        with self._engine.begin() as conn:
+            return self.enqueue_unless_active_in_transaction(
+                conn, kind, payload, match_payload=match_payload
+            )
+
+    def enqueue_unless_active_in_transaction(
+        self,
+        conn: Connection,
+        kind: str,
+        payload: Mapping[str, Any],
+        *,
+        match_payload: Mapping[str, Any],
+    ) -> int | None:
+        """`enqueue_unless_active` inside the caller's immediate transaction."""
         new_payload = dict(payload)
         now = self._clock()
-        with self._engine.begin() as conn:
-            active_payloads = conn.execute(
-                select(_jobs.payload_json).where(
-                    _jobs.kind == kind, _jobs.status.in_(("queued", "running"))
-                )
-            ).scalars()
-            if any(
-                all(existing.get(key) == value for key, value in match_payload.items())
-                for existing in active_payloads
-            ):
-                return None
-            job_id: int = conn.execute(
-                insert(_table)
-                .values(
-                    kind=kind,
-                    payload_json=new_payload,
-                    status="queued",
-                    run_after=now,
-                    attempts=0,
-                    max_attempts=self.max_attempts,
-                    created_at=now,
-                )
-                .returning(_jobs.id)
-            ).scalar_one()
+        active_payloads = conn.execute(
+            select(_jobs.payload_json).where(
+                _jobs.kind == kind, _jobs.status.in_(("queued", "running"))
+            )
+        ).scalars()
+        if any(
+            all(existing.get(key) == value for key, value in match_payload.items())
+            for existing in active_payloads
+        ):
+            return None
+        job_id: int = conn.execute(
+            insert(_table)
+            .values(
+                kind=kind,
+                payload_json=new_payload,
+                status="queued",
+                run_after=now,
+                attempts=0,
+                max_attempts=self.max_attempts,
+                created_at=now,
+            )
+            .returning(_jobs.id)
+        ).scalar_one()
         return job_id
 
     def lease(self, worker_id: str, *, kinds: Sequence[str] | None = None) -> LeasedJob | None:

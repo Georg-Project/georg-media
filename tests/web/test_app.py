@@ -694,13 +694,26 @@ def test_active_reprocess_disables_controls_and_shows_polling_status(
 
 def test_duplicate_reprocess_does_not_enqueue_a_second_job(env: Env) -> None:
     env.queue.enqueue("process", {"service_id": env.service_id, "reprocess": True})
+    with session_factory(env.engine).begin() as session:
+        ServiceRepository(session).get(env.service_id).parts[0].included = False
     _login(env, username="root")
     token = _csrf(env.client, f"/sermons/{env.sermon_id}")
+    with session_factory(env.engine)() as session:
+        part_id = ServiceRepository(session).get(env.service_id).parts[0].id
 
-    response = env.client.post(f"/sermons/{env.sermon_id}/reprocess", data={"csrf_token": token})
+    response = env.client.post(
+        f"/sermons/{env.sermon_id}/reprocess",
+        data={
+            "csrf_token": token,
+            "manage_parts": "true",
+            "included_part_ids": str(part_id),
+        },
+    )
 
     assert "Reprocessing is already queued or running for this service." in response.text
     assert len(_jobs(env, "process")) == 1
+    with session_factory(env.engine)() as session:
+        assert ServiceRepository(session).get(env.service_id).parts[0].included is False
 
 
 def test_reprocess_status_redirects_and_controls_reenable_when_complete(env: Env) -> None:
