@@ -53,6 +53,11 @@ ARTIFACTS_DIR = "artifacts"
 DATA_DIR_TOKEN = "@georg-data-dir@"
 _PATH_TOKEN = "@georg-path-{n}@"
 DRAIN_SECONDS = 120.0
+_PATH_REWRITE_EXCLUDED_COLUMNS: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("wordpress_auth_versions", "site_url"),
+    }
+)
 
 
 def _sha256(path: Path) -> str:
@@ -101,6 +106,8 @@ def _rewrite_paths(db_path: Path, replacements: Mapping[str, str]) -> int:
         for name, _ in triggers:
             conn.execute(f"DROP TRIGGER {name}")
         for table, column in _text_columns(conn):
+            if (table, column) in _PATH_REWRITE_EXCLUDED_COLUMNS:
+                continue
             for old, new in replacements.items():
                 cursor = conn.execute(
                     f"UPDATE {table} SET {column} = replace({column}, ?, ?)"

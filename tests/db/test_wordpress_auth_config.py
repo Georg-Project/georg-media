@@ -298,17 +298,18 @@ def test_export_scrubs_wordpress_auth_and_import_warns(
     cfg = _config(tmp_path, _auth())
     cfg = cfg.model_copy(update={"data_dir": data_dir})
 
+    site_url = f"https://church.example{data_dir}"
     with sessions.begin() as session:
         repo = WordPressAuthRepository(session)
         literal_v = repo.save(
             enabled=False,
-            site_url="https://church.example",
+            site_url=site_url,
             key_id="key-1",
             key_ref="literal-key-to-scrub",
         )
         current_v = repo.save(
             enabled=True,
-            site_url="https://church.example",
+            site_url=site_url,
             key_id="key-1",
             key_ref=None,
             secret="db-stored-key",
@@ -337,6 +338,9 @@ def test_export_scrubs_wordpress_auth_and_import_warns(
         }
         assert rows[literal_id] == (DB_SECRET_PLACEHOLDER, None)
         assert rows[current_id] == (DB_SECRET_PLACEHOLDER, None)
+        assert {row[0] for row in conn.execute("SELECT site_url FROM wordpress_auth_versions")} == {
+            site_url
+        }
         assert "literal-key-to-scrub" not in repr(rows)
         trigger_names = {
             row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")
@@ -359,3 +363,11 @@ def test_export_scrubs_wordpress_auth_and_import_warns(
     assert any("database-stored signing key was scrubbed" in message for message in messages)
     assert any("georg auth local-admin-link" in message for message in messages)
     assert any("georg auth disable-wordpress" in message for message in messages)
+
+    conn = sqlite3.connect(dst_dir / "georg.sqlite3")
+    try:
+        assert {row[0] for row in conn.execute("SELECT site_url FROM wordpress_auth_versions")} == {
+            site_url
+        }
+    finally:
+        conn.close()
