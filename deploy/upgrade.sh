@@ -5,7 +5,7 @@
 #   deploy/upgrade.sh 0.2.0      # exact version
 #   deploy/upgrade.sh 0          # newest within major 0
 #
-# Pulls ghcr.io/xanc/georg:<version> ($GEORG_REGISTRY overrides the repository),
+# Pulls ghcr.io/georg-project/georg-media:<version> ($GEORG_REGISTRY overrides the repository),
 # waits for running jobs to finish (up to $GEORG_UPGRADE_TIMEOUT, default 600s),
 # recreates georg-web and georg-worker, and checks the web health check. On
 # failure it switches back to the previous image and prints where the
@@ -13,12 +13,12 @@
 #
 # Run on the host, from anywhere; it cds to its own directory. The compose env
 # file defaults to /run/georg/host.env ($GEORG_ENV_FILE overrides). To pin a
-# version permanently, put GEORG_IMAGE=ghcr.io/xanc/georg:<version> in that file;
+# version permanently, put GEORG_IMAGE=ghcr.io/georg-project/georg-media:<version> in that file;
 # the next plain `docker compose up` keeps using it.
 set -eu
 
 VERSION=${1:?usage: upgrade.sh <version>, e.g. upgrade.sh 0.2.0 or upgrade.sh 0}
-REGISTRY=${GEORG_REGISTRY:-ghcr.io/xanc/georg}
+REGISTRY=${GEORG_REGISTRY:-ghcr.io/georg-project/georg-media}
 NEW_IMAGE="$REGISTRY:$VERSION"
 TIMEOUT=${GEORG_UPGRADE_TIMEOUT:-600}
 ENV_FILE=${GEORG_ENV_FILE:-/run/georg/host.env}

@@ -13,7 +13,7 @@ name: georg
 
 x-georg: &georg
   # georg:local is what `docker compose build` tags; published images come from
-  # ghcr.io/xanc/georg:<version> (docs/deploy-aws.md, "Upgrades").
+  # ghcr.io/georg-project/georg-media:<version> (docs/deploy-aws.md, "Upgrades").
   image: ${GEORG_IMAGE:-georg:local}
   build:
     context: ..

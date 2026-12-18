@@ -9,7 +9,7 @@ Georg's version lives in two places that must agree: `pyproject.toml`
 2. `git tag vX.Y.Z && git push origin vX.Y.Z` — never tag anything else.
 3. The `Release` workflow checks the tag matches the version, builds
    `deploy/Dockerfile` with the same extras `deploy/compose.yaml` uses, and pushes
-   `ghcr.io/xanc/georg:X.Y.Z`, `:X.Y` and `:X` to GHCR.
+   `ghcr.io/georg-project/georg-media:X.Y.Z`, `:X.Y` and `:X` to GHCR.
 
 Releasing only publishes an image; nothing updates by itself.
 
@@ -23,19 +23,21 @@ sudo /opt/georg/deploy/upgrade.sh 0.2.0   # exact version
 sudo /opt/georg/deploy/upgrade.sh 0       # newest image within major 0
 ```
 
-The script pulls `ghcr.io/xanc/georg:<version>` (`$GEORG_REGISTRY` overrides the
-repository for private registries or testing), validates the host configuration
-against that image with `georg check-config`, waits until no job is running
-(`georg db wait-idle`, `$GEORG_UPGRADE_TIMEOUT` seconds, default 600), recreates
-`georg-web` and `georg-worker`, and runs the same health check compose uses. A
-configuration failure stops before any container restarts. On a later failure the
-script switches back to the previous image and points at the pre-migration
-database backup.
+The script pulls `ghcr.io/georg-project/georg-media:<version>` (`$GEORG_REGISTRY`
+overrides the repository for private registries, testing, or hosts whose
+`/opt/georg` checkout predates the repository rename), validates the host
+configuration against that image with `georg check-config`, waits until no job
+is running (`georg db wait-idle`, `$GEORG_UPGRADE_TIMEOUT` seconds, default
+600), recreates `georg-web` and `georg-worker`, and runs the same health check
+compose uses. A configuration failure stops before any container restarts. On a
+later failure the script switches back to the previous image and points at the
+pre-migration database backup.
 
 To make a pin survive a plain `docker compose up` (e.g. systemd restart), put
-`GEORG_IMAGE=ghcr.io/xanc/georg:0` in the compose env file. On AWS that file,
-`/run/georg/host.env`, is rewritten at every boot, so put the line in
-`/etc/georg/boot.env` instead; `georg-boot` copies it into `host.env`.
+`GEORG_IMAGE=ghcr.io/georg-project/georg-media:0` in the compose env file. On
+AWS that file, `/run/georg/host.env`, is rewritten at every boot, so put the
+line in `/etc/georg/boot.env` instead; `georg-boot` copies it into `host.env`.
+Images published before `0.1.10` remain at `ghcr.io/xanc/georg` for rollback.
 
 **Pinning:** pin to a major (`0`, `1`) to take every release in that major — the
 `X` tag moves to each new `X.Y.Z` — or pin an exact `X.Y.Z` to upgrade only by

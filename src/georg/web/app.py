@@ -91,7 +91,7 @@ from georg.web.wordpress_auth import (
 
 SECRET_ENV: Final = "GEORG_SECRET_KEY"
 SOURCE_URL_ENV: Final = "GEORG_SOURCE_URL"
-DEFAULT_SOURCE_URL: Final = "https://github.com/XanC/georg"
+DEFAULT_SOURCE_URL: Final = "https://github.com/Georg-Project/georg-media"
 RENDER: Final = "render"
 PUBLISH: Final = "publish"
 DISCOVER: Final = "discover"

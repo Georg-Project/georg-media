@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 name: Release
 
-# Push a tag vX.Y.Z (matching georg.__version__, see docs/releasing.md) to build
-# deploy/Dockerfile and publish ghcr.io/xanc/georg:{X.Y.Z,X.Y,X}.
+# Push a tag vX.Y.Z (matching georg.__version__, see docs/upgrading.md) to build
+# deploy/Dockerfile and publish ghcr.io/georg-project/georg-media:{X.Y.Z,X.Y,X}.
 on:
   push:
     tags: ["v*"]
@@ -30,10 +30,11 @@ jobs:
             exit 1
           fi
           {
+            echo "version=$tag"
             echo "tags<<EOF"
-            echo "ghcr.io/xanc/georg:$tag"
-            echo "ghcr.io/xanc/georg:${tag%.*}"
-            echo "ghcr.io/xanc/georg:${tag%%.*}"
+            echo "ghcr.io/georg-project/georg-media:$tag"
+            echo "ghcr.io/georg-project/georg-media:${tag%.*}"
+            echo "ghcr.io/georg-project/georg-media:${tag%%.*}"
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v3
@@ -42,7 +43,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Build and push ghcr.io/xanc/georg
+      - name: Build and push ghcr.io/georg-project/georg-media
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -51,3 +52,8 @@ jobs:
           # Same extras deploy/compose.yaml builds by default.
           build-args: GEORG_EXTRAS=classify whisper llm gdrive
           tags: ${{ steps.version.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/Georg-Project/georg-media
+            org.opencontainers.image.licenses=AGPL-3.0-only
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
