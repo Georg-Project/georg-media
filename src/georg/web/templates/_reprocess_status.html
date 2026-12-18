@@ -1,0 +1,13 @@
+<div id="reprocess-status">
+{% if reprocessing %}
+  <p class="flash info" role="status" hx-get="/sermons/{{ sermon.id }}/reprocess-status" hx-trigger="every 3s" hx-target="#reprocess-status" hx-swap="outerHTML">
+    Reprocessing… The whole pipeline is running again for this service. This page reloads when it finishes if there are no unsaved edits.
+  </p>
+{% elif polled and process_succeeded %}
+  <p class="flash info" role="status" data-reprocess-finished>
+    Reprocessing finished. <a href="/sermons/{{ sermon.id }}">Reload the page</a> to review the fresh proposal.
+  </p>
+{% elif failed_process %}
+  <p class="flash error" role="alert">Reprocessing failed: {{ failed_process.last_error }}</p>
+{% endif %}
+</div>

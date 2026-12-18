@@ -414,6 +414,13 @@ def create_app(
             if job.kind == kind
         ]
 
+    def process_jobs(service_id: int) -> list[JobInfo]:
+        return [
+            job
+            for job in queue.list()
+            if job.kind == PROCESS and job.payload.get("service_id") == service_id
+        ]
+
     # --- health and auth -------------------------------------------------------------
 
     @app.get("/healthz", response_class=PlainTextResponse)
@@ -957,6 +964,12 @@ def create_app(
         numbers = {r.id: r.number for r in revisions}
         publications = PublicationRepository(session).for_sermon(sermon_id)
         publishing = any(j.payload.get("sermon_id") == sermon_id for j in active_jobs(PUBLISH))
+        service_process_jobs = process_jobs(service.id)
+        active_process = next(
+            (job for job in service_process_jobs if job.status in ACTIVE_STATUSES),
+            None,
+        )
+        latest_process = service_process_jobs[-1] if service_process_jobs else None
         preview = _preview(artifacts, revision_part_refs, legacy_part_refs)
         cut_previews = _cut_previews(artifacts, boundaries, revision_part_refs, legacy_part_refs)
         seek = preview or next(
@@ -1012,6 +1025,15 @@ def create_app(
             "publishing": publishing,
             "purged": service.purged_at,
             "can_reprocess": _can_reprocess(service, publications),
+            "reprocessing": active_process is not None,
+            "failed_process": (
+                latest_process
+                if latest_process is not None and latest_process.status == "failed"
+                else None
+            ),
+            "process_succeeded": (
+                latest_process is not None and latest_process.status == "succeeded"
+            ),
             "retention_days": config.retention.days,
             "human_bytes": human_bytes,
             "format_file_modified": format_file_modified,
@@ -1038,6 +1060,11 @@ def create_app(
     def publish_status(request: Request, sermon_id: int, user: User, session: DB) -> HTMLResponse:
         context = review_context(session, sermon_id)
         return render(request, "_publish_status.html", context, user=user)
+
+    @app.get("/sermons/{sermon_id}/reprocess-status", response_class=HTMLResponse)
+    def reprocess_status(request: Request, sermon_id: int, user: User, session: DB) -> HTMLResponse:
+        context = {**review_context(session, sermon_id), "polled": True}
+        return render(request, "_reprocess_status.html", context, user=user)
 
     @app.post("/sermons/{sermon_id}/revisions", response_class=HTMLResponse)
     async def save(request: Request, sermon_id: int, user: Editor) -> Response:
@@ -1165,6 +1192,7 @@ def create_app(
     ) -> Response:
         if user.role != "admin":
             return PlainTextResponse("Reprocessing needs an admin.", status_code=403)
+        enqueued = False
         with sessions.begin() as write_session:
             sermon = SermonRepository(write_session).get(sermon_id)
             service = ServiceRepository(write_session).get(sermon.service_id)
@@ -1198,12 +1226,23 @@ def create_app(
                     },
                 )
             service_id = service.id
+            job_id = queue.enqueue_unless_active_in_transaction(
+                write_session.connection(),
+                PROCESS,
+                {"service_id": service_id, "reprocess": True},
+                match_payload={"service_id": service_id},
+            )
+            enqueued = job_id is not None
+            if not enqueued:
+                write_session.rollback()
         if manage_parts:
             message = "Selected recording parts saved; reprocessing queued."
         else:
             message = "Reprocessing queued; the fresh proposal will become the current revision."
-        queue.enqueue(PROCESS, {"service_id": service_id, "reprocess": True})
-        _flash(request, message)
+        if not enqueued:
+            _flash(request, "Reprocessing is already queued or running for this service.")
+        else:
+            _flash(request, message)
         return _redirect(f"/sermons/{sermon_id}")
 
     @app.post("/sermons/{sermon_id}/publish")

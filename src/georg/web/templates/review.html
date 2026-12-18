@@ -15,6 +15,7 @@
 {% endif %}
 
 {% include "_render_status.html" %}
+{% include "_reprocess_status.html" %}
 
 <section aria-labelledby="parts-h">
   <h2 id="parts-h">Recording parts</h2>
@@ -30,7 +31,7 @@
         <td>{{ human_bytes(part.size) if part.size is not none else "—" }}</td>
         <td>
           {% if user.is_admin and can_reprocess %}
-          <label class="inline-check nowrap"><input type="checkbox" name="included_part_ids" value="{{ part.id }}" form="recording-parts-form"{% if part.included %} checked{% endif %}> Included</label>
+          <label class="inline-check nowrap"><input type="checkbox" name="included_part_ids" value="{{ part.id }}" form="recording-parts-form"{% if part.included %} checked{% endif %}{% if reprocessing %} disabled{% endif %}> Included</label>
           {% else %}
           {{ "Included" if part.included else "Excluded" }}
           {% endif %}
@@ -44,7 +45,7 @@
   <form method="post" action="/sermons/{{ sermon.id }}/reprocess" id="recording-parts-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="manage_parts" value="true">
-    <button type="submit">Reprocess with selected parts</button>
+    <button type="submit"{% if reprocessing %} disabled{% endif %}>{{ "Reprocessing…" if reprocessing else "Reprocess with selected parts" }}</button>
   </form>
   {% endif %}
 </section>
@@ -189,7 +190,7 @@
   </p>
   <form method="post" action="/sermons/{{ sermon.id }}/reprocess">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <button type="submit">Reprocess this service</button>
+    <button type="submit"{% if reprocessing %} disabled{% endif %}>{{ "Reprocessing…" if reprocessing else "Reprocess this service" }}</button>
   </form>
 </section>
 {% endif %}

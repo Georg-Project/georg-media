@@ -676,6 +676,139 @@ def test_reprocess_button_is_admin_only(env: Env) -> None:
     assert _jobs(env, "process") == [{"service_id": env.service_id, "reprocess": True}]
 
 
+@pytest.mark.parametrize("running", [False, True])
+def test_active_reprocess_disables_controls_and_shows_polling_status(
+    env: Env, running: bool
+) -> None:
+    env.queue.enqueue("process", {"service_id": env.service_id, "reprocess": True})
+    if running:
+        assert env.queue.lease("worker") is not None
+    _login(env, username="root")
+    page = env.client.get(f"/sermons/{env.sermon_id}").text
+
+    assert "Reprocessing… The whole pipeline is running again" in page
+    assert f'hx-get="/sermons/{env.sermon_id}/reprocess-status"' in page
+    assert re.search(r'name="included_part_ids"[^>]* disabled', page)
+    assert len(re.findall(r"<button type=\"submit\" disabled>Reprocessing…</button>", page)) == 2
+
+
+def test_duplicate_reprocess_does_not_enqueue_a_second_job(env: Env) -> None:
+    env.queue.enqueue("process", {"service_id": env.service_id, "reprocess": True})
+    with session_factory(env.engine).begin() as session:
+        ServiceRepository(session).get(env.service_id).parts[0].included = False
+    _login(env, username="root")
+    token = _csrf(env.client, f"/sermons/{env.sermon_id}")
+    with session_factory(env.engine)() as session:
+        part_id = ServiceRepository(session).get(env.service_id).parts[0].id
+
+    response = env.client.post(
+        f"/sermons/{env.sermon_id}/reprocess",
+        data={
+            "csrf_token": token,
+            "manage_parts": "true",
+            "included_part_ids": str(part_id),
+        },
+    )
+
+    assert "Reprocessing is already queued or running for this service." in response.text
+    assert len(_jobs(env, "process")) == 1
+    with session_factory(env.engine)() as session:
+        assert ServiceRepository(session).get(env.service_id).parts[0].included is False
+
+
+def test_reprocess_status_reloads_and_controls_reenable_when_complete(env: Env) -> None:
+    env.queue.enqueue("process", {"service_id": env.service_id, "reprocess": True})
+    leased = env.queue.lease("worker")
+    assert leased is not None
+    env.queue.complete(leased.id, "worker")
+    _login(env, username="root")
+
+    status = env.client.get(f"/sermons/{env.sermon_id}/reprocess-status")
+    assert "hx-redirect" not in status.headers
+    assert "data-reprocess-finished" in status.text
+    assert "hx-get=" not in status.text
+    assert f'href="/sermons/{env.sermon_id}"' in status.text
+    script = env.client.get("/static/review.js").text
+    assert "data-reprocess-finished" in script
+    assert "window.location.reload()" in script
+    page = env.client.get(f"/sermons/{env.sermon_id}").text
+    assert "Reprocess with selected parts" in page
+    assert "Reprocess this service" in page
+    assert "Reprocessing… The whole pipeline is running again" not in page
+
+
+def test_reprocess_status_surfaces_failure_and_controls_reenable(env: Env) -> None:
+    env.queue.enqueue("process", {"service_id": env.service_id, "reprocess": True})
+    leased = env.queue.lease("worker")
+    assert leased is not None
+    env.queue.fail(leased.id, "worker", "detector exploded", retryable=False)
+    _login(env, username="root")
+
+    status = env.client.get(f"/sermons/{env.sermon_id}/reprocess-status")
+    assert "hx-redirect" not in status.headers
+    assert "Reprocessing failed: detector exploded" in status.text
+    page = env.client.get(f"/sermons/{env.sermon_id}").text
+    assert "Reprocessing failed: detector exploded" in page
+    assert "Reprocess with selected parts" in page
+    assert "Reprocess this service" in page
+
+
+@pytest.mark.parametrize("scenario", ["clean", "dirty", "rejected-post"])
+def test_reprocess_completion_reload_preserves_unsaved_edits_in_a_browser(
+    env: Env, scenario: str
+) -> None:
+    """Drives the conditional reload in review.js (see the browser tests below)."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    env.queue.enqueue("process", {"service_id": env.service_id, "reprocess": True})
+    leased = env.queue.lease("worker")
+    assert leased is not None
+    _login(env)
+    base = "http://testserver"
+
+    def serve(route: Any) -> None:
+        url = urlsplit(route.request.url)
+        target = url.path + (f"?{url.query}" if url.query else "")
+        if route.request.method == "POST":
+            response = env.client.post(
+                target,
+                content=route.request.post_data or "",
+                headers={"Content-Type": route.request.headers.get("content-type", "")},
+            )
+        else:
+            response = env.client.get(target)
+        route.fulfill(
+            status=response.status_code, headers=dict(response.headers), body=response.content
+        )
+
+    with sync_api.sync_playwright() as pw:
+        try:
+            browser = pw.chromium.launch(executable_path=os.environ.get("GEORG_TEST_CHROME"))
+        except sync_api.Error as exc:
+            pytest.skip(f"no Chromium for Playwright: {exc}")
+        page = browser.new_page()
+        page.route("**/*", serve)
+        page.goto(f"{base}/sermons/{env.sermon_id}")
+        if scenario == "rejected-post":
+            page.locator("input[name=base_revision_id]").evaluate("field => field.value = '0'")
+            page.locator("#review-form button[type=submit]").click()
+            page.wait_for_url(f"{base}/sermons/{env.sermon_id}/revisions")
+        page.evaluate("window.reprocessTestMarker = 'loaded'")
+        if scenario == "dirty":
+            page.locator("input[name=title]").fill("Unsaved title")
+        env.queue.complete(leased.id, "worker")
+
+        if scenario == "clean":
+            page.wait_for_function("() => window.reprocessTestMarker === undefined", timeout=7000)
+            assert page.locator("text=Reprocessing finished.").count() == 0
+        else:
+            page.wait_for_selector("text=Reprocessing finished.", timeout=7000)
+            page.wait_for_timeout(100)
+            assert page.evaluate("window.reprocessTestMarker") == "loaded"
+            if scenario == "dirty":
+                assert page.locator("input[name=title]").input_value() == "Unsaved title"
+        browser.close()
+
+
 def test_admin_can_select_recording_parts_and_reprocess(env: Env) -> None:
     with session_factory(env.engine).begin() as session:
         service = ServiceRepository(session).get(env.service_id)

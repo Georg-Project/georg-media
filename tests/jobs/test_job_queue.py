@@ -65,6 +65,34 @@ def test_enqueue_lease_complete(queue: JobQueue) -> None:
     )
 
 
+def test_enqueue_unless_active_rejects_only_matching_active_jobs(queue: JobQueue) -> None:
+    first = queue.enqueue_unless_active(
+        "process", {"service_id": 7, "reprocess": True}, match_payload={"service_id": 7}
+    )
+    assert first is not None
+    assert (
+        queue.enqueue_unless_active(
+            "process", {"service_id": 7, "reprocess": True}, match_payload={"service_id": 7}
+        )
+        is None
+    )
+    assert (
+        queue.enqueue_unless_active(
+            "process", {"service_id": 8, "reprocess": True}, match_payload={"service_id": 8}
+        )
+        is not None
+    )
+    job = queue.lease("worker")
+    assert job is not None and job.id == first
+    queue.complete(job.id, "worker")
+    assert (
+        queue.enqueue_unless_active(
+            "process", {"service_id": 7, "reprocess": True}, match_payload={"service_id": 7}
+        )
+        is not None
+    )
+
+
 def test_jobs_wait_for_run_after(queue: JobQueue, clock: Clock) -> None:
     later = queue.enqueue("b", run_after=START + timedelta(minutes=1))
     sooner = queue.enqueue("a")
