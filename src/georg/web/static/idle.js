@@ -8,6 +8,33 @@
   var csrf = document.querySelector('meta[name="csrf-token"]');
   if (!csrf || !window.fetch) return;
   var lastInput = 0, lastKeepalive = 0, deadline = null, missed = false, gone = false, banner, message;
+  var lostEdits = false, restartTarget = "/", channel = null;
+
+  // Sibling tabs tell each other Georg is still up so a "Georg turned off" tab can
+  // revive itself instead of needlessly waking the host (docs/deploy-aws.md).
+  try {
+    if (window.BroadcastChannel) channel = new BroadcastChannel("georg-alive");
+  } catch (e) {}
+  function broadcastAlive() {
+    if (gone) return;
+    if (channel) {
+      try { channel.postMessage("alive"); } catch (e) {}
+    }
+    try { localStorage.setItem("georg-alive", String(Date.now())); } catch (e) {}
+  }
+  function revive() {
+    if (!lostEdits) {
+      location.reload();
+      return;
+    }
+    var reason = document.querySelector(".off-reason");
+    var restart = document.querySelector("a.restart");
+    if (reason) reason.textContent = "Georg is running again in another tab.";
+    if (restart) restart.textContent = "Reload this page";
+  }
+  function aliveHeard() {
+    if (gone) revive();
+  }
 
   function playing() {
     return Array.prototype.some.call(document.querySelectorAll("audio"), function (a) {
@@ -15,9 +42,11 @@
     });
   }
   function keepalive() {
-    if (!gone) hide();
+    if (gone) return;
+    hide();
     lastKeepalive = Date.now();
     fetch("/keepalive", { method: "POST", credentials: "same-origin", headers: { "X-CSRF-Token": csrf.content } })
+      .then(function (r) { if (r.ok) broadcastAlive(); })
       .catch(function () {});
   }
   function hide() {
@@ -50,25 +79,22 @@
       return el.value.replace(/\r\n?/g, "\n") !== el.defaultValue.replace(/\r\n?/g, "\n");
     });
   }
+  // Replace the page DOM rather than document.write() so this script (and its
+  // BroadcastChannel/storage listeners) survives in the turned-off tab.
   function shutDown() {
     gone = true;
-    var lost = edited();
-    var target = restartUrl();
+    lostEdits = edited();
+    restartTarget = restartUrl();
     if (window.stop) window.stop();
     try {
-      if (window.history && history.replaceState) history.replaceState(null, "", target);
+      if (window.history && history.replaceState) history.replaceState(null, "", restartTarget);
     } catch (e) {}
-    var html = '<!doctype html><html lang="en"><head><meta charset="utf-8">' +
-      '<meta name="viewport" content="width=device-width, initial-scale=1">' +
-      "<title>Georg turned off</title>" +
-      "</head><body><main><h1>Georg turned off</h1>" +
-      "<p>Georg turned off because nothing was happening.</p>" +
-      (lost ? "<p><strong>Unsaved changes on the previous page were not saved.</strong></p>" : "") +
-      '<p><a class="restart" href="' + attribute(target) + '">Start Georg again</a></p>' +
-      "</main></body></html>";
-    document.open();
-    document.write(html);
-    document.close();
+    document.title = "Georg turned off";
+    document.body.innerHTML = "<main><h1>Georg turned off</h1>" +
+      '<p class="off-reason">Georg turned off because nothing was happening.</p>' +
+      (lostEdits ? '<p class="off-unsaved"><strong>Unsaved changes on the previous page were not saved.</strong></p>' : "") +
+      '<p><a class="restart" href="' + attribute(restartTarget) + '">Start Georg again</a></p>' +
+      "</main>";
     document.body.style.margin = "0";
     document.body.style.font = "16px/1.5 system-ui,sans-serif";
     document.body.style.background = "#f8f5ef";
@@ -111,6 +137,7 @@
       .then(function (s) {
         if (s === null) return;
         missed = false;
+        if (!gone) broadcastAlive();
         if (!s.enabled || s.busy || s.seconds_left === null || s.seconds_left > WARN_S) {
           hide();
         } else {
@@ -143,6 +170,10 @@
     if (!banner) return;
     message = banner.querySelector(".idle-message");
     banner.querySelector(".idle-keep").addEventListener("click", function () { keepalive(); hide(); });
+    if (channel) channel.addEventListener("message", aliveHeard);
+    window.addEventListener("storage", function (event) {
+      if (event.key === "georg-alive" && event.newValue) aliveHeard();
+    });
     ["keydown", "pointerdown", "scroll", "input"].forEach(function (name) {
       document.addEventListener(name, function () { lastInput = Date.now(); }, { capture: true, passive: true });
     });

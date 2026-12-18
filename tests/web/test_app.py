@@ -1151,6 +1151,89 @@ def test_idle_shutdown_replaces_the_page_in_a_browser(
         browser.close()
 
 
+@pytest.mark.parametrize(
+    ("signal", "edit"), [("broadcast", False), ("broadcast", True), ("storage", False)]
+)
+def test_idle_shutdown_revives_on_an_alive_signal_in_a_browser(
+    env: Env, signal: str, edit: bool
+) -> None:
+    """A sibling tab that still reaches Georg tells turned-off tabs it is alive. A clean
+    turned-off tab reloads itself; one that had unsaved edits only offers a reload link.
+    Turned-off tabs must not keep polling the network while they wait for that signal."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    _login(env)
+    base = "http://testserver"
+    offline: list[bool] = []
+    polls_after_shutdown: list[int] = []
+
+    def serve(route: Any) -> None:
+        url = urlsplit(route.request.url)
+        if url.path == "/idle-status":
+            if offline:
+                route.abort()
+                polls_after_shutdown.append(1)
+            else:
+                route.fulfill(
+                    status=200,
+                    headers={"Content-Type": "application/json"},
+                    body=json.dumps({"enabled": True, "busy": False, "seconds_left": 0}),
+                )
+            return
+        response = env.client.get(url.path + (f"?{url.query}" if url.query else ""))
+        route.fulfill(
+            status=response.status_code, headers=dict(response.headers), body=response.content
+        )
+
+    with sync_api.sync_playwright() as pw:
+        try:
+            browser = pw.chromium.launch(executable_path=os.environ.get("GEORG_TEST_CHROME"))
+        except sync_api.Error as exc:
+            pytest.skip(f"no Chromium for Playwright: {exc}")
+        context = browser.new_context()
+        context.add_init_script(
+            "const realSetTimeout = window.setTimeout;"
+            "window.setTimeout = function(fn, delay, ...args) {"
+            "  if (delay === 10000 || delay === 1000) delay = 10;"
+            "  return realSetTimeout(fn, delay, ...args);"
+            "};"
+        )
+        context.route("**/*", serve)
+        page = context.new_page()
+        page.goto(f"{base}/sermons/{env.sermon_id}")
+        page.wait_for_selector("#idle-banner:not([hidden])")
+        if edit:
+            page.locator("input[name=title]").fill("Edited")
+        offline.append(True)
+        page.wait_for_selector("text=Georg turned off")
+        polls_after_shutdown.clear()
+        page.wait_for_timeout(300)
+        assert polls_after_shutdown == [], "the turned-off tab kept polling /idle-status"
+
+        sibling = context.new_page()
+        sibling.goto(f"{base}/sermons/{env.sermon_id}")
+        if signal == "broadcast":
+            sibling.evaluate("new BroadcastChannel('georg-alive').postMessage('alive')")
+        else:
+            sibling.evaluate("localStorage.setItem('georg-alive', String(Date.now()))")
+
+        if edit:
+            page.wait_for_selector("text=Georg is running again in another tab.")
+            assert page.locator("h1").inner_text() == "Georg turned off"
+            unsaved = page.locator("text=Unsaved changes on the previous page were not saved.")
+            assert unsaved.count() == 1
+            assert page.locator("a.restart").inner_text() == "Reload this page"
+            assert page.locator("form").count() == 0
+            sibling.close()
+            polls_after_shutdown.clear()
+            page.wait_for_timeout(300)
+            assert polls_after_shutdown == [], "the turned-off tab polled after the alive signal"
+        else:
+            page.wait_for_selector("form")
+            assert page.locator("h1").inner_text() != "Georg turned off"
+            assert page.url == f"{base}/sermons/{env.sermon_id}"
+        browser.close()
+
+
 @pytest.mark.parametrize("env", [{"preachers": ["The Rev. Seed"]}], indirect=True)
 def test_preacher_dropdown_in_a_browser(env: Env) -> None:
     """Drives the preacher dropdown in review.js (see the test above for running it)."""
