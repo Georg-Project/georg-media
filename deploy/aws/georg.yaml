@@ -87,7 +87,7 @@ Parameters:
       distribution, and browsers reach the instance directly through OriginHostname.
   GitRepository:
     Type: String
-    Default: https://github.com/XanC/georg.git
+    Default: https://github.com/Georg-Project/georg-media.git
   GitRef:
     Type: String
     Default: main

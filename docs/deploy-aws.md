@@ -317,7 +317,7 @@ Two ways; see docs/upgrading.md for pinning, skipping releases and rollback.
 sudo /opt/georg/deploy/upgrade.sh 0.2.0   # or a major like 0
 ```
 
-It pulls `ghcr.io/xanc/georg:<version>`, waits for running jobs, restarts web and
+It pulls `ghcr.io/georg-project/georg-media:<version>`, waits for running jobs, restarts web and
 worker, and rolls back to the previous image if the health check fails.
 
 **From the checkout** (as before — `GEORG_IMAGE` unset defaults to `georg:local`):
