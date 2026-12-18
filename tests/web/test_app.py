@@ -676,6 +676,63 @@ def test_reprocess_button_is_admin_only(env: Env) -> None:
     assert _jobs(env, "process") == [{"service_id": env.service_id, "reprocess": True}]
 
 
+@pytest.mark.parametrize("running", [False, True])
+def test_active_reprocess_disables_controls_and_shows_polling_status(
+    env: Env, running: bool
+) -> None:
+    env.queue.enqueue("process", {"service_id": env.service_id, "reprocess": True})
+    if running:
+        assert env.queue.lease("worker") is not None
+    _login(env, username="root")
+    page = env.client.get(f"/sermons/{env.sermon_id}").text
+
+    assert "Reprocessing… The whole pipeline is running again" in page
+    assert f'hx-get="/sermons/{env.sermon_id}/reprocess-status"' in page
+    assert re.search(r'name="included_part_ids"[^>]* disabled', page)
+    assert len(re.findall(r"<button type=\"submit\" disabled>Reprocessing…</button>", page)) == 2
+
+
+def test_duplicate_reprocess_does_not_enqueue_a_second_job(env: Env) -> None:
+    env.queue.enqueue("process", {"service_id": env.service_id, "reprocess": True})
+    _login(env, username="root")
+    token = _csrf(env.client, f"/sermons/{env.sermon_id}")
+
+    response = env.client.post(f"/sermons/{env.sermon_id}/reprocess", data={"csrf_token": token})
+
+    assert "Reprocessing is already queued or running for this service." in response.text
+    assert len(_jobs(env, "process")) == 1
+
+
+def test_reprocess_status_redirects_and_controls_reenable_when_complete(env: Env) -> None:
+    env.queue.enqueue("process", {"service_id": env.service_id, "reprocess": True})
+    leased = env.queue.lease("worker")
+    assert leased is not None
+    env.queue.complete(leased.id, "worker")
+    _login(env, username="root")
+
+    status = env.client.get(f"/sermons/{env.sermon_id}/reprocess-status")
+    assert status.headers["hx-redirect"] == f"/sermons/{env.sermon_id}"
+    page = env.client.get(f"/sermons/{env.sermon_id}").text
+    assert "Reprocess with selected parts" in page
+    assert "Reprocess this service" in page
+    assert "Reprocessing… The whole pipeline is running again" not in page
+
+
+def test_reprocess_status_surfaces_failure_and_controls_reenable(env: Env) -> None:
+    env.queue.enqueue("process", {"service_id": env.service_id, "reprocess": True})
+    leased = env.queue.lease("worker")
+    assert leased is not None
+    env.queue.fail(leased.id, "worker", "detector exploded", retryable=False)
+    _login(env, username="root")
+
+    status = env.client.get(f"/sermons/{env.sermon_id}/reprocess-status")
+    assert "hx-redirect" not in status.headers
+    assert "Reprocessing failed: detector exploded" in status.text
+    page = env.client.get(f"/sermons/{env.sermon_id}").text
+    assert "Reprocess with selected parts" in page
+    assert "Reprocess this service" in page
+
+
 def test_admin_can_select_recording_parts_and_reprocess(env: Env) -> None:
     with session_factory(env.engine).begin() as session:
         service = ServiceRepository(session).get(env.service_id)

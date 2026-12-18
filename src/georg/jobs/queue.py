@@ -104,6 +104,47 @@ class JobQueue:
             job_id: int = conn.execute(stmt).scalar_one()
         return job_id
 
+    def enqueue_unless_active(
+        self,
+        kind: str,
+        payload: Mapping[str, Any],
+        *,
+        match_payload: Mapping[str, Any],
+    ) -> int | None:
+        """Enqueue unless an active job of this kind already matches `match_payload`.
+
+        The check and insert share one immediate transaction, so concurrent callers
+        cannot both enqueue the same active work. Payload matching is a subset match:
+        every entry in `match_payload` must equal the same entry in the active job.
+        """
+        new_payload = dict(payload)
+        now = self._clock()
+        with self._engine.begin() as conn:
+            active_payloads = conn.execute(
+                select(_jobs.payload_json).where(
+                    _jobs.kind == kind, _jobs.status.in_(("queued", "running"))
+                )
+            ).scalars()
+            if any(
+                all(existing.get(key) == value for key, value in match_payload.items())
+                for existing in active_payloads
+            ):
+                return None
+            job_id: int = conn.execute(
+                insert(_table)
+                .values(
+                    kind=kind,
+                    payload_json=new_payload,
+                    status="queued",
+                    run_after=now,
+                    attempts=0,
+                    max_attempts=self.max_attempts,
+                    created_at=now,
+                )
+                .returning(_jobs.id)
+            ).scalar_one()
+        return job_id
+
     def lease(self, worker_id: str, *, kinds: Sequence[str] | None = None) -> LeasedJob | None:
         """Claim the next due job, or return None if there is none."""
         if kinds is not None and not kinds:
