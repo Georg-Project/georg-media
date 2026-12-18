@@ -27,6 +27,8 @@ from georg.db.module_store import config_fingerprint, load_effective_config, mak
 from georg.db.wordpress_auth_store import (
     WordPressAuthRepository,
     seed_wordpress_auth_from_toml,
+    warn_if_wordpress_auth_toml_differs,
+    wordpress_auth_snapshot,
 )
 from georg.transfer import BUNDLE_DB, export_bundle, import_bundle
 from georg.web.settings_view import mask, secret_values
@@ -186,8 +188,8 @@ def test_wordpress_auth_startup_drift_warning_never_leaks_keys(
 
     changed = _config(tmp_path, _auth(key=new_secret, site_url="https://other.example"))
     caplog.clear()
-    with caplog.at_level("WARNING"):
-        load_effective_config(changed, sessions, seed=True)
+    with caplog.at_level("WARNING"), sessions() as session:
+        warn_if_wordpress_auth_toml_differs(changed, session)
     messages = [rec.message for rec in caplog.records]
     assert any("TOML [wordpress_auth] differs" in message for message in messages)
     assert all(old_secret not in message and new_secret not in message for message in messages)
@@ -200,7 +202,11 @@ def test_wordpress_auth_dbsecret_resolution_masking_and_redaction(
     monkeypatch.setenv(SECRETS_KEY_ENV, generate_key())
     sessions = _db(tmp_path)
     cfg = _config(tmp_path, _auth(key=plaintext))
-    effective, _ = load_effective_config(cfg, sessions, seed=True)
+    with sessions.begin() as session:
+        assert seed_wordpress_auth_from_toml(cfg, session) is True
+        snapshot = wordpress_auth_snapshot(session)
+    assert snapshot is not None
+    effective = assemble_config(cfg, {}, [], snapshot)
     auth = effective.wordpress_auth
     assert auth is not None
     assert auth.version_id is not None
@@ -234,10 +240,23 @@ def test_assemble_config_and_fingerprint_include_wordpress_auth(tmp_path: Path) 
     disabled = assemble_config(cfg, {}, [], WordPressAuthSnapshot(version_id=None))
     assert disabled.wordpress_auth is None
 
+    # Until PR 2 activates the hook, normal config loading neither seeds nor applies
+    # WordPress auth database state; TOML remains authoritative.
+    inactive_sessions = _db(tmp_path, "inactive.sqlite3")
+    effective, _ = load_effective_config(cfg, inactive_sessions, seed=True)
+    assert effective.wordpress_auth is not None
+    assert effective.wordpress_auth.enabled is True
+    assert effective.wordpress_auth.key == "env:WP_AUTH_KEY"
+    assert effective.wordpress_auth.version_id is None
+    with inactive_sessions() as session:
+        assert WordPressAuthRepository(session).seeded_at() is None
+
     sessions = _db(tmp_path)
     seedless_cfg = _config(tmp_path)
-    effective, first_fp = load_effective_config(seedless_cfg, sessions, seed=True)
-    assert effective.wordpress_auth is None
+    with sessions.begin() as session:
+        assert seed_wordpress_auth_from_toml(seedless_cfg, session) is True
+    with sessions() as session:
+        first_fp = config_fingerprint(session)
     with sessions.begin() as session:
         WordPressAuthRepository(session).save(
             enabled=False,
@@ -247,10 +266,6 @@ def test_assemble_config_and_fingerprint_include_wordpress_auth(tmp_path: Path) 
         )
     with sessions() as session:
         assert config_fingerprint(session) != first_fp
-    effective, _ = load_effective_config(seedless_cfg, sessions, seed=False)
-    assert effective.wordpress_auth is not None
-    assert effective.wordpress_auth.enabled is False
-    assert effective.wordpress_auth.version_id is not None
 
 
 def test_wordpress_auth_save_restore_reencrypts_and_versions(tmp_path: Path) -> None:

@@ -31,12 +31,7 @@ from georg.core.settings import (
 from georg.db.engine import writer
 from georg.db.models import ModuleConfig, ModuleConfigVersion
 from georg.db.repositories import IdentityRepository, ModuleConfigRepository, SettingsRepository
-from georg.db.wordpress_auth_store import (
-    WordPressAuthRepository,
-    seed_wordpress_auth_from_toml,
-    warn_if_wordpress_auth_toml_differs,
-    wordpress_auth_snapshot,
-)
+from georg.db.wordpress_auth_store import WordPressAuthRepository
 
 log = logging.getLogger(__name__)
 
@@ -242,20 +237,14 @@ def config_fingerprint(session: Session) -> str:
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
-def _seed_state(session: Session) -> tuple[bool, bool]:
-    return (
-        IdentityRepository(session).modules_seeded_at() is not None,
-        WordPressAuthRepository(session).seeded_at() is not None,
-    )
+def _modules_seeded(session: Session) -> bool:
+    return IdentityRepository(session).modules_seeded_at() is not None
 
 
 def _ensure_seeded(file_config: GeorgConfig, sessions: sessionmaker[Session]) -> None:
     """Run one-time TOML seeding safely even when multiple processes start together."""
     with sessions() as session:
-        modules_seeded, wp_auth_seeded = _seed_state(session)
-        if wp_auth_seeded:
-            warn_if_wordpress_auth_toml_differs(file_config, session)
-        if modules_seeded and wp_auth_seeded:
+        if _modules_seeded(session):
             return
     bind = sessions.kw.get("bind")
     immediate_sessions = (
@@ -265,15 +254,11 @@ def _ensure_seeded(file_config: GeorgConfig, sessions: sessionmaker[Session]) ->
     )
     try:
         with immediate_sessions.begin() as session:
-            modules_seeded, wp_auth_seeded = _seed_state(session)
-            if not modules_seeded:
+            if not _modules_seeded(session):
                 seed_modules_from_toml(file_config, session)
-            if not wp_auth_seeded:
-                seed_wordpress_auth_from_toml(file_config, session)
     except (IntegrityError, OperationalError):
         with sessions() as session:
-            modules_seeded, wp_auth_seeded = _seed_state(session)
-            if modules_seeded and wp_auth_seeded:
+            if _modules_seeded(session):
                 return
         raise
 
@@ -294,12 +279,11 @@ def load_effective_config_if_changed(
         if current_fingerprint is not None and fp == current_fingerprint:
             return None
         overrides = SettingsRepository(session).values()
-        auth_snapshot = wordpress_auth_snapshot(session)
         seeded = IdentityRepository(session).modules_seeded_at() is not None
         if seeded:
             snapshots = active_module_snapshots(session)
-            return assemble_config(file_config, overrides, snapshots, auth_snapshot), fp
-        return assemble_config(file_config, overrides, wordpress_auth=auth_snapshot), fp
+            return assemble_config(file_config, overrides, snapshots), fp
+        return assemble_config(file_config, overrides), fp
 
 
 def load_effective_config(
