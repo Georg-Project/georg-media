@@ -67,7 +67,8 @@
       var finished = document.querySelector("[data-reprocess-finished]");
       if (!finished) return;
       finished.removeAttribute("data-reprocess-finished");
-      if (!formIsDirty(form)) window.location.reload();
+      var method = document.querySelector('meta[name="georg-page-method"]');
+      if ((!method || method.content === "GET") && !formIsDirty(form)) window.location.reload();
     });
     update();
   }

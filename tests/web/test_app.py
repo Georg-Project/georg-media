@@ -753,6 +753,62 @@ def test_reprocess_status_surfaces_failure_and_controls_reenable(env: Env) -> No
     assert "Reprocess this service" in page
 
 
+@pytest.mark.parametrize("scenario", ["clean", "dirty", "rejected-post"])
+def test_reprocess_completion_reload_preserves_unsaved_edits_in_a_browser(
+    env: Env, scenario: str
+) -> None:
+    """Drives the conditional reload in review.js (see the browser tests below)."""
+    sync_api = pytest.importorskip("playwright.sync_api")
+    env.queue.enqueue("process", {"service_id": env.service_id, "reprocess": True})
+    leased = env.queue.lease("worker")
+    assert leased is not None
+    _login(env)
+    base = "http://testserver"
+
+    def serve(route: Any) -> None:
+        url = urlsplit(route.request.url)
+        target = url.path + (f"?{url.query}" if url.query else "")
+        if route.request.method == "POST":
+            response = env.client.post(
+                target,
+                content=route.request.post_data or "",
+                headers={"Content-Type": route.request.headers.get("content-type", "")},
+            )
+        else:
+            response = env.client.get(target)
+        route.fulfill(
+            status=response.status_code, headers=dict(response.headers), body=response.content
+        )
+
+    with sync_api.sync_playwright() as pw:
+        try:
+            browser = pw.chromium.launch(executable_path=os.environ.get("GEORG_TEST_CHROME"))
+        except sync_api.Error as exc:
+            pytest.skip(f"no Chromium for Playwright: {exc}")
+        page = browser.new_page()
+        page.route("**/*", serve)
+        page.goto(f"{base}/sermons/{env.sermon_id}")
+        if scenario == "rejected-post":
+            page.locator("input[name=base_revision_id]").evaluate("field => field.value = '0'")
+            page.locator("#review-form button[type=submit]").click()
+            page.wait_for_url(f"{base}/sermons/{env.sermon_id}/revisions")
+        page.evaluate("window.reprocessTestMarker = 'loaded'")
+        if scenario == "dirty":
+            page.locator("input[name=title]").fill("Unsaved title")
+        env.queue.complete(leased.id, "worker")
+
+        if scenario == "clean":
+            page.wait_for_function("() => window.reprocessTestMarker === undefined", timeout=7000)
+            assert page.locator("text=Reprocessing finished.").count() == 0
+        else:
+            page.wait_for_selector("text=Reprocessing finished.", timeout=7000)
+            page.wait_for_timeout(100)
+            assert page.evaluate("window.reprocessTestMarker") == "loaded"
+            if scenario == "dirty":
+                assert page.locator("input[name=title]").input_value() == "Unsaved title"
+        browser.close()
+
+
 def test_admin_can_select_recording_parts_and_reprocess(env: Env) -> None:
     with session_factory(env.engine).begin() as session:
         service = ServiceRepository(session).get(env.service_id)
