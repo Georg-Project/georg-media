@@ -28,7 +28,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from alembic.util.exc import CommandError
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, select, text
 from sqlalchemy import update as sa_update
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -117,62 +117,96 @@ def _rewrite_paths(db_path: Path, replacements: Mapping[str, str]) -> int:
 
 
 def _scrub_secrets(db: Path) -> None:
-    """Clear encrypted and literal module secrets from an exported database snapshot."""
+    """Clear encrypted and literal module and WordPress sign-in secrets from a snapshot."""
     from georg.core.config import SECRET_PREFIX
     from georg.core.secrets import DB_SECRET_PLACEHOLDER, DB_SECRET_PREFIX, MODULE_SECRET_FIELDS
 
     conn = sqlite3.connect(db)
     try:
-        exists = conn.execute(
+        module_table = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'module_config_versions'"
         ).fetchone()
-        if not exists:
+        auth_table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'wordpress_auth_versions'"
+        ).fetchone()
+        if not module_table and not auth_table:
             return
-        cleared_ct = conn.execute(
-            "UPDATE module_config_versions SET secrets_ciphertext = NULL"
-            " WHERE secrets_ciphertext IS NOT NULL"
-        ).rowcount
-        rows = list(
-            conn.execute(
-                "SELECT v.id, m.module_type, v.options_json"
-                " FROM module_config_versions v"
-                " JOIN module_configs m ON m.id = v.module_config_id"
+
+        module_scrubbed: list[tuple[str, int]] = []
+        if module_table:
+            rows = list(
+                conn.execute(
+                    "SELECT v.id, m.module_type, v.options_json"
+                    " FROM module_config_versions v"
+                    " JOIN module_configs m ON m.id = v.module_config_id"
+                )
             )
-        )
-        triggers = list(conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'"))
-        scrubbed: list[tuple[str, int]] = []
-        for ver_id, module_type, raw_json in rows:
-            secret_fields = MODULE_SECRET_FIELDS.get(module_type, ())
-            if not secret_fields:
-                continue
-            opts = json.loads(raw_json)
-            if not isinstance(opts, dict):
-                continue
-            changed = False
-            for field in secret_fields:
-                val = opts.get(field)
+            for ver_id, module_type, raw_json in rows:
+                secret_fields = MODULE_SECRET_FIELDS.get(module_type, ())
+                if not secret_fields:
+                    continue
+                opts = json.loads(raw_json)
+                if not isinstance(opts, dict):
+                    continue
+                options_changed = False
+                for field in secret_fields:
+                    val = opts.get(field)
+                    if (
+                        isinstance(val, str)
+                        and val
+                        and not val.startswith(SECRET_PREFIX)
+                        and not val.startswith(DB_SECRET_PREFIX)
+                    ):
+                        opts[field] = DB_SECRET_PLACEHOLDER
+                        options_changed = True
+                if options_changed:
+                    module_scrubbed.append((json.dumps(opts), ver_id))
+
+        auth_scrubbed: list[int] = []
+        if auth_table:
+            for ver_id, key_ref in conn.execute(
+                "SELECT id, key_ref FROM wordpress_auth_versions WHERE key_ref IS NOT NULL"
+            ):
                 if (
-                    isinstance(val, str)
-                    and val
-                    and not val.startswith(SECRET_PREFIX)
-                    and not val.startswith(DB_SECRET_PREFIX)
+                    isinstance(key_ref, str)
+                    and key_ref
+                    and not key_ref.startswith(SECRET_PREFIX)
+                    and not key_ref.startswith(DB_SECRET_PREFIX)
                 ):
-                    opts[field] = DB_SECRET_PLACEHOLDER
-                    changed = True
-            if changed:
-                scrubbed.append((json.dumps(opts), ver_id))
-        if scrubbed:
+                    auth_scrubbed.append(ver_id)
+
+        triggers = list(conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'"))
+        changed = 0
+        try:
             for name, _ in triggers:
                 conn.execute(f"DROP TRIGGER {name}")
-            for new_json, ver_id in scrubbed:
-                conn.execute(
-                    "UPDATE module_config_versions SET options_json = ? WHERE id = ?",
-                    (new_json, ver_id),
-                )
+            if module_table:
+                changed += conn.execute(
+                    "UPDATE module_config_versions SET secrets_ciphertext = NULL"
+                    " WHERE secrets_ciphertext IS NOT NULL"
+                ).rowcount
+                for new_json, ver_id in module_scrubbed:
+                    changed += conn.execute(
+                        "UPDATE module_config_versions SET options_json = ? WHERE id = ?",
+                        (new_json, ver_id),
+                    ).rowcount
+            if auth_table:
+                changed += conn.execute(
+                    "UPDATE wordpress_auth_versions SET secrets_ciphertext = NULL"
+                    " WHERE secrets_ciphertext IS NOT NULL"
+                ).rowcount
+                for ver_id in auth_scrubbed:
+                    changed += conn.execute(
+                        "UPDATE wordpress_auth_versions SET key_ref = ? WHERE id = ?",
+                        (DB_SECRET_PLACEHOLDER, ver_id),
+                    ).rowcount
             for _, sql in triggers:
                 conn.execute(sql)
-        conn.commit()
-        if cleared_ct or scrubbed:
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        if changed:
             conn.execute("VACUUM")
     finally:
         conn.close()
@@ -318,6 +352,20 @@ def export_bundle(
     return ExportReport(out, church_id, len(stored), missing, cells)
 
 
+def _wordpress_auth_key_scrubbed(session: Session) -> bool:
+    """Whether the active imported SSO version needs its scrubbed DB-stored key re-entered."""
+    from georg.core.secrets import DB_SECRET_PLACEHOLDER
+
+    row = session.execute(
+        text(
+            "SELECT v.enabled, v.key_ref, v.secrets_ciphertext"
+            " FROM wordpress_auth_config c"
+            " JOIN wordpress_auth_versions v ON v.id = c.current_version_id"
+        )
+    ).first()
+    return bool(row is not None and row[0] and row[1] == DB_SECRET_PLACEHOLDER and row[2] is None)
+
+
 @dataclass
 class ImportReport:
     church_id: str
@@ -414,6 +462,13 @@ def import_bundle(config: GeorgConfig, bundle: Path) -> ImportReport:
                 manifest.get("instance"),
                 detail={"church_id": manifest.get("church_id"), "bundle": bundle.name},
             )
+            if _wordpress_auth_key_scrubbed(session):
+                log.warning(
+                    "imported instance has WordPress sign-in enabled, but its database-stored "
+                    "signing key was scrubbed from the export; use `georg auth local-admin-link` "
+                    "to re-enter the key in /admin/sign-in, or run `georg auth disable-wordpress` "
+                    "before signing in"
+                )
     finally:
         engine.dispose()
     return ImportReport(
