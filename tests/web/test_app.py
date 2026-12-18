@@ -729,6 +729,7 @@ def test_reprocess_status_surfaces_failure_and_controls_reenable(env: Env) -> No
     assert "hx-redirect" not in status.headers
     assert "Reprocessing failed: detector exploded" in status.text
     page = env.client.get(f"/sermons/{env.sermon_id}").text
+    assert "Reprocessing failed: detector exploded" in page
     assert "Reprocess with selected parts" in page
     assert "Reprocess this service" in page
 

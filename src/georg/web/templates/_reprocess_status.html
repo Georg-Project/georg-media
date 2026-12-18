@@ -3,7 +3,7 @@
   <p class="flash info" role="status" hx-get="/sermons/{{ sermon.id }}/reprocess-status" hx-trigger="every 3s" hx-target="#reprocess-status" hx-swap="outerHTML">
     Reprocessing… The whole pipeline is running again for this service. This page reloads when it finishes.
   </p>
-{% elif polled and failed_process %}
+{% elif failed_process %}
   <p class="flash error" role="alert">Reprocessing failed: {{ failed_process.last_error }}</p>
 {% endif %}
 </div>
