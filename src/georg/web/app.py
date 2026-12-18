@@ -1064,10 +1064,7 @@ def create_app(
     @app.get("/sermons/{sermon_id}/reprocess-status", response_class=HTMLResponse)
     def reprocess_status(request: Request, sermon_id: int, user: User, session: DB) -> HTMLResponse:
         context = {**review_context(session, sermon_id), "polled": True}
-        response = render(request, "_reprocess_status.html", context, user=user)
-        if not context["reprocessing"] and context["process_succeeded"]:
-            response.headers["HX-Redirect"] = f"/sermons/{sermon_id}"
-        return response
+        return render(request, "_reprocess_status.html", context, user=user)
 
     @app.post("/sermons/{sermon_id}/revisions", response_class=HTMLResponse)
     async def save(request: Request, sermon_id: int, user: Editor) -> Response:

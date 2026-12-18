@@ -37,13 +37,18 @@
     });
   }
   function normalized(text) { return text.replace(/\r\n?/g, "\n"); }
+  function formIsDirty(form) {
+    return editableFields(form).some(function (el) {
+      return normalized(el.value) !== normalized(el.defaultValue);
+    });
+  }
   function trackUnsaved() {
     var form = document.getElementById("review-form");
     if (!form) return;
     var fields = editableFields(form);
     var revert = document.getElementById("revert-form");
     var update = function () {
-      var dirty = fields.some(function (el) { return normalized(el.value) !== normalized(el.defaultValue); });
+      var dirty = formIsDirty(form);
       var note = document.getElementById("unsaved-note");
       if (note) note.hidden = !dirty;
       if (revert) revert.disabled = !dirty;
@@ -57,7 +62,13 @@
       fields.forEach(function (el) { el.value = el.defaultValue; });
       update();
     });
-    document.body.addEventListener("htmx:afterSwap", update);
+    document.body.addEventListener("htmx:afterSwap", function () {
+      update();
+      var finished = document.querySelector("[data-reprocess-finished]");
+      if (!finished) return;
+      finished.removeAttribute("data-reprocess-finished");
+      if (!formIsDirty(form)) window.location.reload();
+    });
     update();
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", trackUnsaved);

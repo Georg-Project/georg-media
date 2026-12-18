@@ -716,7 +716,7 @@ def test_duplicate_reprocess_does_not_enqueue_a_second_job(env: Env) -> None:
         assert ServiceRepository(session).get(env.service_id).parts[0].included is False
 
 
-def test_reprocess_status_redirects_and_controls_reenable_when_complete(env: Env) -> None:
+def test_reprocess_status_reloads_and_controls_reenable_when_complete(env: Env) -> None:
     env.queue.enqueue("process", {"service_id": env.service_id, "reprocess": True})
     leased = env.queue.lease("worker")
     assert leased is not None
@@ -724,7 +724,13 @@ def test_reprocess_status_redirects_and_controls_reenable_when_complete(env: Env
     _login(env, username="root")
 
     status = env.client.get(f"/sermons/{env.sermon_id}/reprocess-status")
-    assert status.headers["hx-redirect"] == f"/sermons/{env.sermon_id}"
+    assert "hx-redirect" not in status.headers
+    assert "data-reprocess-finished" in status.text
+    assert "hx-get=" not in status.text
+    assert f'href="/sermons/{env.sermon_id}"' in status.text
+    script = env.client.get("/static/review.js").text
+    assert "data-reprocess-finished" in script
+    assert "window.location.reload()" in script
     page = env.client.get(f"/sermons/{env.sermon_id}").text
     assert "Reprocess with selected parts" in page
     assert "Reprocess this service" in page
