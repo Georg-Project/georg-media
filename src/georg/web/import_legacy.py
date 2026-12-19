@@ -334,7 +334,7 @@ def register_import_routes(
                     continue
                 size, mime = result
                 legacy_id = row["legacy_id"]
-                if legacy_id.startswith("csv-row-"):
+                if legacy_id.startswith("pending-"):
                     # Placeholder id of a CSV row previewed without a URL: rekey it
                     # from the URL the admin entered, so the id only ever collides
                     # for rows that genuinely are the same recording.
@@ -426,7 +426,9 @@ def register_import_routes(
                 # deterministic for the same CSV contents and position.
                 seed = f"{position}:{csv_row.date}:{csv_row.title}"
                 slug = slugify(csv_row.title, max_length=30) or "untitled"
-                row_id = f"csv-row-{slug}-{short_hash(seed, 6)}"
+                # Generated CSV ids always start with "csv-", so the "pending-"
+                # placeholder prefix can never collide with a real import id.
+                row_id = f"pending-{slug}-{short_hash(seed, 6)}"
             staged.append(
                 blank_row(
                     legacy_id=row_id,

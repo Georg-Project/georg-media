@@ -614,7 +614,7 @@ def test_blank_url_csv_rows_rekeyed_by_url_at_commit(env: tuple[Any, ...]) -> No
     match = re.search(r'name="row_legacy_id" value="([^"]+)"', page.text)
     assert match is not None
     placeholder = match.group(1)
-    assert placeholder.startswith("csv-row-")
+    assert placeholder.startswith("pending-")
     # Commit with a URL filled in: the placeholder must be rekeyed from the URL.
     rows = [
         _happy_row(legacy_id=placeholder, key="", url=url_a, date="2015-03-08", title="Missing Url")
@@ -628,7 +628,7 @@ def test_blank_url_csv_rows_rekeyed_by_url_at_commit(env: tuple[Any, ...]) -> No
     jobs = [j for j in JobQueue(engine).list() if j.kind == IMPORT_LEGACY]
     assert len(jobs) == 1
     final_id = jobs[0].payload["items"][0]["legacy_id"]
-    assert not final_id.startswith("csv-row-")
+    assert not final_id.startswith("pending-")
     assert store.objects == {}
 
 
@@ -659,3 +659,48 @@ def test_restore_batch_after_distinct_edit_is_not_deduped(env: tuple[Any, ...]) 
     assert resp.status_code == 303
     jobs = [j for j in JobQueue(engine).list() if j.kind == IMPORT_LEGACY]
     assert len(jobs) == 3
+
+
+def test_csv_row_filename_id_stable_on_metadata_reimport(env: tuple[Any, ...]) -> None:
+    """A csv import id that happens to start like the old placeholder prefix must
+    not be rekeyed on re-import: editing metadata of an imported sermon whose file
+    was named e.g. row-sermon.mp3 updates in place instead of duplicating."""
+    client, engine, cfg, store, heads = env
+    _create(env)
+    url = "https://old.example.org/row-sermon.mp3"
+    heads[url] = (200, GOOD_HEADERS)
+    token = _wizard_token(client)
+    from georg.web.import_legacy import _csv_legacy_id
+
+    stable_id = _csv_legacy_id(url)
+    assert stable_id.startswith("csv-")
+    rows = [_happy_row(legacy_id=stable_id, key="", url=url, title="Original")]
+    resp = client.post(
+        "/admin/inputs-outputs/outputs/archive/import-legacy",
+        data=_commit_rows(rows, token),
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    jobs = [j for j in JobQueue(engine).list() if j.kind == IMPORT_LEGACY]
+    assert jobs[0].payload["items"][0]["legacy_id"] == stable_id
+    _run_import_job(engine, cfg)
+
+    from sqlalchemy import text
+
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM jobs"))
+    # Re-import with edited metadata: the id must survive unchanged.
+    resp = client.post(
+        "/admin/inputs-outputs/outputs/archive/import-legacy",
+        data=_commit_rows(
+            [_happy_row(legacy_id=stable_id, key="", url=url, title="Edited")], token
+        ),
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    jobs = [j for j in JobQueue(engine).list() if j.kind == IMPORT_LEGACY]
+    assert len(jobs) == 1
+    assert jobs[0].payload["items"][0]["legacy_id"] == stable_id
+    _run_import_job(engine, cfg)
+    state_keys = [k for k in store.objects if k.startswith("_meta/publications/")]
+    assert len(state_keys) == 1
