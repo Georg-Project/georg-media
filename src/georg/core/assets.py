@@ -45,6 +45,7 @@ def _png_dimensions(data: bytes) -> tuple[int, int]:
     offset = 8
     width = height = 0
     seen_ihdr = False
+    seen_idat = False
     while True:
         if offset + 8 > len(data):
             raise AssetError("truncated PNG: missing IEND")
@@ -76,9 +77,13 @@ def _png_dimensions(data: bytes) -> tuple[int, int]:
             if payload[10] != 0 or payload[11] != 0 or payload[12] not in (0, 1):
                 raise AssetError("malformed PNG: unsupported compression or filter method")
             seen_ihdr = True
-        elif chunk_type == b"IEND":
+        elif seen_ihdr and chunk_type == b"IDAT":
+            seen_idat = True
+        if chunk_type == b"IEND" and seen_ihdr:
             if end != len(data):
                 raise AssetError("unexpected data after PNG IEND")
+            if not seen_idat:
+                raise AssetError("malformed PNG: no image data")
             return width, height
         offset = end
 
@@ -91,24 +96,35 @@ def _webp_dimensions(data: bytes) -> tuple[int, int]:
     if riff_size + 8 > len(data):
         raise AssetError("truncated WebP file")
     chunk = data[12:16]
+    (chunk_len,) = struct.unpack("<I", data[16:20])
+    if chunk_len == 0:
+        raise AssetError("malformed WebP: empty image chunk")
     if chunk == b"VP8 ":
-        if len(data) < 30:
+        if len(data) < 30 or chunk_len < 10:
             raise AssetError("truncated WebP image data")
         width, height = struct.unpack("<HH", data[26:30])
         return width & 0x3FFF, height & 0x3FFF
     if chunk == b"VP8L":
-        if len(data) < 25:
+        if len(data) < 25 or chunk_len < 5:
             raise AssetError("truncated WebP image data")
         bits = struct.unpack("<I", data[21:25])[0]
         width = (bits & 0x3FFF) + 1
         height = ((bits >> 14) & 0x3FFF) + 1
         return width, height
     if chunk == b"VP8X":
-        if len(data) < 30:
+        if len(data) < 30 or chunk_len < 10:
             raise AssetError("truncated WebP image data")
         width = int.from_bytes(data[24:27], "little") + 1
         height = int.from_bytes(data[27:30], "little") + 1
-        return width, height
+        # VP8X is only the canvas: an actual bitstream chunk must follow it.
+        offset = 20 + chunk_len + (chunk_len % 2)
+        while offset + 8 <= len(data):
+            kind = data[offset : offset + 4]
+            (size,) = struct.unpack("<I", data[offset + 4 : offset + 8])
+            if kind in (b"VP8 ", b"VP8L") and size > 0:
+                return width, height
+            offset += 8 + size + (size % 2)
+        raise AssetError("malformed WebP: no image bitstream")
     raise AssetError("malformed WebP: unknown image chunk")
 
 
@@ -126,6 +142,13 @@ def _ico_check(data: bytes) -> None:
         size, offset = struct.unpack("<II", entry[8:16])
         if size == 0 or offset + size > len(data):
             raise AssetError("malformed ICO: image data outside the file")
+        payload = data[offset : offset + size]
+        # ICO entries are either a PNG or a DIB (starting with a BITMAPINFOHEADER
+        # whose size field is 40); anything else is not a displayable image.
+        is_png = payload.startswith(_PNG_MAGIC)
+        is_dib = len(payload) >= 4 and struct.unpack("<I", payload[:4])[0] == 40
+        if not (is_png or is_dib):
+            raise AssetError("malformed ICO: entry is not a PNG or BMP image")
 
 
 def _dimensions_ok(width: int, height: int, maximum: int, label: str) -> None:

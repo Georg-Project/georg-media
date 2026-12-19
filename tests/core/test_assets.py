@@ -35,12 +35,13 @@ def _png(width: int = 4, height: int = 4, *, corrupt_crc: bool = False) -> bytes
 
 
 def _webp(width: int = 4, height: int = 4) -> bytes:
-    # A VP8X container is the simplest valid structural WebP for tests.
+    # A VP8X container plus a minimal VP8L bitstream chunk.
     vp8x = bytes(10)
     vp8x = vp8x[:4] + (width - 1).to_bytes(3, "little") + (height - 1).to_bytes(3, "little")
     chunk = b"VP8X" + struct.pack("<I", len(vp8x)) + vp8x
-    body = b"WEBP" + chunk
-    if len(chunk) % 2:
+    bitstream = b"VP8L" + struct.pack("<I", 5) + b"\x00" * 5
+    body = b"WEBP" + chunk + bitstream
+    if len(bitstream) % 2:
         body += b"\x00"
     return b"RIFF" + struct.pack("<I", len(body)) + body
 
@@ -157,3 +158,32 @@ def test_resolve_output_asset_options_missing_file(tmp_path: Path) -> None:
 def test_resolve_output_asset_options_empty_is_dropped(tmp_path: Path) -> None:
     resolved = resolve_output_asset_options({"logo_asset": None, "x": 1}, tmp_path)
     assert "logo_path" not in resolved and "logo_asset" not in resolved
+
+
+def test_png_without_image_data_rejected() -> None:
+    def chunk(kind: bytes, payload: bytes) -> bytes:
+        crc = zlib.crc32(kind + payload) & 0xFFFFFFFF
+        return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", 4, 4, 8, 6, 0, 0, 0)
+    hollow = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IEND", b"")
+    with pytest.raises(AssetError, match="no image data"):
+        validate_logo(hollow)
+
+
+def test_ico_with_non_image_entry_rejected() -> None:
+    junk = b"not an image at all....."
+    header = b"\x00\x00\x01\x00" + struct.pack("<H", 1)
+    entry = bytes([16, 16, 0, 0]) + struct.pack("<HHII", 1, 32, len(junk), 6 + 16)
+    with pytest.raises(AssetError, match="not a PNG or BMP"):
+        validate_favicon(header + entry + junk)
+
+
+def test_webp_without_bitstream_rejected() -> None:
+    vp8x = bytes(10)
+    vp8x = vp8x[:4] + (3).to_bytes(3, "little") + (3).to_bytes(3, "little")
+    chunk = b"VP8X" + struct.pack("<I", len(vp8x)) + vp8x
+    body = b"WEBP" + chunk
+    data = b"RIFF" + struct.pack("<I", len(body)) + body
+    with pytest.raises(AssetError, match="no image bitstream"):
+        validate_logo(data)
