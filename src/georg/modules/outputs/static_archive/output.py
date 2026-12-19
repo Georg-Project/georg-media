@@ -633,8 +633,15 @@ class StaticArchiveOutput:
             # Before ownership is established the managed namespace must be empty:
             # with an empty prefix that means a dedicated empty bucket, and with a
             # non-empty prefix it means no pre-existing objects below that prefix.
-            # One key is enough to prove the namespace is already occupied.
-            foreign = self._store.list_keys(self.options.prefix, max_keys=1)
+            # One content key is enough to prove the namespace is occupied. A key
+            # exactly equal to the prefix is only an S3 console folder marker: Georg
+            # can never write it (its prefix-relative key is empty), so it collides
+            # with nothing.
+            foreign = [
+                key
+                for key in self._store.list_keys(self.options.prefix, max_keys=2)
+                if key != self.options.prefix
+            ]
         return sorted(set(collisions)), sorted(set(foreign)), False
 
     def _ownership_refusal_message(self) -> str | None:

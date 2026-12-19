@@ -1199,6 +1199,16 @@ def test_first_publish_refuses_foreign_boundary_objects_without_writes(
     assert store.objects[foreign_key] == b"legacy bytes"
 
 
+def test_empty_s3_folder_marker_does_not_block_first_publish(tmp_path: Path) -> None:
+    store = FakeS3(objects={"georg/": b""})
+    output = make_output(store, prefix="georg/")
+
+    output.publish(make_request(tmp_path))
+    assert store.objects["georg/"] == b""
+    assert "georg/_meta/build.json" in store.objects
+    assert "georg/index.html" in store.objects
+
+
 def test_first_publish_refuses_nested_foreign_object_inside_managed_prefix(
     tmp_path: Path,
 ) -> None:
