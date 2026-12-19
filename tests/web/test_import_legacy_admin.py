@@ -492,3 +492,102 @@ def test_imported_rows_unchecked_by_default_not_required(env: tuple[Any, ...]) -
     assert resp.status_code == 303
     assert store.objects == {}
     assert [j for j in JobQueue(engine).list() if j.kind == IMPORT_LEGACY] == []
+
+
+def test_distinct_batches_both_enqueue(env: tuple[Any, ...]) -> None:
+    """A second, different batch must not be discarded while the first is queued."""
+    client, engine, _cfg, store, heads = env
+    _create(env)
+    url = "https://podcast-files.example.org/audio/2015/first.mp3"
+    heads[url] = (200, GOOD_HEADERS)
+    token = _wizard_token(client)
+    first = client.post(
+        "/admin/inputs-outputs/outputs/archive/import-legacy",
+        data=_commit_rows([_happy_row()], token),
+        follow_redirects=False,
+    )
+    assert first.status_code == 303
+    second = client.post(
+        "/admin/inputs-outputs/outputs/archive/import-legacy",
+        data=_commit_rows([_happy_row(title="A different batch")], token),
+        follow_redirects=False,
+    )
+    assert second.status_code == 303
+    jobs = [j for j in JobQueue(engine).list() if j.kind == IMPORT_LEGACY]
+    assert len(jobs) == 2
+    # An identical resubmission is still deduplicated.
+    third = client.post(
+        "/admin/inputs-outputs/outputs/archive/import-legacy",
+        data=_commit_rows([_happy_row()], token),
+        follow_redirects=False,
+    )
+    assert third.status_code == 303
+    jobs = [j for j in JobQueue(engine).list() if j.kind == IMPORT_LEGACY]
+    assert len(jobs) == 2
+    assert store.objects == {}
+
+
+def test_failed_commit_errors_attach_to_correct_rows(env: tuple[Any, ...]) -> None:
+    """After a failed commit, per-row errors must appear on the rows they belong to,
+    and already-imported sermons must not be duplicated into the form."""
+    client, engine, cfg, store, heads = env
+    _create(env)
+    url = "https://podcast-files.example.org/audio/2015/first.mp3"
+    heads[url] = (200, GOOD_HEADERS)
+    token = _wizard_token(client)
+    resp = client.post(
+        "/admin/inputs-outputs/outputs/archive/import-legacy",
+        data=_commit_rows([_happy_row()], token),
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    _run_import_job(engine, cfg)
+
+    # Now the form shows one imported row (index 0, unchecked). A new row at
+    # index 1 failing verification must carry its error at index 1.
+    from sqlalchemy import text
+
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM jobs"))
+    bad = "https://podcast-files.example.org/gone.mp3"
+    heads[bad] = (404, {})
+    token = _wizard_token(client)
+    rows = [
+        _happy_row(include=""),  # the already-imported row, unchecked
+        _happy_row(legacy_id="new-row", url=bad, title="New Row"),
+    ]
+    resp = client.post(
+        "/admin/inputs-outputs/outputs/archive/import-legacy",
+        data=_commit_rows(rows, token),
+    )
+    assert resp.status_code == 400
+    # Exactly two rows rendered — the imported sermon is not duplicated.
+    assert resp.text.count('name="row_legacy_id"') == 2
+    # The 404 error appears inside the second row's markup: after its hidden
+    # legacy-id input and before the end of the page, never inside the first row.
+    # The first row's fieldset carries no error; the second row's does.
+    first_fieldset = resp.text.split("</fieldset>", 1)[0]
+    assert "404" not in first_fieldset
+    remainder = resp.text.split("</fieldset>", 1)[1]
+    second_fieldset = remainder.split("</fieldset>", 1)[0]
+    assert "404" in second_fieldset
+    assert 'value="new-row"' in second_fieldset
+    assert store.objects != {}
+
+
+def test_csv_blank_url_rows_are_kept_for_editing(env: tuple[Any, ...]) -> None:
+    client = env[0]
+    _create(env)
+    token = _wizard_token(client)
+    csv_text = (
+        "url,date,title\n"
+        "https://old.example.org/a.mp3,2015-03-01,Has Url\n"
+        ",2015-03-08,Missing Url\n"
+    )
+    resp = client.post(
+        "/admin/inputs-outputs/outputs/archive/import-legacy",
+        data={"csrf_token": token, "action": "preview_csv", "csv_text": csv_text},
+    )
+    assert resp.status_code == 200
+    assert 'value="Has Url"' in resp.text
+    assert 'value="Missing Url"' in resp.text

@@ -183,15 +183,19 @@ def register_import_routes(
         total = 0
         browse_error: str | None = None
         legacy_base_missing = module.options.legacy_base_url is None
-        try:
-            rows = existing_rows(module)
-        except Exception as exc:
-            browse_error = f"Could not read already-imported sermons: {exc}"
         if staged_rows is not None:
-            rows.extend(staged_rows)
-        elif prefix.strip():
-            browse, total, browse_error = browse_rows(module, prefix.strip(), page)
-            rows.extend(browse)
+            # Re-rendering a submitted batch (failed verification or CSV preview):
+            # the submission already contained every row the form displayed, so the
+            # rows are exactly what the admin saw and edited, and error indexes line up.
+            rows = list(staged_rows)
+        else:
+            try:
+                rows = existing_rows(module)
+            except Exception as exc:
+                browse_error = f"Could not read already-imported sermons: {exc}"
+            if prefix.strip():
+                browse, total, browse_error = browse_rows(module, prefix.strip(), page)
+                rows.extend(browse)
         if commit_errors:
             for index, message in commit_errors.items():
                 if 0 <= index < len(rows):
@@ -221,6 +225,13 @@ def register_import_routes(
             user=user,
             status_code=status,
         )
+
+    async def wizard_page_async(
+        request: Request, user: CurrentUser, name: str, **kwargs: Any
+    ) -> Response:
+        # wizard_page's bucket scans are blocking object-store calls; async
+        # handlers must not run them on the web event loop.
+        return await asyncio.to_thread(wizard_page, request, user, name, **kwargs)
 
     @app.get("/admin/inputs-outputs/outputs/{name}/import-legacy", response_class=HTMLResponse)
     def import_wizard(
@@ -339,7 +350,7 @@ def register_import_routes(
                     }
                 )
         if errors:
-            return wizard_page(
+            return await wizard_page_async(
                 request,
                 user,
                 name,
@@ -348,13 +359,14 @@ def register_import_routes(
                 status_code=400,
             )
         payload = {"output": name, "items": verified}
-        job_id: int | None = None
-        for job in queue.list(status="queued"):
-            if job.kind == IMPORT_LEGACY and job.payload.get("output") == name:
-                job_id = None
-                break
-        else:
-            job_id = queue.enqueue(IMPORT_LEGACY, payload)
+        # Dedupe only an identical resubmission: a distinct batch must import too.
+        # Import jobs are idempotent per sermon, so batches for one output running
+        # in sequence never duplicate or lose sermons.
+        duplicate = any(
+            job.kind == IMPORT_LEGACY and job.payload == payload
+            for job in queue.list(status="queued")
+        )
+        job_id: int | None = None if duplicate else queue.enqueue(IMPORT_LEGACY, payload)
         with sessions.begin() as session:
             AuditRepository(session).add(
                 user.id,
@@ -363,7 +375,7 @@ def register_import_routes(
                 {"rows": len(verified), "queued": job_id is not None},
             )
         if job_id is None:
-            flash(request, f"An import for {name} is already queued.")
+            flash(request, f"This exact import batch for {name} is already queued.")
         else:
             flash(
                 request,
@@ -382,7 +394,7 @@ def register_import_routes(
         if isinstance(filename, str) and filename:
             data = await upload.read(256 * 1024 + 1)
             if len(data) > 256 * 1024:
-                return wizard_page(
+                return await wizard_page_async(
                     request,
                     user,
                     name,
@@ -392,16 +404,22 @@ def register_import_routes(
             text = data.decode("utf-8", errors="replace")
         parsed, parse_errors = parse_csv_rows(text)
         if parse_errors and not parsed:
-            return wizard_page(
+            return await wizard_page_async(
                 request, user, name, csv_error=" ".join(parse_errors), status_code=400
             )
         staged = []
-        for csv_row in parsed:
-            if not csv_row.url:
-                continue
+        for position, csv_row in enumerate(parsed):
+            if csv_row.url:
+                row_id = _csv_legacy_id(csv_row.url)
+            else:
+                # No URL yet — the admin fills it in before commit. The id is
+                # deterministic for the same CSV contents and position.
+                seed = f"{position}:{csv_row.date}:{csv_row.title}"
+                slug = slugify(csv_row.title, max_length=30) or "untitled"
+                row_id = f"csv-row-{slug}-{short_hash(seed, 6)}"
             staged.append(
                 blank_row(
-                    legacy_id=_csv_legacy_id(csv_row.url),
+                    legacy_id=row_id,
                     key="",
                     url=csv_row.url,
                     date=csv_row.date,
@@ -415,15 +433,15 @@ def register_import_routes(
                 )
             )
         if not staged:
-            return wizard_page(
+            return await wizard_page_async(
                 request,
                 user,
                 name,
-                csv_error="No rows with a URL found in the CSV.",
+                csv_error="No rows found in the CSV.",
                 status_code=400,
             )
         csv_note = " ".join(parse_errors) if parse_errors else None
-        return wizard_page(request, user, name, staged_rows=staged, csv_error=csv_note)
+        return await wizard_page_async(request, user, name, staged_rows=staged, csv_error=csv_note)
 
     @app.post("/admin/inputs-outputs/outputs/{name}/import-legacy", response_class=HTMLResponse)
     async def import_wizard_post(request: Request, name: str, user: Admin) -> Response:
