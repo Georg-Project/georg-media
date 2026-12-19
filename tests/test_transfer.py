@@ -471,3 +471,43 @@ def test_static_archive_provider_export_import_roundtrip(exported) -> None:
             assert version.options["prefix"] == "georg/"
     finally:
         engine.dispose()
+
+
+def test_static_archive_feed_migration_export_import_roundtrip(exported) -> None:
+    """feed_migration_mode and legacy_base_url survive instance export/import."""
+    from georg.db.repositories import ModuleConfigRepository
+
+    options = {
+        "bucket": "sermons-r2",
+        "base_url": "https://sermons.example.org",
+        "church_name": "Example Church",
+        "archive_title": "Sermons",
+        "accent": "#354f8c",
+        "feed_migration_mode": True,
+        "legacy_base_url": "https://podcast-files.example.org",
+    }
+    with exported.sessions.begin() as s:
+        ModuleConfigRepository(s).create(
+            "output",
+            "archive",
+            "static_archive",
+            options=options,
+            renditions=("sermon",),
+            transcript=True,
+            source="ui",
+        )
+    bundle = exported.tmp_path / "feed-migration-roundtrip.georg"
+    export_bundle(exported.config, exported.engine, database_path(exported.config.data_dir), bundle)
+    dst = exported.tmp_path / "feed-migration-moved" / "georg-data"
+    import_bundle(make_config(dst, exported.tmp_path / "new" / "recordings"), bundle)
+
+    engine = create_engine(database_path(dst))
+    try:
+        with session_factory(engine)() as s:
+            mod = ModuleConfigRepository(s).by_name("output", "archive")
+            assert mod is not None
+            version = ModuleConfigRepository(s).current_version(mod.id)
+            assert version.options["feed_migration_mode"] is True
+            assert version.options["legacy_base_url"] == "https://podcast-files.example.org"
+    finally:
+        engine.dispose()

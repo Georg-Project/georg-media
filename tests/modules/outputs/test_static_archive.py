@@ -20,6 +20,7 @@ from georg.modules.outputs.static_archive.options import (
     contrast_ratio,
     theme_warnings,
 )
+from georg.modules.outputs.static_archive.output import ExternalSermonImport
 
 NOW = datetime(2026, 11, 2, 12, 0, 0, tzinfo=UTC)
 
@@ -1400,3 +1401,250 @@ def test_boto3_store_bounded_prefix_list() -> None:
     store = Boto3ObjectStore(FakeClient(), "sermons")  # type: ignore[arg-type]
     assert store.list_keys("georg/", max_keys=1) == ["georg/index.html"]
     assert calls == [{"Bucket": "sermons", "Prefix": "georg/", "MaxKeys": 1}]
+
+
+# ----- ADR 0007 PR 3: external audio publication states ---------------------
+
+
+def import_item(**kwargs: Any) -> ExternalSermonImport:
+    defaults: dict[str, Any] = {
+        "legacy_id": "2015-03-01-sermon",
+        "service_date": date(2015, 3, 1),
+        "title": "Legacy Sermon",
+        "url": "https://podcast-files.example.org/audio/2015-03-01-sermon.mp3",
+        "size": 24_117_248,
+        "mime": "audio/mpeg",
+        "duration_ms": 1_830_000,
+        "key": "audio/2015-03-01-sermon.mp3",
+    }
+    defaults.update(kwargs)
+    return ExternalSermonImport(**defaults)
+
+
+def state_objects(store: FakeS3) -> list[dict[str, Any]]:
+    return [
+        json.loads(store.objects[k])
+        for k in sorted(store.objects)
+        if "_meta/publications/" in k and k.endswith(".json")
+    ]
+
+
+def test_import_external_sermon(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    refs = output.import_external_sermons([import_item()])
+    assert len(refs) == 1
+    assert refs[0].url and refs[0].url.startswith(
+        "https://sermons.example.org/sermons/2015/2015-03-01-legacy-sermon"
+    )
+
+    states = state_objects(store)
+    assert len(states) == 1
+    state = states[0]
+    assert state["schema"] == 2
+    assert state["state"] == "published"
+    assert state["publication_key"].startswith("georg:example-church:legacy-import:")
+    assert state["publication_key"].endswith(":archive")
+    audio = state["audio"]
+    assert audio["external"] is True
+    assert audio["url"] == "https://podcast-files.example.org/audio/2015-03-01-sermon.mp3"
+    assert audio["size"] == 24_117_248
+    assert audio["mime"] == "audio/mpeg"
+    assert audio["duration_ms"] == 1_830_000
+    assert audio["key"] == "audio/2015-03-01-sermon.mp3"
+    assert "sha256" not in audio
+
+    # No audio bytes are ever uploaded for external sermons.
+    assert not any(k.startswith("assets/media/") for k in store.puts)
+
+    page = store.objects[state["canonical_path"] + "index.html"].decode()
+    assert '<audio class="audio-player" controls preload="metadata" ' in page
+    assert 'src="https://podcast-files.example.org/audio/2015-03-01-sermon.mp3"' in page
+    assert "sermons.example.org/https" not in page  # base never prepended
+
+    feed = store.objects["feed.xml"].decode()
+    assert (
+        '<enclosure url="https://podcast-files.example.org/audio/2015-03-01-sermon.mp3" '
+        'length="24117248" type="audio/mpeg"/>' in feed
+    )
+    seconds = 1_830_000 // 1000
+    expected_duration = f"{seconds // 3600}:{(seconds % 3600) // 60:02d}:{seconds % 60:02d}"
+    assert f"<itunes:duration>{expected_duration}</itunes:duration>" in feed
+
+    catalog = json.loads(store.objects["catalog.json"])
+    assert catalog["sermons"][0]["audio_url"] == (
+        "https://podcast-files.example.org/audio/2015-03-01-sermon.mp3"
+    )
+    latest = json.loads(store.objects["latest.json"])
+    assert latest["sermon"]["audio_url"] == (
+        "https://podcast-files.example.org/audio/2015-03-01-sermon.mp3"
+    )
+    assert latest["sermon"]["audio_bytes"] == 24_117_248
+
+
+def test_external_duration_omitted_when_unknown(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.import_external_sermons([import_item(duration_ms=None)])
+    feed = store.objects["feed.xml"].decode()
+    assert "<itunes:duration>" not in feed
+    assert '<enclosure url="https://podcast-files.example.org/audio/2015-03-01-sermon.mp3"' in feed
+    latest = json.loads(store.objects["latest.json"])
+    assert latest["sermon"]["duration_seconds"] is None
+
+
+def test_external_url_validation(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    for bad_url in (
+        "http://insecure.example.org/audio.mp3",
+        "/relative/path.mp3",
+        "not-a-url",
+        "https://sermons.example.org/assets/media/deadbeef.mp3",
+        "https://sermons.example.org/sermons/2020/x/",
+    ):
+        with pytest.raises(ModuleError):
+            output.import_external_sermons([import_item(url=bad_url)])
+    assert not state_objects(store)
+    with pytest.raises(ModuleError):
+        output.import_external_sermons([import_item(size=0)])
+    with pytest.raises(ModuleError):
+        output.import_external_sermons([import_item(mime="")])
+
+
+def test_mixed_archive_schema_v1_and_v2_deterministic(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(make_request(tmp_path))  # schema-1 native, dated 2026-11-01
+    output.import_external_sermons([import_item()])  # schema-2 external, dated 2015-03-01
+
+    states = sorted(state_objects(store), key=lambda s: s["service_date"])
+    assert [s["schema"] for s in states] == [2, 1]
+
+    # Rebuild from scanned state alone reproduces the identical object set.
+    snapshot = dict(store.objects)
+    output.rebuild()
+    assert dict(store.objects) == snapshot
+
+    # Chronological order: newest first in index and feed.
+    index = store.objects["index.html"].decode()
+    assert index.index("Great Expectations") < index.index("Legacy Sermon")
+    feed = store.objects["feed.xml"].decode()
+    assert feed.index("Great Expectations") < feed.index("Legacy Sermon")
+    # Native item still uses managed audio; external uses its own URL.
+    assert "assets/media/" in feed
+    assert "https://podcast-files.example.org/audio/2015-03-01-sermon.mp3" in feed
+
+    catalog = json.loads(store.objects["catalog.json"])
+    urls = {s["title"]: s["audio_url"] for s in catalog["sermons"]}
+    assert urls["Legacy Sermon"].startswith("https://podcast-files.example.org/")
+    assert urls["Great Expectations"].startswith("https://sermons.example.org/assets/media/")
+
+    # Newest sermon is the native one in latest.json.
+    latest = json.loads(store.objects["latest.json"])
+    assert latest["sermon"]["title"] == "Great Expectations"
+
+    # Browse surfaces include both: years index lists 2015 and 2026.
+    years = store.objects["years/index.html"].decode()
+    assert "2015" in years and "2026" in years
+    search_manifest = json.loads(store.objects["search/index.json"])
+    assert search_manifest["documents"] == 2
+
+
+def test_external_withdrawal_never_deletes_audio(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.import_external_sermons([import_item()])
+    publication_key = output.import_publication_key("2015-03-01-sermon")
+
+    # Simulate the legacy object living in the same bucket outside the prefix.
+    store.objects["audio/2015-03-01-sermon.mp3"] = b"legacy bytes stay forever"
+    output.unpublish(publication_key)
+
+    assert store.objects["audio/2015-03-01-sermon.mp3"] == b"legacy bytes stay forever"
+    assert "audio/2015-03-01-sermon.mp3" not in store.deletes
+    assert not any("audio/2015" in k for k in store.deletes)
+
+    states = state_objects(store)
+    assert len(states) == 1
+    assert states[0]["state"] == "withdrawn"
+    assert states[0]["schema"] == 2
+    feed = store.objects["feed.xml"].decode()
+    assert "Legacy Sermon" not in feed
+    assert "podcast-files.example.org" not in feed
+    page = store.objects[states[0]["canonical_path"] + "index.html"].decode()
+    assert "no longer available" in page
+    assert "<audio" not in page
+
+    # Idempotent retry.
+    output.unpublish(publication_key)
+
+
+def test_import_idempotent_reimport_updates_metadata(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.import_external_sermons([import_item()])
+    publication_key = output.import_publication_key("2015-03-01-sermon")
+    first_state = state_objects(store)[0]
+
+    output.import_external_sermons([import_item(title="Corrected Title", preacher="Rev. Smith")])
+    states = state_objects(store)
+    published = [s for s in states if s["publication_key"] == publication_key]
+    assert len(published) == 1  # no duplicates
+    state = published[0]
+    assert state["metadata"]["title"] == "Corrected Title"
+    assert state["metadata"]["preacher"] == "Rev. Smith"
+    assert state["slug"] == first_state["slug"]  # stable slug survives re-import
+    assert state["canonical_path"] == first_state["canonical_path"]
+    assert state["first_published_at"] == first_state["first_published_at"]
+    assert not any(k.startswith("assets/media/") for k in store.puts)
+
+    # One sermon in the catalog, not two.
+    catalog = json.loads(store.objects["catalog.json"])
+    assert len(catalog["sermons"]) == 1
+    assert catalog["sermons"][0]["title"] == "Corrected Title"
+
+
+def test_import_batch_single_rebuild(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    items = [
+        import_item(
+            legacy_id=f"sermon-{n}",
+            service_date=date(2015, 3, n + 1),
+            title=f"Sermon {n}",
+            url=f"https://podcast-files.example.org/audio/sermon-{n}.mp3",
+        )
+        for n in range(3)
+    ]
+    refs = output.import_external_sermons(items)
+    assert len(refs) == 3
+    assert len({r.url for r in refs}) == 3  # distinct slugs
+    states = state_objects(store)
+    assert len(states) == 3
+    feed = store.objects["feed.xml"].decode()
+    for n in range(3):
+        assert f"https://podcast-files.example.org/audio/sermon-{n}.mp3" in feed
+
+
+def test_feed_migration_mode(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store, feed_migration_mode=True)
+    output.publish(make_request(tmp_path))
+    feed = store.objects["feed.xml"].decode()
+    assert "<itunes:new-feed-url>https://sermons.example.org/feed.xml</itunes:new-feed-url>" in feed
+    assert feed.index("<itunes:new-feed-url>") < feed.index("<item>")
+
+    plain = FakeS3()
+    output2 = make_output(plain)
+    output2.publish(make_request(tmp_path))
+    assert "<itunes:new-feed-url>" not in plain.objects["feed.xml"].decode()
+
+
+def test_legacy_base_url_validation() -> None:
+    store = FakeS3()
+    make_output(store, legacy_base_url="https://podcast-files.example.org")
+    with pytest.raises(ConfigError):
+        make_output(FakeS3(), legacy_base_url="http://insecure.example.org")
+    with pytest.raises(ConfigError):
+        make_output(FakeS3(), legacy_base_url="not-a-url")

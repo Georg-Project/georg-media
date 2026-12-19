@@ -101,6 +101,23 @@ class StaticArchiveOptions(BaseModel):
     feed_description: str | None = None
     feed_language: str = "en"
     feed_owner_email: str | None = None
+    feed_migration_mode: bool = Field(
+        default=False,
+        description=(
+            "Podcast feed migration mode. Enable while migrating subscribers from a "
+            "legacy feed: the feed then carries an itunes:new-feed-url element pointing "
+            "at itself, which together with an HTTP 301 redirect at the legacy feed URL "
+            "moves podcast clients to this feed. It can be left enabled harmlessly."
+        ),
+    )
+    legacy_base_url: str | None = Field(
+        default=None,
+        description=(
+            "Public base URL of legacy audio in the same bucket, e.g. "
+            "https://podcast-files.example.org — used by the legacy sermon import to "
+            "build public audio URLs. Never guessed from the archive base URL."
+        ),
+    )
     allow_insecure_base_url: bool = False
     """Allow an http:// base_url (local testing only)."""
 
@@ -125,7 +142,13 @@ class StaticArchiveOptions(BaseModel):
         if not isinstance(data, dict):
             return data
         values = dict(data)
-        for field in ("region", "cloudfront_distribution_id", "endpoint_url", "addressing_style"):
+        for field in (
+            "region",
+            "cloudfront_distribution_id",
+            "endpoint_url",
+            "addressing_style",
+            "legacy_base_url",
+        ):
             if values.get(field) == "":
                 values[field] = None
         provider = values.get("provider") or "custom"
@@ -149,6 +172,10 @@ class StaticArchiveOptions(BaseModel):
             "http",
         ):
             raise ValueError("church_url must be an http(s) URL")
+        if self.legacy_base_url is not None:
+            legacy_parts = urlsplit(self.legacy_base_url)
+            if legacy_parts.scheme != "https" or not legacy_parts.netloc:
+                raise ValueError("legacy_base_url must be an absolute https:// URL")
         if self.auth_mode == "access_key" and not (self.access_key_id and self.secret_access_key):
             raise ValueError("access_key auth_mode requires access_key_id and secret_access_key")
 

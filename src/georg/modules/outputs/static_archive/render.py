@@ -224,6 +224,19 @@ def audio_url(options: StaticArchiveOptions, audio_key: str) -> str:
     return f"{options.base}/{audio_key}"
 
 
+def audio_src(options: StaticArchiveOptions, audio: dict[str, Any]) -> str | None:
+    """The public audio URL of one state's audio object.
+
+    External legacy audio keeps its captured immutable public URL verbatim — the
+    archive base URL is never prepended to an absolute external URL.
+    """
+    if audio.get("external"):
+        url = audio.get("url")
+        return str(url) if url else None
+    key = audio.get("key")
+    return audio_url(options, str(key)) if key else None
+
+
 def sermon_page(
     options: StaticArchiveOptions,
     branding: Branding,
@@ -248,10 +261,11 @@ def sermon_page(
     audio = state.get("audio")
     player = ""
     if audio:
-        src = audio_url(options, audio["key"])
-        player = (
-            f'<audio class="audio-player" controls preload="metadata" src="{esc(src)}"></audio>'
-        )
+        src = audio_src(options, audio)
+        if src:
+            player = (
+                f'<audio class="audio-player" controls preload="metadata" src="{esc(src)}"></audio>'
+            )
         if audio.get("duration_ms"):
             minutes = round(audio["duration_ms"] / 60000)
             player += f'\n<p class="meta">{minutes} min</p>'
@@ -388,6 +402,7 @@ def catalog_json(options: StaticArchiveOptions, states: list[dict[str, Any]]) ->
                 "scripture": list(meta.get("scripture") or []),
                 "service_date": state.get("service_date"),
                 "duration_ms": audio.get("duration_ms"),
+                "audio_url": audio_src(options, audio) if audio else None,
             }
         )
     payload = {"schema": 1, "archive_title": options.archive_title, "sermons": sermons}
@@ -414,7 +429,10 @@ def feed_xml(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> byt
             continue
         item_title = xml_escape(str(meta.get("title") or "Untitled sermon"))
         link = xml_escape(sermon_url(options, state["canonical_path"]))
-        enclosure = xml_escape(audio_url(options, audio["key"]))
+        enclosure_url = audio_src(options, audio)
+        if not enclosure_url:
+            continue
+        enclosure = xml_escape(enclosure_url)
         guid = xml_escape(f"georg-archive:{state['publication_key']}")
         pub_date = ""
         if state.get("first_published_at"):
@@ -445,6 +463,11 @@ def feed_xml(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> byt
             f"{duration}"
             "</item>"
         )
+    new_feed_url = ""
+    if options.feed_migration_mode:
+        new_feed_url = (
+            f"<itunes:new-feed-url>{xml_escape(options.base)}/feed.xml</itunes:new-feed-url>\n"
+        )
     xml = (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" '
@@ -455,6 +478,7 @@ def feed_xml(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> byt
         'type="application/rss+xml"/>\n'
         f"<description>{xml_escape(description)}</description>\n"
         f"<language>{xml_escape(options.feed_language)}</language>\n"
+        f"{new_feed_url}"
         f"{owner}\n" + "\n".join(items) + "\n</channel>\n</rss>\n"
     )
     return xml.encode()
@@ -507,7 +531,7 @@ def latest_json(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> 
             "scripture": list(meta.get("scripture") or []),
             "summary": state.get("summary"),
             "description": state.get("summary"),
-            "audio_url": audio_url(options, audio["key"]) if audio.get("key") else None,
+            "audio_url": audio_src(options, audio) if audio else None,
             "audio_bytes": audio.get("size"),
             "duration_seconds": (
                 round(audio["duration_ms"] / 1000) if audio.get("duration_ms") else None
