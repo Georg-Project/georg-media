@@ -737,6 +737,7 @@ class StaticArchiveOutput:
         public_probe_key = self._key(public_probe_rel)
         public_probe_data = b"<!doctype html><title>connection probe</title>\n"
         public_probe_ready = False
+        public_probe_written = False
         if probe_readable:
             try:
                 self._store.put(
@@ -745,6 +746,7 @@ class StaticArchiveOutput:
                     content_type="text/html; charset=utf-8",
                     cache_control=MUTABLE_CACHE,
                 )
+                public_probe_written = True
                 public_probe_ready = self._store.head(public_probe_key) is not None
                 if not public_probe_ready:
                     warnings.append("public serving probe was not visible after PUT")
@@ -798,7 +800,10 @@ class StaticArchiveOutput:
                 pass
 
         delete_error: str | None = None
-        for cleanup_key in (probe_key, public_probe_key):
+        cleanup_keys = [probe_key]
+        if public_probe_written:
+            cleanup_keys.append(public_probe_key)
+        for cleanup_key in cleanup_keys:
             try:
                 self._store.delete(cleanup_key)
             except Exception as exc:

@@ -1044,6 +1044,15 @@ def test_connection_check_write_probe_stays_inside_prefix() -> None:
     assert "write probe passed" in result.message
 
 
+def test_connection_check_skips_unwritten_public_probe_cleanup() -> None:
+    store = FakeS3(fail_on_put=2)
+    result = make_output(store).check()
+    assert result.ok
+    assert "public serving probe setup failed" in result.message
+    assert len(store.deletes) == 1
+    assert store.deletes[0].startswith("_meta/connection-probe-")
+
+
 def test_connection_check_public_serving_range() -> None:
     calls: list[tuple[str, dict[str, str]]] = []
 
