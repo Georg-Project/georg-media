@@ -371,12 +371,15 @@ def create_app(
         # In WordPress mode only assertion-linked accounts (and break-glass
         # sessions) authorize anything: a password session from before the mode
         # was enabled does not.
+        wordpress_enabled = config.wordpress_auth is not None and config.wordpress_auth.enabled
         if (
-            config.wordpress_auth is not None
-            and config.wordpress_auth.enabled
+            wordpress_enabled
             and user.external_id is None
             and not request.session.get(SESSION_BREAK_GLASS)
         ):
+            request.session.clear()
+            raise LoginRequired
+        if not wordpress_enabled and isinstance(request.session.get(AUTH_WP_USER), int):
             request.session.clear()
             raise LoginRequired
         checked_role = refresh_wordpress_role(request, session, user_id)
