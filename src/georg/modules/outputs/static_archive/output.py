@@ -757,12 +757,17 @@ class StaticArchiveOutput:
         probe_url = f"{self.options.base}/{public_probe_rel[: -len('index.html')]}"
         if public_probe_ready and self._http_get is not None:
             try:
-                status, headers, _body = self._http_get(probe_url, {}, 5.0)
+                status, headers, body = self._http_get(probe_url, {}, 5.0)
                 normalized_headers = {k.lower(): v for k, v in headers.items()}
                 if status != 200:
                     warnings.append(
                         "public serving check returned HTTP "
                         f"{status} for a directory-style URL; configure index.html rewrites"
+                    )
+                elif public_probe_data not in body:
+                    warnings.append(
+                        "public serving check did not return the uploaded probe object; "
+                        "configure index.html rewrites or disable fallback HTML"
                     )
                 elif "text/html" not in normalized_headers.get("content-type", ""):
                     warnings.append(
@@ -790,8 +795,8 @@ class StaticArchiveOutput:
         if probe_readable and self._http_get is not None:
             meta_probe_url = f"{self.options.base}/{probe_rel}"
             try:
-                meta_status, _headers, _body = self._http_get(meta_probe_url, {}, 5.0)
-                if meta_status == 200:
+                meta_status, _headers, meta_body = self._http_get(meta_probe_url, {}, 5.0)
+                if meta_status == 200 and probe_data in meta_body:
                     warnings.append(
                         "internal _meta probe is publicly readable; configure the serving "
                         "layer to deny _meta/ to anonymous visitors"

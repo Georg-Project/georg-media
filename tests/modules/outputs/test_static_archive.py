@@ -1064,7 +1064,11 @@ def test_connection_check_public_serving_range() -> None:
             return 403, {"Content-Type": "text/html; charset=utf-8"}, b""
         if "Range" in headers:
             return 206, {"Content-Type": "text/html; charset=utf-8"}, b"g"
-        return 200, {"Content-Type": "text/html; charset=utf-8"}, b"georg"
+        return (
+            200,
+            {"Content-Type": "text/html; charset=utf-8"},
+            b"<!doctype html><title>connection probe</title>\n",
+        )
 
     store = FakeS3()
     result = make_output(store, http_get=good_get).check()
@@ -1080,9 +1084,19 @@ def test_connection_check_public_serving_range() -> None:
     def exposed_meta_get(
         url: str, headers: dict[str, str], timeout: float
     ) -> tuple[int, dict[str, str], bytes]:
+        if "/_meta/" in url:
+            return (
+                200,
+                {"Content-Type": "text/plain; charset=utf-8"},
+                b"georg static archive connection probe\n",
+            )
         if "Range" in headers:
             return 206, {"Content-Type": "text/html; charset=utf-8"}, b"g"
-        return 200, {"Content-Type": "text/html; charset=utf-8"}, b"georg"
+        return (
+            200,
+            {"Content-Type": "text/html; charset=utf-8"},
+            b"<!doctype html><title>connection probe</title>\n",
+        )
 
     result = make_output(FakeS3(), http_get=exposed_meta_get).check()
     assert result.ok
@@ -1093,7 +1107,11 @@ def test_connection_check_public_serving_range() -> None:
     ) -> tuple[int, dict[str, str], bytes]:
         if "/_meta/" in url:
             return 403, {"Content-Type": "text/html; charset=utf-8"}, b""
-        return 200, {"Content-Type": "text/html; charset=utf-8"}, b"x"
+        return (
+            200,
+            {"Content-Type": "text/html; charset=utf-8"},
+            b"<!doctype html><title>connection probe</title>\n",
+        )
 
     result = make_output(FakeS3(), http_get=buffered_get).check()
     assert result.ok
@@ -1119,6 +1137,20 @@ def test_connection_check_public_serving_range() -> None:
     assert result.ok
     assert "directory-style URL" in result.message
     assert "index.html rewrites" in result.message
+
+    def fallback_get(
+        url: str, headers: dict[str, str], timeout: float
+    ) -> tuple[int, dict[str, str], bytes]:
+        if "/_meta/" in url:
+            return 200, {"Content-Type": "text/html; charset=utf-8"}, b"<title>fallback</title>"
+        if "Range" in headers:
+            return 206, {"Content-Type": "text/html; charset=utf-8"}, b"g"
+        return 200, {"Content-Type": "text/html; charset=utf-8"}, b"<title>fallback</title>"
+
+    result = make_output(FakeS3(), http_get=fallback_get).check()
+    assert result.ok
+    assert "did not return the uploaded probe object" in result.message
+    assert "internal _meta probe is publicly readable" not in result.message
 
 
 def test_connection_check_collision_only_before_first_build(tmp_path: Path) -> None:
