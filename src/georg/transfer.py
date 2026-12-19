@@ -560,7 +560,7 @@ def _rederive_jobs(session: Session, queue: JobQueue) -> int:
     return len(pending) + len(unprocessed)
 
 
-def _requeue_archive_rebuilds(session: Session, queue: JobQueue) -> int:
+def _requeue_archive_rebuilds(session: Session, queue: JobQueue, config: GeorgConfig) -> int:
     """Re-enqueue a convergent rebuild for every enabled static_archive output.
 
     Branding edits made while the instance was paused produced rebuild jobs the
@@ -568,18 +568,18 @@ def _requeue_archive_rebuilds(session: Session, queue: JobQueue) -> int:
     alone cannot be trusted to carry them across `georg resume`. The rebuild is
     additive and re-uploads no audio, so running it once per activation is cheap.
     """
-    # The database is the effective configuration: TOML outputs are mirrored into
-    # it, and an admin's disable or delete there must win over the file.
-    names = set(
-        session.scalars(
-            select(ModuleConfig.name).where(
-                ModuleConfig.kind == "output",
-                ModuleConfig.module_type == "static_archive",
-                ModuleConfig.enabled.is_(True),
-                ModuleConfig.deleted_at.is_(None),
-            )
-        ).all()
-    )
+    # TOML outputs not yet mirrored into the database are active too, but an
+    # admin's disable or delete in the database wins over the file.
+    rows = session.scalars(
+        select(ModuleConfig).where(
+            ModuleConfig.kind == "output",
+            ModuleConfig.module_type == "static_archive",
+        )
+    ).all()
+    enabled_db = {row.name for row in rows if row.enabled and row.deleted_at is None}
+    suppressed = {row.name for row in rows if not row.enabled or row.deleted_at is not None}
+    toml_names = {c.name for c in config.outputs if c.type == "static_archive"}
+    names = (toml_names - suppressed) | enabled_db
     queued = {
         str(job.payload.get("output"))
         for job in session.scalars(
@@ -655,7 +655,7 @@ def resume(
         IdentityRepository(session).set_state("active")
         if queue is not None:
             enqueued = _rederive_jobs(session, queue)
-            enqueued += _requeue_archive_rebuilds(session, queue)
+            enqueued += _requeue_archive_rebuilds(session, queue, config)
     if enqueued:
         log.info("re-derived %d pending job(s)", enqueued)
     report.resumed = True

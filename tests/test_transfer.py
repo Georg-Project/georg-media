@@ -382,6 +382,17 @@ def test_resume_requeues_archive_rebuilds(exported) -> None:
     export_bundle(exported.config, exported.engine, database_path(exported.config.data_dir), bundle)
     dst = exported.tmp_path / "moved" / "georg-data"
     new_config = make_config(dst, exported.tmp_path / "new" / "recordings")
+    from georg.core.config import OutputConfig
+
+    new_config = new_config.model_copy(
+        update={
+            "outputs": (
+                *new_config.outputs,
+                OutputConfig(name="toml_archive", type="static_archive"),
+                OutputConfig(name="retired", type="static_archive"),
+            )
+        }
+    )
     import_bundle(new_config, bundle)
 
     engine = create_engine(database_path(dst))
@@ -393,6 +404,8 @@ def test_resume_requeues_archive_rebuilds(exported) -> None:
         assert report.resumed
         with sessions() as s:
             rebuilds = [j for j in s.scalars(select(Job)) if j.kind == "rebuild_output"]
-        assert [j.payload for j in rebuilds] == [{"output": "archive"}]
+        payloads = sorted(j.payload["output"] for j in rebuilds)
+        # "retired" stays disabled in the database even though the file lists it.
+        assert payloads == ["archive", "toml_archive"]
     finally:
         engine.dispose()
