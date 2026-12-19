@@ -1,0 +1,159 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Tests for validated public branding asset handling (ADR 0006 §7)."""
+
+import struct
+import zlib
+from pathlib import Path
+
+import pytest
+
+from georg.core.assets import (
+    MAX_FAVICON_BYTES,
+    MAX_LOGO_BYTES,
+    AssetError,
+    parse_asset_ref,
+    resolve_asset_ref,
+    resolve_output_asset_options,
+    store_asset,
+    validate_favicon,
+    validate_logo,
+)
+from georg.core.errors import ConfigError
+
+
+def _png(width: int = 4, height: int = 4, *, corrupt_crc: bool = False) -> bytes:
+    def chunk(kind: bytes, payload: bytes) -> bytes:
+        crc = zlib.crc32(kind + payload) & 0xFFFFFFFF
+        if corrupt_crc and kind == b"IDAT":
+            crc ^= 0xFF
+        return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    raw = b"".join(b"\x00" + b"\x00\x00\x00\xff" * width for _ in range(height))
+    idat = zlib.compress(raw)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
+
+
+def _webp(width: int = 4, height: int = 4) -> bytes:
+    # A VP8X container is the simplest valid structural WebP for tests.
+    vp8x = bytes(10)
+    vp8x = vp8x[:4] + (width - 1).to_bytes(3, "little") + (height - 1).to_bytes(3, "little")
+    chunk = b"VP8X" + struct.pack("<I", len(vp8x)) + vp8x
+    body = b"WEBP" + chunk
+    if len(chunk) % 2:
+        body += b"\x00"
+    return b"RIFF" + struct.pack("<I", len(body)) + body
+
+
+def _ico() -> bytes:
+    png = _png(16, 16)
+    header = b"\x00\x00\x01\x00" + struct.pack("<H", 1)
+    entry = bytes([16, 16, 0, 0]) + struct.pack("<HHII", 1, 32, len(png), 6 + 16)
+    return header + entry + png
+
+
+def test_validate_logo_png() -> None:
+    assert validate_logo(_png()) == "png"
+
+
+def test_validate_logo_webp() -> None:
+    assert validate_logo(_webp()) == "webp"
+
+
+def test_validate_favicon_png_and_ico() -> None:
+    assert validate_favicon(_png(16, 16)) == "png"
+    assert validate_favicon(_ico()) == "ico"
+
+
+def test_svg_rejected() -> None:
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+    with pytest.raises(AssetError, match="PNG or WebP"):
+        validate_logo(svg)
+    with pytest.raises(AssetError, match="PNG or ICO"):
+        validate_favicon(svg)
+
+
+def test_malformed_png_rejected() -> None:
+    with pytest.raises(AssetError):
+        validate_logo(_png(corrupt_crc=True))
+    with pytest.raises(AssetError):
+        validate_logo(b"\x89PNG\r\n\x1a\n" + b"\x00" * 10)
+    with pytest.raises(AssetError):
+        validate_logo(_png() + b"trailing-junk")
+
+
+def test_polyglot_rejected() -> None:
+    polyglot = b"GIF89a" + _png()[8:]
+    with pytest.raises(AssetError):
+        validate_logo(polyglot)
+
+
+def test_size_limits() -> None:
+    with pytest.raises(AssetError, match="256 KiB"):
+        validate_logo(b"\x89PNG\r\n\x1a\n" + b"\x00" * MAX_LOGO_BYTES)
+    with pytest.raises(AssetError, match="64 KiB"):
+        validate_favicon(b"\x89PNG\r\n\x1a\n" + b"\x00" * MAX_FAVICON_BYTES)
+
+
+def test_dimension_limits() -> None:
+    with pytest.raises(AssetError, match="pixels"):
+        validate_logo(_png(4096, 4))
+    with pytest.raises(AssetError, match="pixels"):
+        validate_favicon(_png(512, 512))
+
+
+def test_store_asset_content_addressed(tmp_path: Path) -> None:
+    data = _png()
+    ref = store_asset(tmp_path, data, "png")
+    digest, ext = parse_asset_ref(ref)
+    assert ext == "png"
+    stored = tmp_path / "output-assets" / f"{digest}.png"
+    assert stored.read_bytes() == data
+    assert store_asset(tmp_path, data, "png") == ref  # idempotent
+
+
+def test_parse_asset_ref_strict() -> None:
+    for bad in (
+        "",
+        "asset:xyz:png",
+        "asset:" + "0" * 64 + ":svg",
+        "/etc/passwd",
+        "asset:" + "0" * 64 + ":png:extra",
+        "asset:../xx:png",
+    ):
+        with pytest.raises(ConfigError):
+            parse_asset_ref(bad)
+
+
+def test_resolve_asset_ref_confined(tmp_path: Path) -> None:
+    digest = "a" * 64
+    path = resolve_asset_ref(tmp_path, f"asset:{digest}:png")
+    assert path == tmp_path / "output-assets" / f"{digest}.png"
+    assert path.is_relative_to(tmp_path / "output-assets")
+
+
+def test_resolve_output_asset_options(tmp_path: Path) -> None:
+    data = _png()
+    ref = store_asset(tmp_path, data, "png")
+    resolved = resolve_output_asset_options({"logo_asset": ref, "bucket": "b"}, tmp_path)
+    assert "logo_asset" not in resolved
+    logo_path = Path(str(resolved["logo_path"]))
+    assert logo_path.read_bytes() == data
+    assert resolved["bucket"] == "b"
+
+
+def test_resolve_output_asset_options_rejects_paths(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="not a filesystem path"):
+        resolve_output_asset_options({"logo_asset": "/etc/passwd"}, tmp_path)
+    with pytest.raises(ConfigError, match="not a filesystem path"):
+        resolve_output_asset_options({"logo_asset": "../../secret.png"}, tmp_path)
+
+
+def test_resolve_output_asset_options_missing_file(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="missing"):
+        resolve_output_asset_options({"logo_asset": "asset:" + "b" * 64 + ":png"}, tmp_path)
+
+
+def test_resolve_output_asset_options_empty_is_dropped(tmp_path: Path) -> None:
+    resolved = resolve_output_asset_options({"logo_asset": None, "x": 1}, tmp_path)
+    assert "logo_path" not in resolved and "logo_asset" not in resolved

@@ -20,15 +20,19 @@ from georg.db.module_store import (
     save_module_version,
 )
 from georg.db.repositories import AuditRepository, ModuleConfigRepository
+from georg.jobs.queue import JobQueue
 from georg.notify import redact
 from georg.pipeline.registry import build_input, build_output
+from georg.pipeline.service import REBUILD_OUTPUT
 from georg.web.auth import CurrentUser
 from georg.web.module_forms import (
+    ASSET_FIELDS,
     INPUT_TYPE_LABELS,
     MODULE_NAME_RE,
     OUTPUT_TYPE_LABELS,
     UI_CREATABLE_INPUT_TYPES,
     UI_CREATABLE_OUTPUT_TYPES,
+    apply_asset_uploads,
     build_candidate_for_test,
     fields_for,
     format_field_value,
@@ -42,6 +46,43 @@ SOURCE_LABELS = {
     "ui": "Edited",
     "restore": "Restored",
 }
+
+# Options whose change rethemes or re-labels the public archive without touching any
+# sermon audio: saving one of them on an enabled `static_archive` output enqueues a
+# lightweight rebuild job (ADR 0006 §7).
+BRANDING_FIELDS: frozenset[str] = frozenset(
+    {
+        "accent",
+        "background",
+        "surface",
+        "text",
+        "muted_text",
+        "font_preset",
+        "church_name",
+        "archive_title",
+        "church_url",
+        "logo_asset",
+        "favicon_asset",
+        "feed_title",
+        "feed_description",
+        "feed_language",
+        "feed_owner_email",
+    }
+)
+
+
+async def _extract_asset_files(module_type: str, form: Any) -> dict[str, bytes]:
+    """Read uploaded branding asset bytes out of a multipart form (empty when the
+    file input was left blank). Never trusts the browser-supplied filename."""
+    files: dict[str, bytes] = {}
+    for spec in ASSET_FIELDS.get(module_type, ()):
+        upload = form.get(f"asset_{spec.name}")
+        if upload is None or not getattr(upload, "filename", ""):
+            continue
+        data = await upload.read()
+        if data:
+            files[spec.name] = data
+    return files
 
 
 def register_module_routes(
@@ -57,6 +98,7 @@ def register_module_routes(
     apply_database_settings: Callable[[], dict[str, Any]],
     run_check: Callable[[Callable[[], CheckResult]], CheckResult],
     has_check: Callable[[str, str], bool],
+    queue: JobQueue,
 ) -> None:
     """Register `/admin/inputs-outputs` routes on `app`."""
     Admin = Annotated[CurrentUser, Depends(admin_user)]
@@ -113,7 +155,12 @@ def register_module_routes(
             transcript=transcript,
         )
         try:
-            build_output(candidate, timezone=config.timezone, resolver=lambda _: dummy)
+            build_output(
+                candidate,
+                timezone=config.timezone,
+                resolver=lambda _: dummy,
+                data_dir=config.data_dir,
+            )
         except Exception as exc:
             return str(exc)
         return None
@@ -185,6 +232,28 @@ def register_module_routes(
         opts = options or {}
         box_ok = _secrets_key_configured()
         specs = fields_for(module_type)
+        asset_fields = [
+            {
+                "spec": spec,
+                "current": opts.get(f"{spec.name}_asset"),
+            }
+            for spec in ASSET_FIELDS.get(module_type, ())
+        ]
+        theme_warning_list: list[str] = []
+        if module_type == "static_archive":
+            from georg.modules.outputs.static_archive.options import (
+                StaticArchiveOptions,
+                theme_warnings,
+            )
+
+            try:
+                theme_warning_list = theme_warnings(
+                    StaticArchiveOptions.model_validate(
+                        {k: v for k, v in opts.items() if v is not None}
+                    )
+                )
+            except Exception:
+                theme_warning_list = []
         rendered_fields = [
             {
                 "spec": spec,
@@ -217,6 +286,8 @@ def register_module_routes(
                 "transcript": transcript,
                 "checkable": has_check(kind, module_type),
                 "secrets_key_configured": box_ok,
+                "asset_fields": asset_fields,
+                "theme_warnings": theme_warning_list,
                 "error": error,
             },
             user=user,
@@ -271,6 +342,16 @@ def register_module_routes(
             )
 
         options, new_secrets, _, err = parse_form_options(module_type, form)
+        if not err:
+            asset_files = await _extract_asset_files(module_type, form)
+            err = apply_asset_uploads(
+                module_type,
+                form=form,
+                files=asset_files,
+                options=options,
+                existing_options={},
+                data_dir=config.data_dir,
+            )
         if not err and kind == "output":
             err = _validate_output_invariants(name, module_type, options, renditions, transcript)
         if err:
@@ -373,6 +454,16 @@ def register_module_routes(
         options, new_secrets, clear_secrets, err = parse_form_options(
             module_type, form, existing_options=prev_options
         )
+        if not err:
+            asset_files = await _extract_asset_files(module_type, form)
+            err = apply_asset_uploads(
+                module_type,
+                form=form,
+                files=asset_files,
+                options=options,
+                existing_options=prev_options,
+                data_dir=config.data_dir,
+            )
         if not err and kind == "output":
             err = _validate_output_invariants(name, module_type, options, renditions, transcript)
         if err:
@@ -427,7 +518,23 @@ def register_module_routes(
                 error=str(exc),
             )
         apply_database_settings()
-        flash(request, f"Saved {name} as v{ver.number}.")
+        rebuild_enqueued = False
+        if module_type == "static_archive" and mod.enabled:
+            branding_changed = any(
+                prev_options.get(field) != options.get(field) for field in BRANDING_FIELDS
+            )
+            if branding_changed:
+                rebuild_enqueued = (
+                    queue.enqueue_unless_active(
+                        REBUILD_OUTPUT, {"output": name}, match_payload={"output": name}
+                    )
+                    is not None
+                )
+        flash(
+            request,
+            f"Saved {name} as v{ver.number}."
+            + (" Archive rebuild queued." if rebuild_enqueued else ""),
+        )
         return redirect("/admin/inputs-outputs")
 
     async def _test_unsaved(
@@ -476,7 +583,7 @@ def register_module_routes(
         def check_fn() -> CheckResult:
             if isinstance(candidate, OutputConfig):
                 module: object = build_output(
-                    candidate, timezone=config.timezone, resolver=resolver
+                    candidate, timezone=config.timezone, resolver=resolver, data_dir=config.data_dir
                 )
             else:
                 module = build_input(candidate, resolver=resolver)
@@ -500,6 +607,33 @@ def register_module_routes(
     @app.post("/admin/inputs-outputs/{module_id}/test", response_class=HTMLResponse)
     async def test_existing_module(request: Request, module_id: int, user: Admin) -> HTMLResponse:
         return await _test_unsaved(request, user, module_id=module_id)
+
+    @app.post("/admin/inputs-outputs/{module_id}/rebuild")
+    def rebuild_archive(request: Request, module_id: int, user: Admin) -> Response:
+        """Manually enqueue a lightweight rebuild for an enabled static archive output."""
+        with readers() as session:
+            repo = ModuleConfigRepository(session)
+            try:
+                mod = repo.get(module_id)
+            except KeyError:
+                return PlainTextResponse("module not found", status_code=404)
+            if mod.module_type != "static_archive" or mod.kind != "output":
+                return PlainTextResponse("not a static archive output", status_code=400)
+            name = mod.name
+        job_id = queue.enqueue_unless_active(
+            REBUILD_OUTPUT, {"output": name}, match_payload={"output": name}
+        )
+        with sessions.begin() as session:
+            audit(session, user, "module.rebuild", f"output:{name}", queued=job_id is not None)
+        if job_id is None:
+            flash(request, f"A rebuild of {name} is already queued.")
+        else:
+            flash(
+                request,
+                f"Rebuilding {name}: pages, theme, and indexes regenerate without "
+                "re-uploading sermon audio.",
+            )
+        return redirect("/admin/inputs-outputs")
 
     @app.post("/admin/inputs-outputs/{module_id}/toggle")
     def toggle_module(request: Request, module_id: int, user: Admin) -> Response:

@@ -374,7 +374,9 @@ def _migrate_publication_keys(args: argparse.Namespace) -> int:
 
     def output(name: str) -> "OutputTarget":
         if name not in outputs:
-            outputs[name] = build_output(targets[name], timezone=config.timezone)
+            outputs[name] = build_output(
+                targets[name], timezone=config.timezone, data_dir=config.data_dir
+            )
         return outputs[name]
 
     with sessions() as session:

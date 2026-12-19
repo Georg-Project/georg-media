@@ -323,3 +323,46 @@ def test_frozen_instance_exports_again_but_never_resumes(exported) -> None:
     assert report.bundle.is_file()
     with pytest.raises(GeorgError, match="frozen"):
         resume(exported.config, exported.sessions)
+
+
+def test_output_assets_roundtrip(tmp_path: Path) -> None:
+    """`georg export` / `georg import` carry `<data_dir>/output-assets/` branding files."""
+    from georg.core.assets import store_asset
+
+    src_dir = tmp_path / "src" / "data"
+    input_root = tmp_path / "src" / "recordings"
+    input_root.mkdir(parents=True)
+    config = make_config(src_dir, input_root)
+    db_path = database_path(src_dir)
+    upgrade(db_path)
+    engine = create_engine(db_path)
+    try:
+        logo = b"\x89PNG\r\n\x1a\nnot-really-a-png-but-content-addressed"
+        ref = store_asset(src_dir, logo, "png")
+        digest = ref.split(":")[1]
+        bundle = tmp_path / "church.georg"
+        export_bundle(config, engine, db_path, bundle)
+    finally:
+        engine.dispose()
+
+    dst = tmp_path / "dst" / "data"
+    new_config = make_config(dst, tmp_path / "dst" / "recordings")
+    import_bundle(new_config, bundle)
+    restored = dst / "output-assets" / f"{digest}.png"
+    assert restored.read_bytes() == logo
+
+    # Corrupting the asset in the bundle is detected by its content-addressed name.
+    bundle2 = tmp_path / "corrupt.georg"
+    with tarfile.open(bundle) as src_tar, tarfile.open(bundle2, "w") as dst_tar:
+        for member in src_tar.getmembers():
+            data = src_tar.extractfile(member).read() if member.isfile() else b""
+            if member.name.startswith("output-assets/"):
+                data = b"tampered" + data
+                manifest_size = len(data)
+                member.size = manifest_size
+            import io
+
+            dst_tar.addfile(member, io.BytesIO(data) if member.isfile() else None)
+    dst2 = tmp_path / "dst2" / "data"
+    with pytest.raises(GeorgError, match=r"corrupt or missing|checksum"):
+        import_bundle(make_config(dst2, tmp_path / "dst2" / "recordings"), bundle2)

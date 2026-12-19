@@ -814,7 +814,7 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
             if found_output is None:
                 return PlainTextResponse(f"no output named {name!r}", status_code=404)
             build = lambda: build_output(  # noqa: E731
-                found_output, timezone=config.timezone, resolver=resolver
+                found_output, timezone=config.timezone, resolver=resolver, data_dir=config.data_dir
             )
         elif kind == "email" and name == "smtp":
             smtp = config.review.smtp
@@ -856,4 +856,5 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
         apply_database_settings=apply_database_settings,
         run_check=run_check,
         has_check=has_check,
+        queue=deps.queue,
     )

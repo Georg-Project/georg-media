@@ -249,7 +249,7 @@ def test_unsaved_connection_test_redacts_typed_secret(
             return CheckResult(False, f"rejected key {self._key}")
 
     def fake_build_output(
-        out_cfg: Any, *, timezone: str = "UTC", resolver: Any = None
+        out_cfg: Any, *, timezone: str = "UTC", resolver: Any = None, data_dir: Any = None
     ) -> FakeOutput:
         resolved = resolver(out_cfg.options["key"])
         return FakeOutput(resolved)

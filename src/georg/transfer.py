@@ -33,6 +33,7 @@ from sqlalchemy import update as sa_update
 from sqlalchemy.orm import Session, sessionmaker
 
 from georg import __version__
+from georg.core.assets import assets_root, parse_asset_ref
 from georg.core.config import GeorgConfig
 from georg.core.errors import GeorgError
 from georg.db.engine import create_engine, database_path, session_factory
@@ -50,6 +51,7 @@ BUNDLE_FORMAT = 1
 MANIFEST_NAME = "manifest.json"
 BUNDLE_DB = "db.sqlite3"
 ARTIFACTS_DIR = "artifacts"
+OUTPUT_ASSETS_DIR = "output-assets"
 DATA_DIR_TOKEN = "@georg-data-dir@"
 _PATH_TOKEN = "@georg-path-{n}@"
 DRAIN_SECONDS = 120.0
@@ -332,9 +334,23 @@ def export_bundle(
             else:
                 missing.append(sha)
 
+        asset_files: list[Path] = []
+        asset_root = assets_root(config.data_dir)
+        if asset_root.is_dir():
+            for entry in sorted(asset_root.iterdir()):
+                if not entry.is_file() or entry.name.startswith("."):
+                    continue
+                try:
+                    digest, ext = parse_asset_ref(f"asset:{entry.stem}:{entry.suffix[1:]}")
+                except GeorgError:
+                    continue  # foreign files in the directory are not managed assets
+                if entry.name == f"{digest}.{ext}":
+                    asset_files.append(entry)
+
         files = {
             BUNDLE_DB: _sha256(snapshot),
             **{f"{ARTIFACTS_DIR}/{p.name}": _sha256(p) for p in stored},
+            **{f"{OUTPUT_ASSETS_DIR}/{p.name}": _sha256(p) for p in asset_files},
         }
         manifest = {
             "format": BUNDLE_FORMAT,
@@ -355,6 +371,8 @@ def export_bundle(
             tar.add(snapshot, arcname=BUNDLE_DB)
             for p in stored:  # tar streams the store files; no copy, no buffering
                 tar.add(p, arcname=f"{ARTIFACTS_DIR}/{p.name}")
+            for p in asset_files:
+                tar.add(p, arcname=f"{OUTPUT_ASSETS_DIR}/{p.name}")
 
     return ExportReport(out, church_id, len(stored), missing, cells)
 
@@ -449,6 +467,19 @@ def import_bundle(config: GeorgConfig, bundle: Path) -> ImportReport:
                 shutil.copyfile(p, dest)
                 dest.chmod(0o444)
             restored += 1
+
+        # Branding assets are content-addressed public configuration: the logical
+        # `asset:<sha256>:<ext>` references in module options are layout-independent,
+        # so they simply reappear at the same relative location on the new host.
+        bundle_assets = tmp / OUTPUT_ASSETS_DIR
+        for p in bundle_assets.iterdir() if bundle_assets.is_dir() else []:
+            digest, ext = parse_asset_ref(f"asset:{p.stem}:{p.suffix[1:]}")
+            if p.name != f"{digest}.{ext}" or _sha256(p) != digest:
+                raise GeorgError(f"{bundle}: asset {p.name} failed its checksum")
+            dest = assets_root(config.data_dir) / p.name
+            if not dest.is_file():
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(p, dest)
 
     upgrade(db_path)
     engine = create_engine(db_path)
@@ -568,7 +599,12 @@ def resume(
             if output_config is None:
                 report.unverifiable.append(f"{target_name}: {key} (target not configured)")
                 continue
-            target = build_output(output_config, timezone=effective.timezone, resolver=resolver)
+            target = build_output(
+                output_config,
+                timezone=effective.timezone,
+                resolver=resolver,
+                data_dir=effective.data_dir,
+            )
         try:
             existing = target.find_existing(key)
         except Exception as exc:

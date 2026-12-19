@@ -99,6 +99,9 @@ PROCESS = "process"
 DISCOVER = "discover"
 RENDER = "render"
 PUBLISH = "publish"
+REBUILD_OUTPUT = "rebuild_output"
+"""Lightweight output-maintenance job kind (ADR 0006 §7): regenerates an output's
+public shell from its own published state, without re-uploading unchanged media."""
 
 
 def discover(
@@ -694,7 +697,10 @@ def publish_sermon(
     targets = (
         list(outputs)
         if outputs is not None
-        else [build_output(c, timezone=config.timezone, resolver=resolver) for c in config.outputs]
+        else [
+            build_output(c, timezone=config.timezone, resolver=resolver, data_dir=config.data_dir)
+            for c in config.outputs
+        ]
     )
     if only is not None:
         targets = [t for t in targets if t.name in only]
@@ -829,3 +835,31 @@ def publish_sermon(
             "; ".join(str(e) for e in errors), retryable=any(e.retryable for e in errors)
         )
     return statuses
+
+
+def rebuild_output(
+    config: GeorgConfig,
+    sessions: sessionmaker[Session],
+    output_name: str,
+) -> str:
+    """Run the additive `rebuild()` capability of one configured output.
+
+    The output rebuilds from its own published state (for `static_archive`, the
+    S3 publication objects), so no sermons are reprocessed and no unchanged media
+    is re-uploaded.
+    """
+    target_config = next((c for c in config.outputs if c.name == output_name), None)
+    if target_config is None:
+        raise ModuleError(f"no output named {output_name!r}")
+    resolver = make_secret_resolver(sessions)
+    output = build_output(
+        target_config,
+        timezone=config.timezone,
+        resolver=resolver,
+        data_dir=config.data_dir,
+    )
+    rebuild = getattr(output, "rebuild", None)
+    if not callable(rebuild):
+        raise ModuleError(f"output {output_name!r} does not support rebuild")
+    rebuild()
+    return output_name

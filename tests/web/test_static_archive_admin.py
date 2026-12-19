@@ -1,0 +1,484 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Admin UI tests for the `static_archive` output (ADR 0006 PR 2): branding asset
+uploads, theme validation, connection check wiring, rebuild triggers, RBAC and CSRF."""
+
+import re
+import struct
+import zlib
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import Engine
+
+from georg.core.config import GeorgConfig
+from georg.core.secrets import SECRETS_KEY_ENV, generate_key
+from georg.db.engine import session_factory
+from georg.db.repositories import ModuleConfigRepository, UserRepository
+from georg.jobs.queue import JobQueue
+from georg.pipeline.service import REBUILD_OUTPUT
+from georg.storage.local import LocalStore
+from georg.web import create_app
+from georg.web.auth import hash_password
+
+PASSWORD = "correct horse battery"
+
+
+def _png(width: int = 4, height: int = 4) -> bytes:
+    def chunk(kind: bytes, payload: bytes) -> bytes:
+        crc = zlib.crc32(kind + payload) & 0xFFFFFFFF
+        return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    raw = b"".join(b"\x00" + b"\x00\x00\x00\xff" * width for _ in range(height))
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", ihdr)
+        + chunk(b"IDAT", zlib.compress(raw))
+        + chunk(b"IEND", b"")
+    )
+
+
+def _config(tmp_path: Path) -> GeorgConfig:
+    return GeorgConfig.model_validate(
+        {
+            "instance": "test",
+            "data_dir": tmp_path / "data",
+            "inputs": [],
+            "processors": {
+                k: {"type": "unused"}
+                for k in ("classifier", "detector", "transcriber", "formatter", "metadata")
+            },
+            "outputs": [],
+        }
+    )
+
+
+def _csrf(html: str) -> str:
+    match = re.search(r'name="csrf_token"\s+value="([^"]+)"', html)
+    assert match is not None, "no csrf_token found in page"
+    return match.group(1)
+
+
+def _login(client: TestClient, username: str) -> None:
+    page = client.get("/login")
+    token = _csrf(page.text)
+    resp = client.post(
+        "/login",
+        data={"username": username, "password": PASSWORD, "csrf_token": token},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+
+
+@pytest.fixture
+def env(
+    engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[tuple[TestClient, Engine, GeorgConfig]]:
+    monkeypatch.setenv(SECRETS_KEY_ENV, generate_key())
+    cfg = _config(tmp_path)
+    sessions = session_factory(engine)
+    with sessions.begin() as s:
+        users = UserRepository(s)
+        users.add("root", hash_password(PASSWORD), "admin")
+        users.add("view", hash_password(PASSWORD), "viewer")
+    store = LocalStore(tmp_path / "artifacts")
+    app = create_app(
+        cfg, engine, secret_key="test-session-secret", store=store, queue=JobQueue(engine)
+    )
+    with TestClient(app) as client:
+        yield client, engine, cfg
+
+
+def _archive_form(token: str, **overrides: Any) -> dict[str, Any]:
+    fields: dict[str, Any] = {
+        "csrf_token": token,
+        "kind": "output",
+        "module_type": "static_archive",
+        "name": "archive",
+        "renditions": ["sermon"],
+        "transcript": "1",
+        "opt_bucket": "sermons-test-bucket",
+        "opt_region": "us-east-1",
+        "opt_prefix": "",
+        "opt_base_url": "https://sermons.example.org",
+        "opt_timezone": "",
+        "opt_cloudfront_distribution_id": "",
+        "opt_endpoint_url": "",
+        "opt_addressing_style": "",
+        "opt_auth_mode": "instance_role",
+        "opt_access_key_id": "",
+        "opt_secret_access_key": "",
+        "opt_rendition": "sermon",
+        "opt_church_name": "Grace Church",
+        "opt_archive_title": "Sermon Archive",
+        "opt_church_url": "https://www.example.org",
+        "opt_accent": "#354f8c",
+        "opt_background": "#ffffff",
+        "opt_surface": "#f6f3ed",
+        "opt_text": "#1e242c",
+        "opt_muted_text": "#5a6370",
+        "opt_font_preset": "system_serif",
+        "opt_feed_title": "",
+        "opt_feed_description": "",
+        "opt_feed_language": "en",
+        "opt_feed_owner_email": "",
+    }
+    fields.update(overrides)
+    return fields
+
+
+def _create_archive(client: TestClient, **overrides: Any) -> None:
+    page = client.get("/admin/inputs-outputs/new?kind=output&module_type=static_archive")
+    assert page.status_code == 200
+    token = _csrf(page.text)
+    resp = client.post(
+        "/admin/inputs-outputs/new",
+        data=_archive_form(token, **overrides),
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303, resp.text[:2000]
+
+
+def _module(engine: Engine, name: str = "archive") -> Any:
+    with session_factory(engine)() as s:
+        mod = ModuleConfigRepository(s).by_name("output", name)
+        assert mod is not None
+        return mod
+
+
+def test_static_archive_in_type_choices(env: tuple[TestClient, Engine, GeorgConfig]) -> None:
+    client, _, _ = env
+    _login(client, "root")
+    page = client.get("/admin/inputs-outputs")
+    assert "Static sermon archive" in page.text
+    form = client.get("/admin/inputs-outputs/new?kind=output&module_type=static_archive")
+    assert "public" in form.text.lower()
+    assert "Logo image" in form.text
+    assert "Favicon" in form.text
+    assert 'enctype="multipart/form-data"' in form.text
+    # Runtime-resolved path fields are never offered to the browser.
+    assert "opt_logo_path" not in form.text
+    assert "opt_favicon_path" not in form.text
+    assert "opt_allow_insecure_base_url" not in form.text
+
+
+def test_create_with_logo_and_favicon(env: tuple[TestClient, Engine, GeorgConfig]) -> None:
+    client, engine, cfg = env
+    _login(client, "root")
+    page = client.get("/admin/inputs-outputs/new?kind=output&module_type=static_archive")
+    token = _csrf(page.text)
+    logo = _png()
+    favicon = _png(16, 16)
+    resp = client.post(
+        "/admin/inputs-outputs/new",
+        data=_archive_form(token),
+        files={
+            "asset_logo": ("logo.png", logo, "image/png"),
+            "asset_favicon": ("favicon.png", favicon, "image/png"),
+        },
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303, resp.text[:2000]
+    with session_factory(engine)() as s:
+        mod = ModuleConfigRepository(s).by_name("output", "archive")
+        assert mod is not None
+        ver = ModuleConfigRepository(s).current_version(mod.id)
+    logo_ref = ver.options.get("logo_asset")
+    favicon_ref = ver.options.get("favicon_asset")
+    assert isinstance(logo_ref, str) and logo_ref.startswith("asset:")
+    assert isinstance(favicon_ref, str) and favicon_ref.startswith("asset:")
+    digest = logo_ref.split(":")[1]
+    stored = cfg.data_dir / "output-assets" / f"{digest}.png"
+    assert stored.read_bytes() == logo
+
+
+def test_upload_replace_and_clear_logo(env: tuple[TestClient, Engine, GeorgConfig]) -> None:
+    client, engine, _cfg = env
+    _login(client, "root")
+    _create_archive(client)
+    mod = _module(engine)
+
+    # Upload a logo on edit.
+    page = client.get(f"/admin/inputs-outputs/{mod.id}/edit")
+    token = _csrf(page.text)
+    logo = _png()
+    resp = client.post(
+        f"/admin/inputs-outputs/{mod.id}/edit",
+        data=_archive_form(token),
+        files={"asset_logo": ("logo.png", logo, "image/png")},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303, resp.text[:2000]
+    with session_factory(engine)() as s:
+        ver = ModuleConfigRepository(s).current_version(mod.id)
+        first_ref = ver.options["logo_asset"]
+
+    # Replace it: a different image yields a different content-addressed reference.
+    page = client.get(f"/admin/inputs-outputs/{mod.id}/edit")
+    token = _csrf(page.text)
+    logo2 = _png(8, 8)
+    resp = client.post(
+        f"/admin/inputs-outputs/{mod.id}/edit",
+        data=_archive_form(token),
+        files={"asset_logo": ("logo2.png", logo2, "image/png")},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    with session_factory(engine)() as s:
+        ver = ModuleConfigRepository(s).current_version(mod.id)
+        second_ref = ver.options["logo_asset"]
+    assert second_ref != first_ref
+
+    # Edit without a new file keeps the current asset.
+    page = client.get(f"/admin/inputs-outputs/{mod.id}/edit")
+    token = _csrf(page.text)
+    resp = client.post(
+        f"/admin/inputs-outputs/{mod.id}/edit",
+        data=_archive_form(token),
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    with session_factory(engine)() as s:
+        ver = ModuleConfigRepository(s).current_version(mod.id)
+    assert ver.options["logo_asset"] == second_ref
+
+    # Clear removes the reference.
+    page = client.get(f"/admin/inputs-outputs/{mod.id}/edit")
+    token = _csrf(page.text)
+    fields = _archive_form(token)
+    fields["clear_asset_logo"] = "1"
+    resp = client.post(f"/admin/inputs-outputs/{mod.id}/edit", data=fields, follow_redirects=False)
+    assert resp.status_code == 303
+    with session_factory(engine)() as s:
+        ver = ModuleConfigRepository(s).current_version(mod.id)
+    assert "logo_asset" not in ver.options
+
+
+def test_svg_and_malformed_uploads_rejected(env: tuple[TestClient, Engine, GeorgConfig]) -> None:
+    client, engine, _ = env
+    _login(client, "root")
+    _create_archive(client)
+    mod = _module(engine)
+    page = client.get(f"/admin/inputs-outputs/{mod.id}/edit")
+    token = _csrf(page.text)
+
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+    resp = client.post(
+        f"/admin/inputs-outputs/{mod.id}/edit",
+        data=_archive_form(token),
+        files={"asset_logo": ("logo.svg", svg, "image/svg+xml")},
+    )
+    assert resp.status_code == 400
+    assert "PNG or WebP" in resp.text
+
+    resp = client.post(
+        f"/admin/inputs-outputs/{mod.id}/edit",
+        data=_archive_form(token),
+        files={"asset_logo": ("logo.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * 4, "image/png")},
+    )
+    assert resp.status_code == 400
+
+    resp = client.post(
+        f"/admin/inputs-outputs/{mod.id}/edit",
+        data=_archive_form(token),
+        files={
+            "asset_logo": ("big.png", b"\x89PNG\r\n\x1a\n" + b"\x00" * (256 * 1024), "image/png")
+        },
+    )
+    assert resp.status_code == 400
+    assert "256 KiB" in resp.text
+
+
+def test_access_key_secrets_encrypted(env: tuple[TestClient, Engine, GeorgConfig]) -> None:
+    client, engine, _ = env
+    _login(client, "root")
+    _create_archive(
+        client,
+        opt_auth_mode="access_key",
+        opt_access_key_id="AKIAEXAMPLETEST",
+        opt_secret_access_key="super-secret-key-material",
+    )
+    with session_factory(engine)() as s:
+        mod = ModuleConfigRepository(s).by_name("output", "archive")
+        assert mod is not None
+        ver = ModuleConfigRepository(s).current_version(mod.id)
+    assert ver.secrets_ciphertext is not None
+    assert "super-secret-key-material" not in str(ver.options)
+    assert ver.options["access_key_id"] == "dbsecret:"
+    edit = client.get(f"/admin/inputs-outputs/{mod.id}/edit")
+    assert "super-secret-key-material" not in edit.text
+    assert "Saved in Georg" in edit.text
+
+
+def test_theme_contrast_rejection_and_warning(env: tuple[TestClient, Engine, GeorgConfig]) -> None:
+    client, engine, _ = env
+    _login(client, "root")
+    _create_archive(client)
+    mod = _module(engine)
+
+    # Body text below 4.5:1 against the background is rejected outright.
+    page = client.get(f"/admin/inputs-outputs/{mod.id}/edit")
+    token = _csrf(page.text)
+    resp = client.post(
+        f"/admin/inputs-outputs/{mod.id}/edit",
+        data=_archive_form(token, opt_text="#ffffff"),
+    )
+    assert resp.status_code == 400
+    assert "contrast" in resp.text.lower()
+
+    # Invalid hex is rejected.
+    resp = client.post(
+        f"/admin/inputs-outputs/{mod.id}/edit",
+        data=_archive_form(token, opt_accent="blue"),
+    )
+    assert resp.status_code == 400
+
+    # Low-contrast muted text saves but warns on the next form render.
+    resp = client.post(
+        f"/admin/inputs-outputs/{mod.id}/edit",
+        data=_archive_form(token, opt_muted_text="#f9f9f9"),
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    page = client.get(f"/admin/inputs-outputs/{mod.id}/edit")
+    assert "muted_text contrast" in page.text
+
+    # Curated font preset persists.
+    resp = client.post(
+        f"/admin/inputs-outputs/{mod.id}/edit",
+        data=_archive_form(_csrf(page.text), opt_font_preset="classic_pairing"),
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    with session_factory(engine)() as s:
+        ver = ModuleConfigRepository(s).current_version(mod.id)
+    assert ver.options["font_preset"] == "classic_pairing"
+
+
+def _rebuild_jobs(engine: Engine) -> list[Any]:
+    return JobQueue(engine).list(kind=REBUILD_OUTPUT) if hasattr(JobQueue, "list") else []
+
+
+def test_branding_save_enqueues_rebuild(env: tuple[TestClient, Engine, GeorgConfig]) -> None:
+    client, engine, _ = env
+    _login(client, "root")
+    _create_archive(client)
+    mod = _module(engine)
+
+    page = client.get(f"/admin/inputs-outputs/{mod.id}/edit")
+    token = _csrf(page.text)
+    resp = client.post(
+        f"/admin/inputs-outputs/{mod.id}/edit",
+        data=_archive_form(token, opt_accent="#003399"),
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    jobs = [j for j in JobQueue(engine).list() if j.kind == REBUILD_OUTPUT]
+    assert len(jobs) == 1
+    assert jobs[0].payload["output"] == "archive"
+
+    # Saving again without branding changes does not enqueue another rebuild.
+    page = client.get(f"/admin/inputs-outputs/{mod.id}/edit")
+    token = _csrf(page.text)
+    resp = client.post(
+        f"/admin/inputs-outputs/{mod.id}/edit",
+        data=_archive_form(token, opt_accent="#003399"),
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    jobs = [j for j in JobQueue(engine).list() if j.kind == REBUILD_OUTPUT]
+    assert len(jobs) == 1
+
+
+def test_rebuild_button_enqueues_once(env: tuple[TestClient, Engine, GeorgConfig]) -> None:
+    client, engine, _ = env
+    _login(client, "root")
+    _create_archive(client)
+    mod = _module(engine)
+
+    page = client.get(f"/admin/inputs-outputs/{mod.id}/edit")
+    assert "Rebuild archive" in page.text
+    token = _csrf(page.text)
+    for expected in (1, 1):  # second press dedups against the active job
+        resp = client.post(
+            f"/admin/inputs-outputs/{mod.id}/rebuild",
+            data={"csrf_token": token},
+            follow_redirects=False,
+        )
+        assert resp.status_code == 303
+        jobs = [j for j in JobQueue(engine).list() if j.kind == REBUILD_OUTPUT]
+        assert len(jobs) == expected
+
+
+def test_admin_only_and_csrf(env: tuple[TestClient, Engine, GeorgConfig]) -> None:
+    client, engine, _ = env
+    _login(client, "root")
+    _create_archive(client)
+    mod = _module(engine)
+    client.get("/logout") if client.get("/logout").status_code else None
+
+    _login(client, "view")
+    assert client.get(f"/admin/inputs-outputs/{mod.id}/edit").status_code == 403
+    page = client.get("/login")
+    token = _csrf(page.text)
+    assert (
+        client.post(
+            f"/admin/inputs-outputs/{mod.id}/rebuild",
+            data={"csrf_token": token},
+        ).status_code
+        == 403
+    )
+
+    _login(client, "root")
+    # Missing CSRF token is rejected even for an admin.
+    assert client.post(f"/admin/inputs-outputs/{mod.id}/rebuild", data={}).status_code == 403
+    client.get(f"/admin/inputs-outputs/{mod.id}/edit")
+    assert (
+        client.post(
+            f"/admin/inputs-outputs/{mod.id}/edit",
+            data=_archive_form("wrong-token"),
+        ).status_code
+        == 403
+    )
+
+
+def test_connection_check_offered(env: tuple[TestClient, Engine, GeorgConfig]) -> None:
+    client, engine, _ = env
+    _login(client, "root")
+    _create_archive(client)
+    mod = _module(engine)
+    page = client.get(f"/admin/inputs-outputs/{mod.id}/edit")
+    assert "Test connection" in page.text
+
+
+def test_connection_check_result_no_secret_leak(
+    env: tuple[TestClient, Engine, GeorgConfig], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from georg.core.checks import CheckResult
+
+    client, _engine, _cfg2 = env
+    _login(client, "root")
+
+    class FakeOutput:
+        def check(self) -> CheckResult:
+            return CheckResult(True, "Connected to the archive bucket 'sermons-test-bucket'.")
+
+    monkeypatch.setattr("georg.web.modules_admin.build_output", lambda *a, **k: FakeOutput())
+    page = client.get("/admin/inputs-outputs/new?kind=output&module_type=static_archive")
+    token = _csrf(page.text)
+    resp = client.post(
+        "/admin/inputs-outputs/test",
+        data=_archive_form(
+            token,
+            name="test",
+            opt_auth_mode="access_key",
+            opt_access_key_id="AKIAEXAMPLETEST",
+            opt_secret_access_key="super-secret-key-material",
+        ),
+    )
+    assert resp.status_code == 200
+    assert "Connected to the archive" in resp.text
+    assert "super-secret-key-material" not in resp.text

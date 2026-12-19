@@ -26,10 +26,12 @@ from georg.pipeline.service import (
     DISCOVER,
     PROCESS,
     PUBLISH,
+    REBUILD_OUTPUT,
     RENDER,
     discover,
     process_service,
     publish_sermon,
+    rebuild_output,
     render_revision,
 )
 
@@ -44,6 +46,7 @@ JOB_LABELS: dict[str, str] = {
     NOTIFY: "Review notification",
     RENDER: "Audio rendering",
     PUBLISH: "Publishing",
+    REBUILD_OUTPUT: "Archive rebuild",
 }
 
 
@@ -104,6 +107,9 @@ class Worker:
         self.refresh_settings()
 
         self.handlers: dict[str, Callable[[dict[str, Any]], object]] = {
+            REBUILD_OUTPUT: lambda payload: rebuild_output(
+                self.config, self.sessions, str(payload["output"])
+            ),
             DISCOVER: self._discover,
             CLEANUP: lambda _: cleanup(self.config, self.sessions, self.queue),
             PROCESS: self._process,
