@@ -12,7 +12,7 @@ import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Annotated, Any, Final
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 from fastapi import Depends, FastAPI, Form, Request
@@ -31,7 +31,7 @@ from georg.core.secrets import (
 from georg.db.module_store import make_secret_resolver
 from georg.db.repositories import AuditRepository, ModuleConfigRepository, UserRepository
 from georg.db.wordpress_auth_store import WordPressAuthRepository
-from georg.modules.outputs.wordpress_signing import GeorgSigner, decode_secret
+from georg.modules.outputs.wordpress_signing import KEY_ID_PATTERN, GeorgSigner, decode_secret
 from georg.notify import redact
 from georg.web.auth import MIN_PASSWORD_LENGTH, CurrentUser, hash_password
 
@@ -52,6 +52,8 @@ class HandshakeResult:
     message: str
     warning: str | None = None
     bridge_version: str | None = None
+    wp_admins: tuple[dict[str, Any], ...] = ()
+    """WordPress users with the Georg admin role from the users endpoint."""
 
 
 def _version_tuple(text: str) -> tuple[int, ...] | None:
@@ -90,6 +92,7 @@ def verify_handshake(
             redact(result.message, secrets),
             redact(result.warning, secrets) if result.warning else None,
             result.bridge_version,
+            result.wp_admins,
         )
 
     site = urlsplit(site_url)
@@ -186,7 +189,8 @@ def verify_handshake(
         users = users_response.json().get("users", [])
     except ValueError:
         users = []
-    if not any(isinstance(u, dict) and u.get("georg_role") == "admin" for u in users):
+    wp_admins = tuple(u for u in users if isinstance(u, dict) and u.get("georg_role") == "admin")
+    if not wp_admins:
         return finish(
             HandshakeResult(
                 False,
@@ -218,7 +222,8 @@ def verify_handshake(
                 "defined in the site's wp-config.php.",
             )
         )
-    if signin_response.status_code != 302:
+    location = signin_response.headers.get("location", "")
+    if signin_response.status_code != 302 or "wp-login.php" not in location:
         return finish(
             HandshakeResult(
                 False,
@@ -255,6 +260,7 @@ def verify_handshake(
             "and at least one WordPress user has the Georg admin role.",
             warning=warning,
             bridge_version=bridge_version,
+            wp_admins=wp_admins,
         )
     )
 
@@ -296,6 +302,48 @@ def plaintext_key(
 
 class SignInFormProblem(Exception):
     """A submitted sign-in form is invalid; the message is shown to the admin."""
+
+
+def _strip_userinfo(url: str) -> str:
+    """Drop any `user:password@` credentials from a website address before storing it."""
+    parts = urlsplit(url)
+    if parts.username is None and parts.password is None:
+        return url
+    host = parts.hostname or ""
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    if port is not None:
+        host += f":{port}"
+    return urlunsplit((parts.scheme, host, parts.path, parts.query, parts.fragment))
+
+
+def _wp_admins_all_disabled(session: Session, wp_admins: tuple[dict[str, Any], ...]) -> bool:
+    """True when every WordPress admin maps to a disabled Georg account.
+
+    Matching follows the login callback: by external id, or by email for an
+    unlinked account. An unmatched WordPress admin is fine — the callback creates
+    their account on first sign-in.
+    """
+    users = UserRepository(session)
+    for entry in wp_admins:
+        matched = []
+        wp_id = entry.get("id")
+        if wp_id is not None:
+            local = users.by_external_id(str(wp_id))
+            if local is not None:
+                matched.append(local)
+        email = entry.get("email")
+        if isinstance(email, str) and email:
+            candidate = users.by_email(email)
+            if candidate is not None and candidate.external_id is None and candidate not in matched:
+                matched.append(candidate)
+        if not matched or any(m.disabled_at is None for m in matched):
+            return False
+    return bool(wp_admins)
 
 
 def register_signin_routes(
@@ -616,7 +664,7 @@ def register_signin_routes(
         allow_insecure_http: Annotated[bool, Form()] = False,
         enabled: Annotated[bool, Form()] = False,
     ) -> Response:
-        site_url = site_url.strip().rstrip("/")
+        site_url = _strip_userinfo(site_url.strip().rstrip("/"))
         key_id = key_id.strip()
         form = {
             "site_url": site_url,
@@ -627,32 +675,58 @@ def register_signin_routes(
             "reuse_output": reuse_output.strip(),
         }
         try:
-            if not site_url:
-                raise SignInFormProblem("Enter the WordPress website address.")
-            if not key_id:
-                raise SignInFormProblem("Enter the key ID.")
-            with sessions.begin() as session:
+            # Validate the shape even for a disabled draft: an invalid value that
+            # reaches the runtime configuration breaks every web request.
+            parsed = urlsplit(site_url)
+            if parsed.scheme not in ("http", "https") or not parsed.netloc:
+                raise SignInFormProblem(
+                    "Enter the full website address, e.g. https://www.example.org."
+                )
+            if parsed.scheme == "http" and not allow_insecure_http:
+                raise SignInFormProblem(
+                    "The website address must use https://. Allowing insecure http is "
+                    "an advanced setting for local testing only."
+                )
+            if not KEY_ID_PATTERN.match(key_id):
+                raise SignInFormProblem(
+                    "The key ID may use only letters, digits, '.', '_' or '-' (at most 64)."
+                )
+            # Resolve the key and run the live handshake outside the write
+            # transaction: network checks must never hold SQLite's write lock.
+            with readers() as session:
                 repo = WordPressAuthRepository(session)
                 current = repo.current_version()
                 key_ref, new_secret, plaintext, source_label = resolve_form_key(
                     key.strip(), reuse_output.strip(), current, repo
                 )
-                if enabled:
-                    result = verify_handshake(
-                        site_url,
-                        key_id,
-                        plaintext,
-                        allow_insecure_http=allow_insecure_http,
-                        client_factory=active_client_factory(),
-                        redact_values=redaction_values(plaintext),
+                if current is not None and current.enabled and not enabled:
+                    raise SignInFormProblem(
+                        "WordPress sign-in is currently enabled; use the disable panel "
+                        "below so the local-password lockout guard is checked."
                     )
-                    if not result.ok:
+            warning = None
+            if enabled:
+                result = verify_handshake(
+                    site_url,
+                    key_id,
+                    plaintext,
+                    allow_insecure_http=allow_insecure_http,
+                    client_factory=active_client_factory(),
+                    redact_values=redaction_values(plaintext),
+                )
+                if not result.ok:
+                    raise SignInFormProblem(f"WordPress sign-in was not enabled: {result.message}")
+                with readers() as session:
+                    if _wp_admins_all_disabled(session, result.wp_admins):
                         raise SignInFormProblem(
-                            f"WordPress sign-in was not enabled: {result.message}"
+                            "WordPress sign-in was not enabled: every WordPress user with "
+                            "the Georg admin role matches a disabled Georg account, so no "
+                            "administrator could sign in. Enable the account or grant the "
+                            "role to another website user first."
                         )
-                    warning = result.warning
-                else:
-                    warning = None
+                warning = result.warning
+            with sessions.begin() as session:
+                repo = WordPressAuthRepository(session)
                 version = repo.save(
                     enabled=enabled,
                     site_url=site_url,
@@ -733,15 +807,30 @@ def register_signin_routes(
                         )
                     users.set_password(user.id, hash_password(local_password))
                     local_password_set = True
-                version = repo.save(
-                    enabled=False,
-                    site_url=current.site_url,
-                    key_id=current.key_id,
-                    key_ref=current.key_ref,
-                    allow_insecure_http=current.allow_insecure_http,
-                    source="ui",
-                    created_by=user.id,
-                )
+                try:
+                    version = repo.save(
+                        enabled=False,
+                        site_url=current.site_url,
+                        key_id=current.key_id,
+                        key_ref=current.key_ref,
+                        allow_insecure_http=current.allow_insecure_http,
+                        source="ui",
+                        created_by=user.id,
+                    )
+                except ConfigError:
+                    # The stored key must never block recovery: if it cannot be
+                    # decrypted, disable without carrying it forward (it shows as
+                    # missing and can be re-entered later).
+                    version = repo.save(
+                        enabled=False,
+                        site_url=current.site_url,
+                        key_id=current.key_id,
+                        key_ref=current.key_ref,
+                        allow_insecure_http=current.allow_insecure_http,
+                        source="ui",
+                        created_by=user.id,
+                        preserve_secrets=False,
+                    )
                 audit(
                     session,
                     user,
@@ -802,6 +891,12 @@ def register_signin_routes(
                 )
                 if not result.ok:
                     raise SignInFormProblem(f"Cannot restore v{target.number}: {result.message}")
+                with readers() as session:
+                    if _wp_admins_all_disabled(session, result.wp_admins):
+                        raise SignInFormProblem(
+                            f"Cannot restore v{target.number}: every WordPress user with "
+                            "the Georg admin role matches a disabled Georg account."
+                        )
             with sessions.begin() as session:
                 repo = WordPressAuthRepository(session)
                 version = repo.restore(version_id, created_by=user.id)
