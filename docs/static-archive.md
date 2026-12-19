@@ -225,3 +225,96 @@ export default function LatestSermonCard() {
 The component fetches only the small public `latest.json` at page view time; the audio
 itself streams from the archive's immutable, content-addressed media URL when a visitor
 presses play. Nothing about the embed requires Georg to be running.
+
+## Importing legacy sermons
+
+When your church already has years of sermon audio — in the same bucket under a legacy
+prefix, or hosted on another site entirely — the **Import legacy sermons** wizard
+publishes them into the archive **without copying or re-uploading any audio**. Georg
+verifies each audio URL with a HEAD request, records its byte length and type, and
+renders archive pages and podcast feed entries that point at the original public
+location. The wizard is linked from the output's row under **Admin → Inputs & Outputs**
+and from the output's edit page. Everything below is done in the browser; there is no
+SSH and no hand-edited configuration at any step.
+
+### St. Paul walkthrough: legacy audio in the same R2 bucket
+
+This is the end-to-end path for a church whose existing sermon audio already lives in
+the same Cloudflare R2 bucket the archive will use, served by a legacy site such as
+`podcast.stpaulaustin.org`.
+
+1. **Configure the output** as in *Cloudflare R2* above: provider preset R2, a scoped
+   R2 API token, endpoint `https://<account_id>.r2.cloudflarestorage.com`, region
+   `auto`, a unique prefix such as `georg/` (required when the bucket already holds
+   legacy content), and the custom domain as **Base URL** with the Cloudflare rewrite
+   and `_meta/` block rules in place. Run **Test connection** and confirm it passes.
+2. **Set Legacy base URL** on the same form: the public HTTPS address the legacy audio
+   is served from, e.g. `https://podcast-files.example.org`. Georg never guesses this
+   from the archive's own base URL because legacy audio is often a different hostname.
+   Save; this does not rebuild or change anything public by itself.
+3. Open **Import legacy sermons**. Under *Browse a legacy prefix in this bucket*, enter
+   the legacy key prefix the audio lives under, e.g. `audio/`, and press
+   **List audio objects**. Georg performs a read-only listing — objects inside the
+   archive's own prefix never appear, and nothing is written or deleted outside the
+   archive boundary at any point. Large legacy trees are paginated fifty at a time.
+4. Each object becomes an editable row with its public URL already resolved. Fill in
+   the **service date** (required, `YYYY-MM-DD`) and **title** (required) for every row,
+   plus optional preacher, series, scripture, summary, and duration (`MM:SS`,
+   `HH:MM:SS`, or seconds). Duration is optional: when it is unknown, leave it blank
+   and the podcast feed simply omits the duration for that episode.
+5. Press **Verify & import selected rows**. Georg HEAD-verifies every selected URL —
+   it must answer HTTP 200 or 206 with a positive size and an audio content type.
+   Rows that fail are reported in place with their error, and **nothing is written for
+   any row** until every selected row verifies; fix or uncheck the failures and submit
+   again.
+6. A background job publishes the sermons and rebuilds the archive once. Imported
+   sermons appear on the archive browse pages, in search, and in `feed.xml` like any
+   other sermon — except their audio URLs still point at the legacy location, and the
+   audio bytes are never copied, read, or deleted.
+7. **Corrections**: the wizard lists already-imported sermons at the bottom of the same
+   page. Edit the metadata, check the row, and import again — the sermon is updated in
+   place (same page address, same feed entry), never duplicated, and the audio is never
+   touched.
+
+### Importing from another host with a CSV
+
+For audio served by a different host — for example a list exported from
+`podcast.stpaulaustin.org` — paste or upload a small CSV instead of browsing:
+
+```
+url,date,title,preacher,series,scripture,summary,duration
+https://podcast.stpaulaustin.org/audio/2015-03-01.mp3,2015-03-01,The Word Became Flesh,Rev. Smith,Lent,John 1:1-14,,32:45
+```
+
+`url`, `date`, and `title` are required; the rest are optional. Press **Preview rows**,
+edit anything in place, then verify and import exactly as above. Re-importing the same
+CSV later updates the same sermons rather than duplicating them.
+
+## Migrating podcast subscribers from a legacy feed
+
+When the archive is populated — including the imported legacy sermons — move existing
+podcast subscribers to the new feed without losing them:
+
+1. On the output's edit page, enable **Podcast feed migration mode** and save. The
+   archive feed at `{base_url}/feed.xml` now carries an `<itunes:new-feed-url>` element
+   pointing at itself. It can be left enabled harmlessly; some churches remove it after
+   migration settles.
+2. At the **legacy** feed address, serve an HTTP 301 redirect to the new feed URL.
+   Apple Podcasts and most major clients honor the 301 by updating subscriptions in
+   place; the `itunes:new-feed-url` tag covers clients that re-fetch the old URL
+   through intermediaries. Because legacy sermon audio keeps its original URLs in the
+   new feed, episodes subscribers already downloaded remain valid throughout.
+3. For a legacy site hosted behind Cloudflare (the common case for R2-adjacent sites):
+   in the Cloudflare dashboard for the legacy domain, create a **Redirect Rule** (Rules
+   → Redirect Rules) matching the legacy feed path, e.g.
+   `http.request.uri.path eq "/feed.xml"` (or `eq "/feed"` / `/rss` as appropriate) on
+   the legacy hostname, with a **static** redirect to the new feed URL,
+   e.g. `https://sermons.example.org/feed.xml`, status code **301**, preserving no
+   query string. Deploy the rule and verify with
+   `curl -I https://podcast.stpaulaustin.org/feed.xml` that the response is
+   `301 Moved Permanently` with a `Location` header pointing at the new feed.
+4. For a legacy site hosted on a conventional web server, configure the equivalent
+   permanent redirect in the server or site configuration (e.g. an Apache `Redirect 301`
+   or nginx `return 301`) from the legacy feed path to the new feed URL.
+5. Leave the redirect in place indefinitely — podcast clients check the old feed
+   address on their own schedules, some for months.

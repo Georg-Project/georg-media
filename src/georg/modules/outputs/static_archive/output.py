@@ -32,6 +32,7 @@ from georg.core.config import OutputConfig, resolve_secret
 from georg.core.errors import ConfigError, ModuleError
 from georg.core.types import ArtifactRef, ExternalRef, PublicationRequest
 from georg.modules.outputs.static_archive import render, search
+from georg.modules.outputs.static_archive.importing import is_audio_key
 from georg.modules.outputs.static_archive.options import StaticArchiveOptions
 from georg.modules.outputs.static_archive.storage import (
     Invalidator,
@@ -39,6 +40,7 @@ from georg.modules.outputs.static_archive.storage import (
     ScopedObjectStore,
     default_invalidator,
     default_store,
+    is_managed_archive_key,
 )
 from georg.modules.outputs.static_archive.theme import theme_css
 
@@ -151,6 +153,15 @@ class ExternalSermonImport:
     duration_ms: int | None = None
     key: str | None = None
     """Informational provenance key; never written or deleted by the module."""
+
+
+@dataclass(frozen=True)
+class LegacyAudioObject:
+    """One audio object outside the managed write boundary (ADR 0007 §3.3)."""
+
+    key: str
+    size: int | None
+    """Byte length from HEAD, or None when the object could not be probed."""
 
 
 def _allocate_group_slugs(
@@ -539,6 +550,83 @@ class StaticArchiveOutput:
         if written:
             self._build_site(states)
         return refs
+
+    # ----- legacy import browsing (ADR 0007 §3.3) --------------------------
+
+    def _is_legacy_key(self, key: str) -> bool:
+        """Whether `key` is outside Georg's managed write boundary and listable."""
+        if self.options.prefix and key.startswith(self.options.prefix):
+            return False
+        return bool(self.options.prefix) or not is_managed_archive_key(key)
+
+    def list_legacy_audio(
+        self, legacy_prefix: str, *, offset: int = 0, limit: int = 50
+    ) -> tuple[list[LegacyAudioObject], int]:
+        """One page of audio objects under a legacy prefix, plus the total count.
+
+        Read-only LIST/HEAD of individual objects outside the managed write
+        boundary — never a write. Keys inside the configured prefix (or inside
+        the managed keyspace for a prefixless archive) are excluded even when
+        the legacy prefix overlaps them.
+        """
+        cleaned = legacy_prefix.strip().strip("/")
+        if not cleaned:
+            raise ModuleError(f"{self.name}: a legacy key prefix is required")
+        if any(segment in ("", ".", "..") for segment in cleaned.split("/")):
+            raise ModuleError(f"{self.name}: malformed legacy key prefix {legacy_prefix!r}")
+        keys = sorted(
+            key
+            for key in self._store.list_keys(cleaned)
+            if not key.endswith("/") and is_audio_key(key) and self._is_legacy_key(key)
+        )
+        total = len(keys)
+        page: list[LegacyAudioObject] = []
+        for key in keys[offset : offset + limit]:
+            head = self._store.head(key)
+            page.append(LegacyAudioObject(key=key, size=head.size if head else None))
+        return page, total
+
+    def imported_legacy_sermons(self) -> list[dict[str, Any]]:
+        """Published schema-v2 external-audio states, shaped for re-import editing."""
+        church = render.slugify(self.options.church_name, max_length=40)
+        target = render.slugify(self.name, max_length=40)
+        prefix = f"georg:{church}:legacy-import:"
+        suffix = f":{target}"
+        rows: list[dict[str, Any]] = []
+        for state in self._scan_states():
+            audio = state.get("audio") or {}
+            if (
+                state.get("schema") != STATE_SCHEMA_EXTERNAL
+                or state.get("state") != "published"
+                or not audio.get("external")
+            ):
+                continue
+            publication_key = str(state.get("publication_key") or "")
+            legacy_id = publication_key
+            if publication_key.startswith(prefix) and publication_key.endswith(suffix):
+                legacy_id = publication_key[len(prefix) : -len(suffix)]
+            meta = state.get("metadata") or {}
+            rows.append(
+                {
+                    "legacy_id": legacy_id,
+                    "key": audio.get("key"),
+                    "url": audio.get("url"),
+                    "size": audio.get("size"),
+                    "mime": audio.get("mime"),
+                    "duration_ms": audio.get("duration_ms"),
+                    "service_date": state.get("service_date"),
+                    "title": meta.get("title"),
+                    "preacher": meta.get("preacher"),
+                    "series": meta.get("series"),
+                    "scripture": "; ".join(meta.get("scripture") or ()) or None,
+                    "summary": state.get("summary"),
+                    "page_url": render.sermon_url(self.options, str(state.get("canonical_path")))
+                    if state.get("canonical_path")
+                    else None,
+                }
+            )
+        rows.sort(key=lambda row: (str(row.get("service_date") or ""), str(row["legacy_id"])))
+        return rows
 
     # ----- site generation -------------------------------------------------
 

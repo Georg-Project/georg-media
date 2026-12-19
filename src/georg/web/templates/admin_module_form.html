@@ -163,6 +163,11 @@
 </form>
 
 {% if mode == "edit" and module_type == "static_archive" %}
+<p>
+  <a href="/admin/inputs-outputs/outputs/{{ name }}/import-legacy" class="button small">Import legacy sermons</a>
+  <span class="hint">Publish sermons whose audio already exists at a public URL —
+  in this bucket under a legacy prefix or on another host — without copying any audio.</span>
+</p>
 <form method="post" action="/admin/inputs-outputs/{{ module_id }}/rebuild">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
   <p>

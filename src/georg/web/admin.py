@@ -49,6 +49,7 @@ from georg.web.auth import (
     hash_password,
     verify_password,
 )
+from georg.web.import_legacy import register_import_routes
 from georg.web.modules_admin import register_module_routes
 from georg.web.settings_view import (
     editable_settings,
@@ -850,6 +851,18 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
         apply_database_settings=apply_database_settings,
         run_check=run_check,
         has_check=has_check,
+        queue=deps.queue,
+    )
+
+    register_import_routes(
+        app,
+        config=config,
+        sessions=sessions,
+        readers=readers,
+        admin_user=admin_user,
+        render=render,
+        redirect=redirect,
+        flash=flash,
         queue=deps.queue,
     )
 

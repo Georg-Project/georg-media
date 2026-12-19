@@ -24,11 +24,13 @@ from georg.pipeline.registry import Processors, build_processors
 from georg.pipeline.retention import CLEANUP, cleanup, maybe_enqueue_cleanup
 from georg.pipeline.service import (
     DISCOVER,
+    IMPORT_LEGACY,
     PROCESS,
     PUBLISH,
     REBUILD_OUTPUT,
     RENDER,
     discover,
+    import_legacy_sermons,
     process_service,
     publish_sermon,
     rebuild_output,
@@ -47,6 +49,7 @@ JOB_LABELS: dict[str, str] = {
     RENDER: "Audio rendering",
     PUBLISH: "Publishing",
     REBUILD_OUTPUT: "Archive rebuild",
+    IMPORT_LEGACY: "Legacy sermon import",
 }
 
 
@@ -109,6 +112,12 @@ class Worker:
         self.handlers: dict[str, Callable[[dict[str, Any]], object]] = {
             REBUILD_OUTPUT: lambda payload: rebuild_output(
                 self.config, self.sessions, str(payload["output"])
+            ),
+            IMPORT_LEGACY: lambda payload: import_legacy_sermons(
+                self.config,
+                self.sessions,
+                str(payload["output"]),
+                payload.get("items") or (),
             ),
             DISCOVER: self._discover,
             CLEANUP: lambda _: cleanup(self.config, self.sessions, self.queue),
