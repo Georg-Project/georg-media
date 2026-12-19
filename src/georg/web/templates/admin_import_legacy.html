@@ -1,0 +1,146 @@
+{% extends "base.html" %}
+{% block title %}Import legacy sermons{% endblock %}
+{% block content %}
+<p class="hint"><a href="/admin/inputs-outputs">&larr; Back to Inputs &amp; Outputs</a></p>
+<h1>Import legacy sermons: <code>{{ output_name }}</code></h1>
+
+<div class="hint archive-copy">
+  <p>Import sermons whose audio <strong>already exists</strong> at a public URL — in this
+  same bucket under a legacy prefix, or on another host entirely. Georg never uploads,
+  copies, reads, or deletes the audio bytes: it verifies each URL with a HEAD request,
+  records the byte length and audio type, and publishes archive pages and podcast feed
+  entries pointing at the original location. Re-running an import with edited metadata
+  updates the sermons in place without duplicating them.</p>
+</div>
+
+<section aria-labelledby="s-browse">
+  <h2 id="s-browse">1. Browse a legacy prefix in this bucket</h2>
+  {% if legacy_base_missing %}
+  <p class="flash error" role="alert">
+    <strong>Legacy base URL is not configured.</strong> Same-bucket imports need the
+    public base URL of the legacy audio (e.g. <code>https://podcast-files.example.org</code>).
+    Set <em>Legacy base URL</em> on the
+    <a href="/admin/inputs-outputs">output's configuration</a> first, or use the CSV
+    mode below for audio hosted elsewhere.
+  </p>
+  {% endif %}
+  <form method="get" action="/admin/inputs-outputs/outputs/{{ output_name }}/import-legacy">
+    <p>
+      <label for="f-prefix">Legacy key prefix</label>
+      <input id="f-prefix" type="text" name="prefix" value="{{ prefix }}" size="30"
+             placeholder="audio/">
+      <button type="submit" class="small">List audio objects</button>
+    </p>
+    <p class="hint">Read-only listing of audio files outside Georg's managed archive
+    keyspace. Objects under the archive's own prefix never appear here.</p>
+  </form>
+  {% if browse_error %}<p class="flash error" role="alert">{{ browse_error }}</p>{% endif %}
+  {% if prefix and browse_total %}
+  <p class="hint">{{ browse_total }} audio object(s) under <code>{{ prefix }}</code>;
+  page {{ page }} of {{ (browse_total / page_size) | round(0, 'ceil') | int }}.
+  {% if page > 1 %}
+  <a href="/admin/inputs-outputs/outputs/{{ output_name }}/import-legacy?prefix={{ prefix | urlencode }}&amp;page={{ page - 1 }}">&larr; previous</a>
+  {% endif %}
+  {% if page * page_size < browse_total %}
+  <a href="/admin/inputs-outputs/outputs/{{ output_name }}/import-legacy?prefix={{ prefix | urlencode }}&amp;page={{ page + 1 }}">next &rarr;</a>
+  {% endif %}
+  </p>
+  {% elif prefix and not browse_error %}
+  <p class="hint">No audio objects found under <code>{{ prefix }}</code>.</p>
+  {% endif %}
+</section>
+
+<section aria-labelledby="s-csv">
+  <h2 id="s-csv">2. Or paste / upload a CSV of audio URLs</h2>
+  <p class="hint">For audio on another host (e.g. exported from a legacy podcast site).
+  Columns: <code>url,date,title,preacher,series,scripture,summary,duration</code> —
+  the first three are required. Dates as <code>YYYY-MM-DD</code>, duration as
+  <code>MM:SS</code>, <code>HH:MM:SS</code>, or seconds (optional).</p>
+  <form method="post" enctype="multipart/form-data"
+        action="/admin/inputs-outputs/outputs/{{ output_name }}/import-legacy">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="action" value="preview_csv">
+    <p>
+      <textarea name="csv_text" rows="5" cols="80"
+        placeholder="url,date,title,preacher,series,scripture,summary,duration"></textarea>
+    </p>
+    <p>
+      <input type="file" name="csv_file" accept=".csv,text/csv">
+      <button type="submit" class="small">Preview rows</button>
+    </p>
+  </form>
+  {% if csv_error %}<p class="flash error" role="alert">{{ csv_error }}</p>{% endif %}
+</section>
+
+{% if rows %}
+<section aria-labelledby="s-commit">
+  <h2 id="s-commit">3. Review, edit, verify &amp; import</h2>
+  <p class="hint">Every included row is HEAD-verified before anything is written:
+  the URL must answer HTTP 200 or 206 with a positive size and an audio content type.
+  Rows that fail are reported here and nothing is written for them — or for any row —
+  until every included row verifies. Already-imported sermons are unchecked by default;
+  check one to re-import it with edited metadata.</p>
+  <form method="post" action="/admin/inputs-outputs/outputs/{{ output_name }}/import-legacy">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="action" value="commit">
+    {% for row in rows %}
+    <fieldset class="import-row{% if row.error %} import-row-error{% endif %}">
+      <legend>
+        <label>
+          <input type="checkbox" name="row_include" value="{{ loop.index0 }}"{% if row.include %} checked{% endif %}>
+          {% if row.source == "imported" %}Already imported: {% endif %}{{ row.title or row.legacy_id or "(untitled row)" }}
+        </label>
+        {% if row.page_url %}<a href="{{ row.page_url }}" class="small">archive page</a>{% endif %}
+        {% if row.key %}<code class="hint">{{ row.key }}</code>{% endif %}
+        {% if row.size %}<span class="hint">{{ (row.size / 1048576) | round(1) }} MB</span>{% endif %}
+      </legend>
+      {% if row.error %}<p class="flash error" role="alert">{{ row.error }}</p>{% endif %}
+      <input type="hidden" name="row_legacy_id" value="{{ row.legacy_id }}">
+      <input type="hidden" name="row_key" value="{{ row.key }}">
+      <table class="settings">
+        <tbody>
+          <tr>
+            <th scope="row"><label for="row-url-{{ loop.index0 }}">Audio URL</label></th>
+            <td><input id="row-url-{{ loop.index0 }}" type="text" name="row_url" value="{{ row.url }}" size="60"></td>
+          </tr>
+          <tr>
+            <th scope="row"><label for="row-date-{{ loop.index0 }}">Service date *</label></th>
+            <td><input id="row-date-{{ loop.index0 }}" type="text" name="row_date" value="{{ row.date }}" size="12" placeholder="YYYY-MM-DD"></td>
+          </tr>
+          <tr>
+            <th scope="row"><label for="row-title-{{ loop.index0 }}">Title *</label></th>
+            <td><input id="row-title-{{ loop.index0 }}" type="text" name="row_title" value="{{ row.title }}" size="50"></td>
+          </tr>
+          <tr>
+            <th scope="row"><label for="row-preacher-{{ loop.index0 }}">Preacher</label></th>
+            <td><input id="row-preacher-{{ loop.index0 }}" type="text" name="row_preacher" value="{{ row.preacher }}" size="40"></td>
+          </tr>
+          <tr>
+            <th scope="row"><label for="row-series-{{ loop.index0 }}">Series</label></th>
+            <td><input id="row-series-{{ loop.index0 }}" type="text" name="row_series" value="{{ row.series }}" size="40"></td>
+          </tr>
+          <tr>
+            <th scope="row"><label for="row-scripture-{{ loop.index0 }}">Scripture</label></th>
+            <td><input id="row-scripture-{{ loop.index0 }}" type="text" name="row_scripture" value="{{ row.scripture }}" size="40" placeholder="John 1:1-14; Psalm 23"></td>
+          </tr>
+          <tr>
+            <th scope="row"><label for="row-summary-{{ loop.index0 }}">Summary</label></th>
+            <td><input id="row-summary-{{ loop.index0 }}" type="text" name="row_summary" value="{{ row.summary }}" size="60"></td>
+          </tr>
+          <tr>
+            <th scope="row"><label for="row-duration-{{ loop.index0 }}">Duration</label></th>
+            <td><input id="row-duration-{{ loop.index0 }}" type="text" name="row_duration" value="{{ row.duration }}" size="10" placeholder="32:45">
+            <span class="hint">MM:SS, HH:MM:SS, or seconds; optional</span></td>
+          </tr>
+        </tbody>
+      </table>
+    </fieldset>
+    {% endfor %}
+    <p><button type="submit">Verify &amp; import selected rows</button></p>
+  </form>
+</section>
+{% else %}
+<p class="hint">No rows yet. Browse a legacy prefix or preview a CSV above; sermons you
+have already imported also appear here for editing.</p>
+{% endif %}
+{% endblock %}

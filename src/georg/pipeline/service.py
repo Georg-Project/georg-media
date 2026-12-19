@@ -103,6 +103,10 @@ REBUILD_OUTPUT = "rebuild_output"
 """Lightweight output-maintenance job kind (ADR 0006 §7): regenerates an output's
 public shell from its own published state, without re-uploading unchanged media."""
 
+IMPORT_LEGACY = "import_legacy_sermons"
+"""Legacy sermon import job kind (ADR 0007 §3.3): writes schema-v2 external-audio
+publication states for verified legacy sermons and triggers one archive rebuild."""
+
 
 def discover(
     config: GeorgConfig,
@@ -864,4 +868,70 @@ def rebuild_output(
     if not callable(rebuild):
         raise ModuleError(f"output {output_name!r} does not support rebuild")
     rebuild()
+    return output_name
+
+
+def import_legacy_sermons(
+    config: GeorgConfig,
+    sessions: sessionmaker[Session],
+    output_name: str,
+    items: Sequence[Mapping[str, object]],
+) -> str:
+    """Run the additive `import_external_sermons()` capability of one static archive.
+
+    `items` are JSON-shaped rows committed by the admin import wizard after HEAD
+    verification. The module re-validates every row before writing anything, so a
+    malformed or unsafe row fails the whole batch with zero partial writes.
+    """
+    from georg.modules.outputs.static_archive import (
+        ExternalSermonImport,
+        StaticArchiveOutput,
+    )
+
+    with sessions() as session:
+        _require_active(session)
+    target_config = next((c for c in config.outputs if c.name == output_name), None)
+    if target_config is None:
+        raise ModuleError(f"no output named {output_name!r}")
+    resolver = make_secret_resolver(sessions)
+    output = build_output(
+        target_config,
+        timezone=config.timezone,
+        resolver=resolver,
+        data_dir=config.data_dir,
+    )
+    if not isinstance(output, StaticArchiveOutput):
+        raise ModuleError(f"output {output_name!r} does not support legacy import")
+    parsed: list[ExternalSermonImport] = []
+    for raw in items:
+        try:
+            size = int(str(raw["size"]))
+            scripture_raw = raw.get("scripture")
+            scripture: tuple[str, ...] = ()
+            if isinstance(scripture_raw, (list, tuple)):
+                scripture = tuple(str(s) for s in scripture_raw)
+            duration_raw = raw.get("duration_ms")
+            parsed.append(
+                ExternalSermonImport(
+                    legacy_id=str(raw["legacy_id"]),
+                    service_date=date.fromisoformat(str(raw["service_date"])),
+                    title=str(raw["title"]),
+                    url=str(raw["url"]),
+                    size=size,
+                    mime=str(raw["mime"]),
+                    preacher=str(raw["preacher"]) if raw.get("preacher") else None,
+                    series=str(raw["series"]) if raw.get("series") else None,
+                    scripture=scripture,
+                    summary=str(raw["summary"]) if raw.get("summary") else None,
+                    duration_ms=int(str(duration_raw)) if duration_raw is not None else None,
+                    key=str(raw["key"]) if raw.get("key") else None,
+                )
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ModuleError(
+                f"output {output_name!r}: malformed legacy import row: {exc}",
+                retryable=False,
+            ) from exc
+    output.import_external_sermons(parsed)
+    log.info("output %s: imported %d legacy sermon(s)", output_name, len(parsed))
     return output_name

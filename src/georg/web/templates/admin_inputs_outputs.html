@@ -49,6 +49,9 @@
       <td>
         <a href="/admin/inputs-outputs/{{ m.id }}/edit" class="small">Edit</a>
         <a href="/admin/inputs-outputs/{{ m.id }}/history" class="small">History</a>
+        {% if kind == "output" and m.module_type == "static_archive" %}
+        <a href="/admin/inputs-outputs/outputs/{{ m.name }}/import-legacy" class="small">Import legacy sermons</a>
+        {% endif %}
         <form method="post" action="/admin/inputs-outputs/{{ m.id }}/toggle" class="inline">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <button type="submit" class="small">{{ "Disable" if m.enabled else "Enable" }}</button>
