@@ -67,7 +67,7 @@ done
 for repo in "$REGISTRY" ghcr.io/xanc/georg; do
     docker images --no-trunc --format '{{.ID}} {{.Repository}}:{{.Tag}}' "$repo" 2>/dev/null \
         | while read -r id ref; do
-            case "$ref" in ""|*":<none>"|"$NEW_IMAGE") continue ;; esac
+            case "$ref" in ""|*":<none>") continue ;; esac
             case " $keep_ids " in *" $id "*) continue ;; esac
             docker rmi "$ref" || true
         done
