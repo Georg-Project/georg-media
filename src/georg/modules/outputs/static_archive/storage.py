@@ -173,7 +173,7 @@ def default_store(
     config = Config(**config_options) if config_options else None
     client = boto3.client(
         "s3",
-        region_name=region or ("auto" if provider == "r2" else None),
+        region_name="auto" if provider == "r2" else region,
         endpoint_url=endpoint_url,
         aws_access_key_id=access_key_id if auth_mode == "access_key" else None,
         aws_secret_access_key=secret_access_key if auth_mode == "access_key" else None,

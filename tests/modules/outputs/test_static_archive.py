@@ -993,6 +993,12 @@ def test_default_store_provider_client_construction(monkeypatch: pytest.MonkeyPa
 
     r2 = build(provider="r2", endpoint_url="https://account.r2.cloudflarestorage.com")
     assert r2["region_name"] == "auto"
+    retained_r2_region = build(
+        provider="r2",
+        region="eu-west-1",
+        endpoint_url="https://account.r2.cloudflarestorage.com",
+    )
+    assert retained_r2_region["region_name"] == "auto"
     assert r2["endpoint_url"] == "https://account.r2.cloudflarestorage.com"
     assert r2["config"].request_checksum_calculation == "when_required"
     assert r2["config"].response_checksum_validation == "when_required"
