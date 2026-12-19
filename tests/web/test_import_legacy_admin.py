@@ -2,6 +2,7 @@
 """Admin UI tests for the legacy sermon import wizard (ADR 0007 PR 4): browse,
 CSV preview, HEAD-verified commit, idempotent re-import, RBAC and CSRF."""
 
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -515,10 +516,10 @@ def test_distinct_batches_both_enqueue(env: tuple[Any, ...]) -> None:
     assert second.status_code == 303
     jobs = [j for j in JobQueue(engine).list() if j.kind == IMPORT_LEGACY]
     assert len(jobs) == 2
-    # An identical resubmission is still deduplicated.
+    # An identical resubmission of the latest batch is still deduplicated.
     third = client.post(
         "/admin/inputs-outputs/outputs/archive/import-legacy",
-        data=_commit_rows([_happy_row()], token),
+        data=_commit_rows([_happy_row(title="A different batch")], token),
         follow_redirects=False,
     )
     assert third.status_code == 303
@@ -591,3 +592,70 @@ def test_csv_blank_url_rows_are_kept_for_editing(env: tuple[Any, ...]) -> None:
     assert resp.status_code == 200
     assert 'value="Has Url"' in resp.text
     assert 'value="Missing Url"' in resp.text
+
+
+def test_blank_url_csv_rows_rekeyed_by_url_at_commit(env: tuple[Any, ...]) -> None:
+    """Two blank-URL rows that turn out to be different recordings must not collide."""
+    client, engine, _cfg, store, heads = env
+    _create(env)
+    url_a = "https://old.example.org/recording-a.mp3"
+    heads[url_a] = (200, GOOD_HEADERS)
+    token = _wizard_token(client)
+    # Simulate what the preview produces for a blank-URL row: a csv-row placeholder id.
+    page = client.post(
+        "/admin/inputs-outputs/outputs/archive/import-legacy",
+        data={
+            "csrf_token": token,
+            "action": "preview_csv",
+            "csv_text": "url,date,title\n,2015-03-08,Missing Url\n",
+        },
+    )
+    assert page.status_code == 200
+    match = re.search(r'name="row_legacy_id" value="([^"]+)"', page.text)
+    assert match is not None
+    placeholder = match.group(1)
+    assert placeholder.startswith("csv-row-")
+    # Commit with a URL filled in: the placeholder must be rekeyed from the URL.
+    rows = [
+        _happy_row(legacy_id=placeholder, key="", url=url_a, date="2015-03-08", title="Missing Url")
+    ]
+    resp = client.post(
+        "/admin/inputs-outputs/outputs/archive/import-legacy",
+        data=_commit_rows(rows, token),
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303, resp.text[:1500]
+    jobs = [j for j in JobQueue(engine).list() if j.kind == IMPORT_LEGACY]
+    assert len(jobs) == 1
+    final_id = jobs[0].payload["items"][0]["legacy_id"]
+    assert not final_id.startswith("csv-row-")
+    assert store.objects == {}
+
+
+def test_restore_batch_after_distinct_edit_is_not_deduped(env: tuple[Any, ...]) -> None:
+    """With batches A then B queued, resubmitting A is a restore, not a duplicate."""
+    client, engine, _cfg, _store, heads = env
+    _create(env)
+    url = "https://podcast-files.example.org/audio/2015/first.mp3"
+    heads[url] = (200, GOOD_HEADERS)
+    token = _wizard_token(client)
+    for title in ("Original Title", "Edited Title", "Original Title"):
+        resp = client.post(
+            "/admin/inputs-outputs/outputs/archive/import-legacy",
+            data=_commit_rows([_happy_row(title=title)], token),
+            follow_redirects=False,
+        )
+        assert resp.status_code == 303
+    jobs = [j for j in JobQueue(engine).list() if j.kind == IMPORT_LEGACY]
+    # All three enqueue: the third batch restores the original after the edit.
+    assert len(jobs) == 3
+    assert jobs[-1].payload["items"][0]["title"] == "Original Title"
+    # But resubmitting the latest batch verbatim is still deduplicated.
+    resp = client.post(
+        "/admin/inputs-outputs/outputs/archive/import-legacy",
+        data=_commit_rows([_happy_row(title="Original Title")], token),
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    jobs = [j for j in JobQueue(engine).list() if j.kind == IMPORT_LEGACY]
+    assert len(jobs) == 3

@@ -333,9 +333,15 @@ def register_import_routes(
                         errors[index] = result
                     continue
                 size, mime = result
+                legacy_id = row["legacy_id"]
+                if legacy_id.startswith("csv-row-"):
+                    # Placeholder id of a CSV row previewed without a URL: rekey it
+                    # from the URL the admin entered, so the id only ever collides
+                    # for rows that genuinely are the same recording.
+                    legacy_id = _csv_legacy_id(row["url"])
                 verified.append(
                     {
-                        "legacy_id": row["legacy_id"],
+                        "legacy_id": legacy_id,
                         "service_date": row["date"],
                         "title": row["title"],
                         "url": row["url"],
@@ -359,13 +365,17 @@ def register_import_routes(
                 status_code=400,
             )
         payload = {"output": name, "items": verified}
-        # Dedupe only an identical resubmission: a distinct batch must import too.
-        # Import jobs are idempotent per sermon, so batches for one output running
-        # in sequence never duplicate or lose sermons.
-        duplicate = any(
-            job.kind == IMPORT_LEGACY and job.payload == payload
+        # Dedupe a resubmission of the latest queued batch only. Comparing against
+        # older batches would drop legitimate restores: with batches A then B queued,
+        # a third batch identical to A is a restore that must run after B, not a
+        # duplicate. Import jobs are idempotent per sermon, so distinct batches for
+        # one output running in sequence never duplicate or lose sermons.
+        queued_imports = [
+            job
             for job in queue.list(status="queued")
-        )
+            if job.kind == IMPORT_LEGACY and job.payload.get("output") == name
+        ]
+        duplicate = bool(queued_imports) and queued_imports[-1].payload == payload
         job_id: int | None = None if duplicate else queue.enqueue(IMPORT_LEGACY, payload)
         with sessions.begin() as session:
             AuditRepository(session).add(
