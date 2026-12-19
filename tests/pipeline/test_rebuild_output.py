@@ -102,3 +102,18 @@ def test_output_assets_survive_retention_cleanup(tmp_path: Path, engine: Engine)
 
     cleanup(config, session_factory(engine), JobQueue(engine))
     assert asset_path.is_file()
+
+
+def test_rebuild_refused_when_frozen(tmp_path: Path, engine: Engine) -> None:
+    """After export the instance is frozen: rebuild jobs must not rewrite the archive."""
+    from georg.core.errors import ModuleError
+    from georg.db.engine import session_factory
+    from georg.db.repositories import IdentityRepository
+    from georg.pipeline.service import rebuild_output
+
+    config = _config(tmp_path)
+    sessions = session_factory(engine)
+    with sessions.begin() as s:
+        IdentityRepository(s).set_state("frozen")
+    with pytest.raises(ModuleError, match="frozen"):
+        rebuild_output(config, sessions, "archive")

@@ -848,6 +848,8 @@ def rebuild_output(
     S3 publication objects), so no sermons are reprocessed and no unchanged media
     is re-uploaded.
     """
+    with sessions() as session:
+        _require_active(session)  # a frozen or paused instance never rewrites the archive
     target_config = next((c for c in config.outputs if c.name == output_name), None)
     if target_config is None:
         raise ModuleError(f"no output named {output_name!r}")
