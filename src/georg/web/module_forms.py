@@ -473,6 +473,9 @@ def apply_asset_uploads(
         key = f"{spec.name}_asset"
         if form.get(f"clear_asset_{spec.name}"):
             options.pop(key, None)
+            # A carried-forward server-side path (TOML import) would otherwise
+            # resurrect the image the admin just cleared.
+            options.pop(f"{spec.name}_path", None)
             continue
         data = files.get(spec.name)
         if data:

@@ -575,6 +575,64 @@ def test_toml_imported_logo_path_preserved_on_edit(
     assert ver.options["logo_path"] == "/srv/branding/logo.png"
 
 
+def test_clear_logo_drops_carried_forward_path(
+    tmp_path: Path, engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Clearing the logo must not let a carried-forward TOML logo_path resurrect it."""
+    monkeypatch.setenv(SECRETS_KEY_ENV, generate_key())
+    cfg = GeorgConfig.model_validate(
+        {
+            "instance": "test",
+            "data_dir": tmp_path / "data",
+            "inputs": [],
+            "processors": {
+                k: {"type": "unused"}
+                for k in ("classifier", "detector", "transcriber", "formatter", "metadata")
+            },
+            "outputs": [
+                {
+                    "name": "archive",
+                    "type": "static_archive",
+                    "renditions": ["sermon"],
+                    "options": {
+                        "bucket": "b",
+                        "region": "us-east-1",
+                        "base_url": "https://sermons.example.org",
+                        "church_name": "Grace",
+                        "archive_title": "Sermons",
+                        "accent": "#354f8c",
+                        "logo_path": "/srv/branding/logo.png",
+                    },
+                }
+            ],
+        }
+    )
+    sessions = session_factory(engine)
+    with sessions.begin() as s:
+        UserRepository(s).add("root", hash_password(PASSWORD), "admin")
+    app = create_app(
+        cfg,
+        engine,
+        secret_key="test-session-secret",
+        store=LocalStore(tmp_path / "artifacts"),
+        queue=JobQueue(engine),
+    )
+    with TestClient(app) as client:
+        _login(client, "root")
+        mod = _module(engine)
+        page = client.get(f"/admin/inputs-outputs/{mod.id}/edit")
+        fields = _archive_form(_csrf(page.text))
+        fields["clear_asset_logo"] = "1"
+        resp = client.post(
+            f"/admin/inputs-outputs/{mod.id}/edit", data=fields, follow_redirects=False
+        )
+        assert resp.status_code == 303, resp.text[:2000]
+    with session_factory(engine)() as s:
+        ver = ModuleConfigRepository(s).current_version(mod.id)
+    assert "logo_asset" not in ver.options
+    assert "logo_path" not in ver.options
+
+
 def test_nullable_choice_defaults_to_unset(env: tuple[TestClient, Engine, GeorgConfig]) -> None:
     client, engine, _ = env
     _login(client, "root")
