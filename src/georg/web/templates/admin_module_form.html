@@ -95,6 +95,9 @@
           </select>
           {% elif spec.kind == "choice" %}
           <select id="f-{{ spec.name }}" name="opt_{{ spec.name }}">
+            {% if spec.nullable %}
+            <option value=""{% if item.value in (none, "") %} selected{% endif %}>(default)</option>
+            {% endif %}
             {% for c in spec.choices %}
             <option value="{{ c }}"{% if item.value == c %} selected{% endif %}>{{ c }}</option>
             {% endfor %}

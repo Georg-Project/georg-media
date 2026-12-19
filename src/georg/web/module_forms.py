@@ -367,6 +367,12 @@ def parse_form_options(
         else:
             options[spec.name] = raw
 
+    # Server-only hidden fields never come from the browser, but an existing stored
+    # value (e.g. a TOML-imported path) is carried forward rather than silently dropped.
+    for field in HIDDEN_FIELDS.get(module_type, frozenset()):
+        if field in existing and field not in options:
+            options[field] = existing[field]
+
     # Validate with the module's Pydantic options model (dummy non-empty value for placeholders).
     to_validate = dict(options)
     for field in MODULE_SECRET_FIELDS.get(module_type, ()):
