@@ -705,6 +705,7 @@ def test_cli_disable_wordpress_takes_effect_live_and_status_hides_keys(
 
     monkeypatch.setenv(SECRETS_KEY_ENV, generate_key())
     config_path = _wordpress_toml(tmp_path)
+    monkeypatch.setenv("GEORG_CONFIG", str(config_path))
     config = load_config(config_path)
     db_path = database_path(config.data_dir)
     db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -720,7 +721,7 @@ def test_cli_disable_wordpress_takes_effect_live_and_status_hides_keys(
                 in response.headers["content-security-policy"]
             )
 
-            assert main(["auth", "status", "--config", str(config_path)]) == 0
+            assert main(["auth", "status"]) == 0
             status_out = capsys.readouterr().out
             assert "wordpress sign-in: enabled" in status_out
             assert "site_url: https://www.example.org" in status_out
@@ -730,13 +731,23 @@ def test_cli_disable_wordpress_takes_effect_live_and_status_hides_keys(
             assert "local password-capable admins: 0" in status_out
             assert SECRET not in status_out
 
-            assert main(["auth", "disable-wordpress", "--config", str(config_path)]) == 0
+            state = _state(test_client)
+            assert _callback(test_client, state).status_code == 303
+            assert test_client.get("/", follow_redirects=False).status_code == 200
+
+            # Break-glass recovery must work even when the database-stored key can no
+            # longer be decrypted (for example after losing the secrets key).
+            monkeypatch.setenv(SECRETS_KEY_ENV, generate_key())
+            assert main(["auth", "disable-wordpress"]) == 0
             captured = capsys.readouterr()
             assert "WordPress sign-in disabled (version 2)" in captured.out
+            assert "could not be decrypted" in captured.err
             assert "no active admin has a local password" in captured.err
             assert "georg user add <username> --role admin" in captured.err
             assert "georg auth local-admin-link <username>" in captured.err
             assert SECRET not in captured.out + captured.err
+
+            assert test_client.get("/", follow_redirects=False).status_code == 303
 
             response = test_client.get("/login", follow_redirects=False)
             assert response.status_code == 200
@@ -748,6 +759,7 @@ def test_cli_disable_wordpress_takes_effect_live_and_status_hides_keys(
         with session_factory(engine)() as session:
             current = WordPressAuthRepository(session).current_version()
             assert current is not None and not current.enabled and current.source == "cli"
+            assert current.secrets_ciphertext is None
             audits = list(session.query(AuditLog).filter_by(action="wordpress_auth.disable"))
             assert len(audits) == 1
             assert audits[0].detail["via"] == "cli"
