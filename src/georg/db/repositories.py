@@ -148,6 +148,12 @@ class UserRepository:
         stmt = select(func.count()).where(User.role == "admin", User.disabled_at.is_(None))
         return int(self.session.scalar(stmt) or 0)
 
+    def active_local_admin_count(self) -> int:
+        stmt = select(func.count()).where(
+            User.role == "admin", User.disabled_at.is_(None), User.password_hash != ""
+        )
+        return int(self.session.scalar(stmt) or 0)
+
     def set_role(self, user_id: int, role: str) -> User:
         _check_role(role)
         user = self.get(user_id)

@@ -240,16 +240,16 @@ def test_assemble_config_and_fingerprint_include_wordpress_auth(tmp_path: Path) 
     disabled = assemble_config(cfg, {}, [], WordPressAuthSnapshot(version_id=None))
     assert disabled.wordpress_auth is None
 
-    # Until PR 2 activates the hook, normal config loading neither seeds nor applies
-    # WordPress auth database state; TOML remains authoritative.
-    inactive_sessions = _db(tmp_path, "inactive.sqlite3")
-    effective, _ = load_effective_config(cfg, inactive_sessions, seed=True)
+    # PR 2 activates the hook: normal config loading seeds and applies WordPress
+    # auth database state, replacing TOML after the one-time import.
+    active_sessions = _db(tmp_path, "active.sqlite3")
+    effective, _ = load_effective_config(cfg, active_sessions, seed=True)
     assert effective.wordpress_auth is not None
     assert effective.wordpress_auth.enabled is True
     assert effective.wordpress_auth.key == "env:WP_AUTH_KEY"
-    assert effective.wordpress_auth.version_id is None
-    with inactive_sessions() as session:
-        assert WordPressAuthRepository(session).seeded_at() is None
+    assert effective.wordpress_auth.version_id == 1
+    with active_sessions() as session:
+        assert WordPressAuthRepository(session).seeded_at() is not None
 
     sessions = _db(tmp_path)
     seedless_cfg = _config(tmp_path)

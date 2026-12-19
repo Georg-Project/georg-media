@@ -16,9 +16,12 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 
-from georg.core.config import GeorgConfig
-from georg.db.engine import session_factory
+from georg.core.config import GeorgConfig, load_config
+from georg.core.secrets import SECRETS_KEY_ENV, generate_key
+from georg.db import create_engine, upgrade
+from georg.db.engine import database_path, session_factory
 from georg.db.repositories import UserRepository
+from georg.db.wordpress_auth_store import WordPressAuthRepository
 from georg.web import create_app
 from georg.web.app import _csp_origin
 from georg.web.auth import CurrentUser, hash_password
@@ -483,3 +486,284 @@ def test_account_page_is_gone(client: TestClient) -> None:
     settings = client.get("/admin/settings")
     assert settings.status_code == 200
     assert 'href="/account"' not in settings.text
+
+
+def test_dynamic_csp_form_action_reloads_without_rebuilding_app(
+    engine: Engine, tmp_path: Path
+) -> None:
+    config = _wp_config(tmp_path)
+    assert config.wordpress_auth is not None
+    config = config.model_copy(
+        update={"wordpress_auth": config.wordpress_auth.model_copy(update={"enabled": False})}
+    )
+    app = create_app(config, engine, secret_key="test-secret")
+    with TestClient(app) as test_client:
+        response = test_client.get("/healthz")
+        csp = response.headers["content-security-policy"]
+        assert "form-action 'self'" in csp
+        assert "https://www.example.org" not in csp
+
+        sessions = session_factory(engine)
+        with sessions.begin() as session:
+            repo = WordPressAuthRepository(session)
+            current = repo.current_version()
+            assert current is not None
+            repo.save(
+                enabled=True,
+                site_url="https://one.example.org",
+                key_id=current.key_id,
+                key_ref=current.key_ref,
+                allow_insecure_http=current.allow_insecure_http,
+            )
+        response = test_client.get("/healthz")
+        assert (
+            "form-action 'self' https://one.example.org"
+            in response.headers["content-security-policy"]
+        )
+
+        with sessions.begin() as session:
+            repo = WordPressAuthRepository(session)
+            current = repo.current_version()
+            assert current is not None
+            repo.save(
+                enabled=True,
+                site_url="https://two.example.org",
+                key_id=current.key_id,
+                key_ref=current.key_ref,
+                allow_insecure_http=current.allow_insecure_http,
+            )
+        response = test_client.get("/healthz")
+        csp = response.headers["content-security-policy"]
+        assert "form-action 'self' https://two.example.org" in csp
+        assert "https://one.example.org" not in csp
+
+        with sessions.begin() as session:
+            repo = WordPressAuthRepository(session)
+            current = repo.current_version()
+            assert current is not None
+            repo.save(
+                enabled=False,
+                site_url=current.site_url,
+                key_id=current.key_id,
+                key_ref=current.key_ref,
+                allow_insecure_http=current.allow_insecure_http,
+            )
+        response = test_client.get("/healthz")
+        csp = response.headers["content-security-policy"]
+        assert "form-action 'self'" in csp
+        assert "https://two.example.org" not in csp
+
+
+def test_db_encrypted_key_supports_sign_in_out_role_refresh_and_admin_flags(
+    engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(SECRETS_KEY_ENV, generate_key())
+    app = create_app(_wp_config(tmp_path), engine, secret_key="test-secret")
+    with TestClient(app) as test_client:
+        assert test_client.get("/healthz").status_code == 200
+        with session_factory(engine)() as session:
+            current = WordPressAuthRepository(session).current_version()
+            assert current is not None
+            assert current.key_ref == "dbsecret:"
+            assert current.secrets_ciphertext is not None
+            assert SECRET.encode() not in current.secrets_ciphertext
+
+        state = _state(test_client)
+        assert _callback(test_client, state).status_code == 303
+        with session_factory(engine)() as session:
+            current = WordPressAuthRepository(session).current_version()
+            assert current is not None and current.last_worked_at is not None
+
+        class FakeResponse:
+            def __init__(self, payload: dict[str, object]) -> None:
+                self.status_code = 200
+                self.payload = payload
+
+            def json(self) -> dict[str, object]:
+                return self.payload
+
+            def raise_for_status(self) -> None:
+                pass
+
+        calls: list[str] = []
+
+        class FakeClient:
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                pass
+
+            def __enter__(self) -> "FakeClient":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                pass
+
+            def get(self, url: str) -> FakeResponse:
+                calls.append(url)
+                if url.endswith("/georg/v1/users/7/role"):
+                    return FakeResponse({"georg_role": "admin"})
+                if url.endswith("/georg/v1/users"):
+                    return FakeResponse({"users": [{"id": 7, "potential_admin": True}]})
+                raise AssertionError(url)
+
+        import httpx
+
+        monkeypatch.setattr(httpx, "Client", FakeClient)
+        import georg.web.app as web_app
+
+        real_time = time.time
+        monkeypatch.setattr(web_app.time, "time", lambda: real_time() + 3700)
+        assert test_client.get("/", follow_redirects=False).status_code == 200
+        with session_factory(engine)() as session:
+            user = UserRepository(session).by_external_id("7")
+            assert user is not None and user.role == "admin"
+
+        users_page = test_client.get("/admin/users")
+        assert users_page.status_code == 200
+        assert "website admin, can give themselves Georg admin" in users_page.text
+        assert any(url.endswith("/georg/v1/users") for url in calls)
+
+        token = re.search(r'name="csrf_token" value="([^"]+)"', test_client.get("/").text)
+        assert token
+        response = test_client.post(
+            "/logout", data={"csrf_token": token.group(1)}, follow_redirects=False
+        )
+        assert response.status_code == 303
+        from urllib.parse import parse_qs, urlsplit
+
+        assertion = parse_qs(urlsplit(response.headers["location"]).query)["assertion"][0]
+        payload = verify_sign_out_assertion(assertion, key_id="test-key", secret=SECRET)
+        assert payload["wp_user_id"] == 7
+
+
+def test_last_worked_at_is_pinned_to_assertion_version(
+    client: TestClient, engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert client.get("/healthz").status_code == 200
+    sessions = session_factory(engine)
+    with sessions() as session:
+        first = WordPressAuthRepository(session).current_version()
+        assert first is not None
+        first_id = first.id
+
+    import georg.web.app as web_app
+
+    real_verify = web_app.verify_assertion
+
+    def verify_and_change_config(*args: object, **kwargs: object) -> object:
+        parsed = real_verify(*args, **kwargs)
+        with sessions.begin() as session:
+            repo = WordPressAuthRepository(session)
+            current = repo.current_version()
+            assert current is not None and current.id == first_id
+            repo.save(
+                enabled=True,
+                site_url="https://newer.example.org",
+                key_id=current.key_id,
+                key_ref=current.key_ref,
+                allow_insecure_http=current.allow_insecure_http,
+            )
+        return parsed
+
+    monkeypatch.setattr(web_app, "verify_assertion", verify_and_change_config)
+    state = _state(client)
+    assert _callback(client, state).status_code == 303
+    with sessions() as session:
+        versions = list(WordPressAuthRepository(session).versions())
+        assert len(versions) == 2
+        newer, older = versions
+        assert older.id == first_id and older.last_worked_at is not None
+        assert newer.id != first_id and newer.last_worked_at is None
+
+
+def _wordpress_toml(tmp_path: Path) -> Path:
+    path = tmp_path / "georg.toml"
+    root = tmp_path / "drive"
+    root.mkdir(exist_ok=True)
+    processors = "\n".join(
+        f'[processors.{k}]\ntype = "unused"'
+        for k in ("classifier", "detector", "transcriber", "formatter", "metadata")
+    )
+    path.write_text(
+        f'instance = "test"\ndata_dir = "{tmp_path / "data"}"\n'
+        f'[[inputs]]\nname = "drive"\ntype = "local_folder"\n'
+        f'[inputs.options]\nroot = "{root}"\n\n{processors}\n'
+        "[wordpress_auth]\n"
+        "enabled = true\n"
+        'site_url = "https://www.example.org"\n'
+        'key_id = "test-key"\n'
+        f'key = "{SECRET}"\n'
+        "allow_insecure_http = true\n"
+    )
+    return path
+
+
+def test_cli_disable_wordpress_takes_effect_live_and_status_hides_keys(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from georg.cli import main
+    from georg.db.models import AuditLog
+
+    monkeypatch.setenv(SECRETS_KEY_ENV, generate_key())
+    config_path = _wordpress_toml(tmp_path)
+    monkeypatch.setenv("GEORG_CONFIG", str(config_path))
+    config = load_config(config_path)
+    db_path = database_path(config.data_dir)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    upgrade(db_path)
+    engine = create_engine(db_path)
+    try:
+        app = create_app(config, engine, secret_key="test-secret")
+        with TestClient(app) as test_client:
+            response = test_client.get("/login", follow_redirects=False)
+            assert response.status_code == 303
+            assert (
+                "form-action 'self' https://www.example.org"
+                in response.headers["content-security-policy"]
+            )
+
+            assert main(["auth", "status"]) == 0
+            status_out = capsys.readouterr().out
+            assert "wordpress sign-in: enabled" in status_out
+            assert "site_url: https://www.example.org" in status_out
+            assert "key_id: test-key" in status_out
+            assert "version: 1" in status_out
+            assert "last_worked_at: never" in status_out
+            assert "local password-capable admins: 0" in status_out
+            assert SECRET not in status_out
+
+            state = _state(test_client)
+            assert _callback(test_client, state).status_code == 303
+            assert test_client.get("/", follow_redirects=False).status_code == 200
+
+            # Break-glass recovery must work even when the database-stored key can no
+            # longer be decrypted (for example after losing the secrets key).
+            monkeypatch.setenv(SECRETS_KEY_ENV, generate_key())
+            assert main(["auth", "disable-wordpress"]) == 0
+            captured = capsys.readouterr()
+            assert "WordPress sign-in disabled (version 2)" in captured.out
+            assert "could not be decrypted" in captured.err
+            assert "no active admin has a local password" in captured.err
+            assert "georg user add <username> --role admin" in captured.err
+            assert "georg auth local-admin-link <username>" in captured.err
+            assert SECRET not in captured.out + captured.err
+
+            assert test_client.get("/", follow_redirects=False).status_code == 303
+
+            response = test_client.get("/login", follow_redirects=False)
+            assert response.status_code == 200
+            assert "Wrong username or password" not in response.text
+            csp = response.headers["content-security-policy"]
+            assert "form-action 'self'" in csp
+            assert "https://www.example.org" not in csp
+
+        with session_factory(engine)() as session:
+            current = WordPressAuthRepository(session).current_version()
+            assert current is not None and not current.enabled and current.source == "cli"
+            assert current.secrets_ciphertext is None
+            audits = list(session.query(AuditLog).filter_by(action="wordpress_auth.disable"))
+            assert len(audits) == 1
+            assert audits[0].detail["via"] == "cli"
+            assert SECRET not in repr(audits[0].detail)
+            assert SECRET not in (audits[0].target or "")
+    finally:
+        engine.dispose()

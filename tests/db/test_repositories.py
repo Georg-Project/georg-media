@@ -397,3 +397,23 @@ def test_preacher_suggestions_prefer_approved_then_published(
     with sessions() as s:
         names = SermonRepository(s).preacher_suggestions(date(2026, 11, 1), recent_days=90)
     assert names.recent == ["Approved", "Published", "Current Only"] and names.others == []
+
+
+def test_active_local_admin_count_requires_usable_password(
+    sessions: sessionmaker[Session],
+) -> None:
+    from georg.db.types import utcnow
+
+    with sessions.begin() as s:
+        repo = UserRepository(s)
+        local = repo.add("local-admin", "argon2-hash", "admin")
+        external = repo.sync_external("7", "wp-admin", "admin", display_name="WP Admin", email=None)
+        disabled = repo.add("disabled-admin", "argon2-hash", "admin")
+        repo.set_disabled(disabled.id, utcnow())
+        assert repo.active_admin_count() == 2
+        assert repo.active_local_admin_count() == 1
+        assert external.password_hash == ""
+        repo.set_password(external.id, "argon2-hash")
+        assert repo.active_local_admin_count() == 2
+        repo.set_disabled(local.id, utcnow())
+        assert repo.active_local_admin_count() == 1

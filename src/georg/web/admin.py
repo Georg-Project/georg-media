@@ -28,14 +28,9 @@ from georg import __version__
 from georg.core.checks import CheckResult, ConnectionCheck
 from georg.core.config import GeorgConfig
 from georg.core.errors import ConfigError
-from georg.core.settings import apply_overrides, assemble_config, replace_config, value_at
+from georg.core.settings import apply_overrides, assemble_config, value_at
 from georg.db.models import USER_ROLES
-from georg.db.module_store import (
-    active_module_snapshots,
-    load_effective_config,
-    make_secret_resolver,
-    save_module_version,
-)
+from georg.db.module_store import active_module_snapshots, make_secret_resolver, save_module_version
 from georg.db.repositories import (
     AuditRepository,
     ModuleConfigRepository,
@@ -83,6 +78,7 @@ class AdminDeps:
     render: Callable[..., HTMLResponse]
     redirect: Callable[[str], Response]
     flash: Callable[..., None]
+    reload_config: Callable[[], None]
 
 
 class FormProblem(Exception):
@@ -343,10 +339,9 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
 
             import httpx
 
-            from georg.core.config import resolve_secret
             from georg.modules.outputs.wordpress_signing import GeorgSigner, decode_secret
 
-            secret = decode_secret(resolve_secret(auth.key))
+            secret = decode_secret(make_secret_resolver(readers)(auth.key))
             base = auth.site_url.rstrip("/")
             rest_path = urlsplit(base).path.rstrip("/") + "/wp-json"
             signer = GeorgSigner(auth.key_id, secret, rest_path=rest_path)
@@ -607,8 +602,7 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
 
     def apply_database_settings() -> dict[str, Any]:
         """Refresh the shared runtime config from file + DB; returns the override rows."""
-        effective, _ = load_effective_config(file_config, sessions)
-        replace_config(config, effective)
+        deps.reload_config()
         return load_overrides()
 
     def settings_page(
