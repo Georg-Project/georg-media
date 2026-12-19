@@ -601,11 +601,14 @@ class StaticArchiveOutput:
             return {}
         if not isinstance(manifest, dict):
             return {}
-        if manifest.get("schema") != BUILD_SCHEMA or not isinstance(manifest.get("objects"), dict):
+        objects = manifest.get("objects")
+        if manifest.get("schema") != BUILD_SCHEMA or not isinstance(objects, dict):
             return {}
         generator = manifest.get("generator")
         if generator is not None and generator != GENERATOR_MARKER:
             return {}
+        if generator is None and (not objects or not isinstance(manifest.get("built_at"), str)):
+            return {}  # markerless manifests are accepted only for legacy completed builds
         return manifest
 
     def _read_build_manifest(self) -> dict[str, Any]:
@@ -615,7 +618,7 @@ class StaticArchiveOutput:
         """Foreign boundary objects when no valid build manifest proves Georg ownership."""
         build_key = self._key("_meta/build.json")
         raw_build = self._store.get(build_key)
-        if self._parse_build_manifest(raw_build) is not None:
+        if self._parse_build_manifest(raw_build):
             return [], [], True
 
         collisions: list[str] = []

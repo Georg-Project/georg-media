@@ -1198,6 +1198,17 @@ def test_first_publish_refuses_foreign_boundary_objects_without_writes(
     assert store.objects[foreign_key] == b"legacy bytes"
 
 
+def test_markerless_empty_build_manifest_does_not_prove_ownership(tmp_path: Path) -> None:
+    forged_manifest = json.dumps({"schema": 1, "built_at": NOW.isoformat(), "objects": {}}).encode()
+    store = FakeS3(objects={"_meta/build.json": forged_manifest, "index.html": b"legacy"})
+    output = make_output(store)
+
+    with pytest.raises(ModuleError, match="will not overwrite or delete files it did not create"):
+        output.publish(make_request(tmp_path))
+    assert store.puts == []
+    assert store.objects["index.html"] == b"legacy"
+
+
 def test_empty_prefix_refuses_preexisting_foreign_bucket_objects(tmp_path: Path) -> None:
     store = FakeS3(objects={"audio/legacy-sermon.mp3": b"legacy audio"})
     output = make_output(store)
