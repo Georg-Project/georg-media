@@ -38,11 +38,11 @@ from georg.core.config import GeorgConfig
 from georg.core.errors import GeorgError
 from georg.db.engine import create_engine, database_path, session_factory
 from georg.db.migrate import current_revision, scripts, upgrade
-from georg.db.models import Job, Publication, Sermon, Service, StageRun
+from georg.db.models import Job, ModuleConfig, Publication, Sermon, Service, StageRun
 from georg.db.repositories import AuditRepository, IdentityRepository
 from georg.jobs.queue import JobQueue
 from georg.pipeline.registry import build_output
-from georg.pipeline.service import PROCESS, PUBLISH
+from georg.pipeline.service import PROCESS, PUBLISH, REBUILD_OUTPUT
 from georg.storage.local import LocalStore
 
 log = logging.getLogger(__name__)
@@ -560,6 +560,39 @@ def _rederive_jobs(session: Session, queue: JobQueue) -> int:
     return len(pending) + len(unprocessed)
 
 
+def _requeue_archive_rebuilds(session: Session, queue: JobQueue, config: GeorgConfig) -> int:
+    """Re-enqueue a convergent rebuild for every enabled static_archive output.
+
+    Branding edits made while the instance was paused produced rebuild jobs the
+    worker refused (a frozen instance never rewrites the archive), so the queue
+    alone cannot be trusted to carry them across `georg resume`. The rebuild is
+    additive and re-uploads no audio, so running it once per activation is cheap.
+    """
+    names = {c.name for c in config.outputs if c.type == "static_archive"}
+    names |= set(
+        session.scalars(
+            select(ModuleConfig.name).where(
+                ModuleConfig.kind == "output",
+                ModuleConfig.module_type == "static_archive",
+                ModuleConfig.enabled.is_(True),
+                ModuleConfig.deleted_at.is_(None),
+            )
+        ).all()
+    )
+    queued = {
+        str(job.payload.get("output"))
+        for job in session.scalars(
+            select(Job).where(Job.kind == REBUILD_OUTPUT, Job.status == "queued")
+        ).all()
+    }
+    missing = names - queued
+    for name in sorted(missing):
+        session.add(
+            Job(kind=REBUILD_OUTPUT, payload={"output": name}, max_attempts=queue.max_attempts)
+        )
+    return len(missing)
+
+
 def resume(
     config: GeorgConfig,
     sessions: sessionmaker[Session],
@@ -621,6 +654,7 @@ def resume(
         IdentityRepository(session).set_state("active")
         if queue is not None:
             enqueued = _rederive_jobs(session, queue)
+            enqueued += _requeue_archive_rebuilds(session, queue, config)
     if enqueued:
         log.info("re-derived %d pending job(s)", enqueued)
     report.resumed = True

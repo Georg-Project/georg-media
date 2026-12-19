@@ -366,3 +366,33 @@ def test_output_assets_roundtrip(tmp_path: Path) -> None:
     dst2 = tmp_path / "dst2" / "data"
     with pytest.raises(GeorgError, match=r"corrupt or missing|checksum"):
         import_bundle(make_config(dst2, tmp_path / "dst2" / "recordings"), bundle2)
+
+
+def test_resume_requeues_archive_rebuilds(exported) -> None:
+    """Branding edits made while paused die in the worker; resume re-enqueues
+    a convergent rebuild for each enabled static_archive output."""
+    from georg.core.config import OutputConfig
+
+    bundle = exported.tmp_path / "reexported.georg"
+    export_bundle(exported.config, exported.engine, database_path(exported.config.data_dir), bundle)
+    dst = exported.tmp_path / "moved" / "georg-data"
+    new_config = make_config(dst, exported.tmp_path / "new" / "recordings")
+    new_config = new_config.model_copy(
+        update={
+            "outputs": (*new_config.outputs, OutputConfig(name="archive", type="static_archive"))
+        }
+    )
+    import_bundle(new_config, bundle)
+
+    engine = create_engine(database_path(dst))
+    try:
+        sessions = session_factory(engine)
+        new_queue = JobQueue(engine)
+        target = FakeTarget(existing=ExternalRef(target="website", external_id="post-1"))
+        report = resume(new_config, sessions, queue=new_queue, targets={"website": target})
+        assert report.resumed
+        with sessions() as s:
+            rebuilds = [j for j in s.scalars(select(Job)) if j.kind == "rebuild_output"]
+        assert [j.payload for j in rebuilds] == [{"output": "archive"}]
+    finally:
+        engine.dispose()
