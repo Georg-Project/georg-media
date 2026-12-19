@@ -21,7 +21,7 @@
 <p class="hint">Server-only settings stay read-only because they belong to this host or its
   deployment: the data directory and database, <code>idle_shutdown_command</code>, AWS details,
   secrets, and connection endpoints/credentials. WordPress sign-in is managed in
-  <a href="/admin/sign-in">Sign-in settings</a>.</p>
+  {% if user.is_admin %}<a href="/admin/sign-in">Sign-in settings</a>{% else %}Sign-in settings (admins only){% endif %}.</p>
 {% if error %}<p class="flash error" role="alert">{{ error }}</p>{% endif %}
 
 <section aria-labelledby="s-editable">

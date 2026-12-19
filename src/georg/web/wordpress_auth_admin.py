@@ -95,7 +95,12 @@ def verify_handshake(
             result.wp_admins,
         )
 
-    site = urlsplit(site_url)
+    try:
+        site = urlsplit(site_url)
+    except ValueError:
+        return finish(
+            HandshakeResult(False, "Enter the full website address, e.g. https://www.example.org.")
+        )
     if site.scheme == "http" and not allow_insecure_http:
         return finish(
             HandshakeResult(
@@ -135,10 +140,15 @@ def verify_handshake(
             HandshakeResult(False, f"Could not connect to {base}: {exc.__class__.__name__}.")
         )
 
+    def _json_dict(response: httpx.Response) -> dict[str, Any]:
+        try:
+            data = response.json()
+        except ValueError:
+            return {}
+        return data if isinstance(data, dict) else {}
+
     if users_response.status_code == 404:
-        code = None
-        with contextlib.suppress(ValueError):
-            code = users_response.json().get("code")
+        code = _json_dict(users_response).get("code")
         if code == "rest_no_route":
             return finish(
                 HandshakeResult(
@@ -155,9 +165,7 @@ def verify_handshake(
             )
         )
     if users_response.status_code in (401, 403):
-        detail = ""
-        with contextlib.suppress(ValueError):
-            detail = str(users_response.json().get("message") or "")
+        detail = str(_json_dict(users_response).get("message") or "")
         hint = detail if "clock" in detail.lower() or "time" in detail.lower() else ""
         message = (
             "The website rejected the signing key or key ID. Check that the key ID "
@@ -185,10 +193,8 @@ def verify_handshake(
                 "georg-bridge users endpoint.",
             )
         )
-    try:
-        users = users_response.json().get("users", [])
-    except ValueError:
-        users = []
+    raw_users = _json_dict(users_response).get("users", [])
+    users = raw_users if isinstance(raw_users, list) else []
     wp_admins = tuple(u for u in users if isinstance(u, dict) and u.get("georg_role") == "admin")
     if not wp_admins:
         return finish(
@@ -237,10 +243,7 @@ def verify_handshake(
     try:
         with client_factory(timeout=CHECK_TIMEOUT_S, auth=signer) as client:
             probe = client.get(base + f"/wp-json/georg/v1/sermons/{PROBE_KEY}/status")
-        try:
-            version = probe.json().get("version")
-        except ValueError:
-            version = None
+        version = _json_dict(probe).get("version")
         if isinstance(version, str):
             bridge_version = version
             parsed = _version_tuple(version)
@@ -539,8 +542,23 @@ def register_signin_routes(
         reuse_output: str,
         current: Any,
         repo: WordPressAuthRepository,
+        *,
+        require_storage: bool = True,
     ) -> tuple[str | None, str | None, str, str]:
         """(key_ref for save, new secret plaintext or None, plaintext for testing, source label)."""
+        if key_input:
+            if key_input.startswith(SECRET_PREFIX):
+                return key_input, None, resolve_secret(key_input), "env"
+            try:
+                decode_secret(key_input)
+            except ValueError as exc:
+                raise SignInFormProblem(f"The signing key is not valid: {exc}") from None
+            if require_storage and load_secret_box() is None:
+                raise SignInFormProblem(
+                    f"Saving a key in Georg requires {SECRETS_KEY_ENV} on the server; "
+                    "use an env:NAME reference instead."
+                )
+            return DB_SECRET_PLACEHOLDER, key_input, key_input, "database"
         if reuse_output:
             output_cfg = next((o for o in config.outputs if o.name == reuse_output), None)
             if output_cfg is None or output_cfg.type != "wordpress":
@@ -578,19 +596,6 @@ def register_signin_routes(
                 if isinstance(stored_key, str) and stored_key:
                     return DB_SECRET_PLACEHOLDER, stored_key, stored_key, "database"
                 raise SignInFormProblem(f"Output {reuse_output!r} has no saved key to reuse.")
-        if key_input:
-            if key_input.startswith(SECRET_PREFIX):
-                return key_input, None, resolve_secret(key_input), "env"
-            try:
-                decode_secret(key_input)
-            except ValueError as exc:
-                raise SignInFormProblem(f"The signing key is not valid: {exc}") from None
-            if load_secret_box() is None:
-                raise SignInFormProblem(
-                    f"Saving a key in Georg requires {SECRETS_KEY_ENV} on the server; "
-                    "use an env:NAME reference instead."
-                )
-            return DB_SECRET_PLACEHOLDER, key_input, key_input, "database"
         if current is None or not current.key_ref:
             raise SignInFormProblem(
                 "Enter the bridge signing key, an env:NAME reference, or reuse an output's key."
@@ -641,12 +646,16 @@ def register_signin_routes(
             current = repo.current_version()
             try:
                 _, _, plaintext, _ = resolve_form_key(
-                    key.strip(), reuse_output.strip(), current, repo
+                    key.strip(),
+                    reuse_output.strip(),
+                    current,
+                    repo,
+                    require_storage=False,
                 )
                 result = run_check_with_audit(
                     request,
                     user,
-                    site_url=site_url.strip(),
+                    site_url=_strip_userinfo(site_url.strip().rstrip("/")),
                     key_id=key_id.strip(),
                     plaintext=plaintext,
                     allow_insecure_http=allow_insecure_http,
@@ -922,6 +931,18 @@ def register_signin_routes(
                         )
             with sessions.begin() as session:
                 repo = WordPressAuthRepository(session)
+                live_current = repo.current_version()
+                if (
+                    live_current is not None
+                    and live_current.enabled
+                    and not target_enabled
+                    and UserRepository(session).active_local_admin_count() == 0
+                ):
+                    raise SignInFormProblem(
+                        f"Cannot restore v{target.number}: it disables WordPress sign-in but no "
+                        "local password admin exists. Set a local password in the "
+                        "disable panel first."
+                    )
                 version = repo.restore(version_id, created_by=user.id)
                 audit(
                     session,
