@@ -1,0 +1,814 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Offline deterministic tests for the static_archive output (ADR 0006 PR 1)."""
+
+import hashlib
+import json
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from georg.core.config import OutputConfig
+from georg.core.contracts import OutputTarget
+from georg.core.errors import ConfigError, ModuleError
+from georg.core.types import ArtifactRef, PublicationRequest, SermonMetadata
+from georg.modules.outputs.static_archive import StaticArchiveOutput
+from georg.modules.outputs.static_archive.options import (
+    StaticArchiveOptions,
+    contrast_ratio,
+    theme_warnings,
+)
+
+NOW = datetime(2026, 11, 2, 12, 0, 0, tzinfo=UTC)
+
+
+class PutError(Exception):
+    pass
+
+
+@dataclass
+class FakeS3:
+    """In-memory S3-compatible object store with failure injection."""
+
+    objects: dict[str, bytes] = field(default_factory=dict)
+    cache_control: dict[str, str] = field(default_factory=dict)
+    hashes: dict[str, str] = field(default_factory=dict)
+    puts: list[str] = field(default_factory=list)
+    deletes: list[str] = field(default_factory=list)
+    fail_on_put: int | None = None
+    _put_count: int = 0
+
+    def put(self, key: str, data: bytes, *, content_type: str, cache_control: str) -> None:
+        self._put_count += 1
+        if self.fail_on_put is not None and self._put_count == self.fail_on_put:
+            self.fail_on_put = None  # fail once, then recover
+            raise PutError(f"injected failure on put {self._put_count}")
+        self.puts.append(key)
+        self.objects[key] = data
+        self.cache_control[key] = cache_control
+        self.hashes[key] = hashlib.sha256(data).hexdigest()
+
+    def get(self, key: str) -> bytes | None:
+        return self.objects.get(key)
+
+    def head(self, key: str) -> Any:
+        if key not in self.objects:
+            return None
+        from georg.modules.outputs.static_archive.storage import StoredObject
+
+        return StoredObject(key=key, size=len(self.objects[key]), sha256=self.hashes.get(key))
+
+    def list_keys(self, prefix: str) -> list[str]:
+        return sorted(k for k in self.objects if k.startswith(prefix))
+
+    def delete(self, key: str) -> None:
+        self.deletes.append(key)
+        self.objects.pop(key, None)
+        self.cache_control.pop(key, None)
+        self.hashes.pop(key, None)
+
+
+@dataclass
+class FakeInvalidator:
+    batches: list[tuple[str, list[str]]] = field(default_factory=list)
+
+    def create_invalidation(self, distribution_id: str, paths: list[str]) -> str:
+        self.batches.append((distribution_id, list(paths)))
+        return f"inv-{len(self.batches)}"
+
+
+def fixed_clock() -> datetime:
+    return NOW
+
+
+def make_output(
+    store: FakeS3,
+    invalidator: FakeInvalidator | None = None,
+    name: str = "archive",
+    **options: Any,
+) -> StaticArchiveOutput:
+    opts = {
+        "bucket": "sermons-bucket",
+        "region": "us-east-2",
+        "base_url": "https://sermons.example.org",
+        "church_name": "Example Church",
+        "archive_title": "Sermon Archive",
+        "accent": "#354f8c",
+        **options,
+    }
+    config = OutputConfig(
+        name=name, type="static_archive", options=opts, renditions=("sermon",), transcript=True
+    )
+    return StaticArchiveOutput(config, store=store, invalidator=invalidator, clock=fixed_clock)
+
+
+AUDIO = b"ID3\x04\x00\x00\x00\x00\x00\x00fake sermon audio bytes for tests"
+
+
+def make_request(
+    tmp_path: Path,
+    *,
+    key: str = "georg:test:service-1:archive",
+    audio: bytes = AUDIO,
+    title: str = "Great Expectations",
+    preacher: str = "Jane Doe",
+    transcript: str = "We read from the Gospel today.\n\nThe crowd listened.",
+    service_date: date = date(2026, 11, 1),
+    scripture: tuple[str, ...] = ("John 3:16-17",),
+    skip: frozenset[str] = frozenset(),
+) -> PublicationRequest:
+    path = tmp_path / f"sermon-{key.split(':')[-2]}.mp3"
+    path.write_bytes(audio)
+    artifact = ArtifactRef(
+        path=path,
+        sha256=hashlib.sha256(audio).hexdigest(),
+        size=len(audio),
+        mime="audio/mpeg",
+        duration_ms=1_800_000,
+    )
+    return PublicationRequest(
+        publication_key=key,
+        service_date=service_date,
+        metadata=SermonMetadata(
+            title=title,
+            preacher=preacher,
+            service_date=service_date,
+            scripture=scripture,
+            series="Advent",
+            summary="A sermon about hope.",
+        ),
+        transcript_markdown=transcript,
+        files={"sermon": artifact},
+        skip=skip,
+    )
+
+
+def publish_one(store: FakeS3, tmp_path: Path, **kwargs: Any) -> StaticArchiveOutput:
+    output = make_output(store, **kwargs)
+    output.publish(make_request(tmp_path))
+    return output
+
+
+def test_protocol_compliance(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    assert isinstance(output, OutputTarget)
+    assert output.renditions == frozenset({"sermon"})
+    assert output.wants_transcript is True
+
+
+def test_initial_publish(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    ref = output.publish(make_request(tmp_path))
+    assert ref.url is not None and ref.url.startswith("https://sermons.example.org/sermons/2026/")
+
+    keys = set(store.objects)
+    audio_rel = f"assets/media/{hashlib.sha256(AUDIO).hexdigest()}.mp3"
+    assert audio_rel in keys
+    assert store.cache_control[audio_rel] == "public, max-age=31536000, immutable"
+    assert "index.html" in keys
+    assert "feed.xml" in keys
+    assert "catalog.json" in keys
+    assert "sitemap.xml" in keys
+    assert "robots.txt" in keys
+    assert "search/index.json" in keys
+    assert "search/index.html" in keys
+    assert any(k.startswith("assets/theme/theme-") for k in keys)
+    assert any(k.startswith("assets/search/search-") and k.endswith(".js") for k in keys)
+    assert any(k.startswith("assets/search/") and k.endswith(".json") for k in keys)
+    assert "_meta/build.json" in keys
+
+    state_key = next(k for k in keys if k.startswith("_meta/publications/"))
+    state = json.loads(store.objects[state_key])
+    assert state["state"] == "published"
+    assert state["slug"].startswith("2026-11-01-great-expectations")
+    assert state["canonical_path"] == f"sermons/2026/{state['slug']}/"
+    assert state["audio"]["sha256"] == hashlib.sha256(AUDIO).hexdigest()
+    assert "approver" not in json.dumps(state)
+
+    page = store.objects[state["canonical_path"] + "index.html"].decode()
+    assert "Great Expectations" in page
+    assert "<audio" in page and "controls" in page
+    assert "John 3:16-17" in page
+    assert "We read from the Gospel today." in page
+    assert 'style="' not in page  # no inline styles
+
+
+def test_idempotent_republish(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    request = make_request(tmp_path)
+    output.publish(request)
+    snapshot = dict(store.objects)
+    audio_puts = [k for k in store.puts if k.startswith("assets/media/")]
+    assert len(audio_puts) == 1
+
+    output.publish(request)
+    assert dict(store.objects) == snapshot
+    audio_puts = [k for k in store.puts if k.startswith("assets/media/")]
+    assert len(audio_puts) == 1  # no duplicate immutable audio upload
+
+
+def test_crash_convergence(tmp_path: Path) -> None:
+    clean = FakeS3()
+    make_output(clean).publish(make_request(tmp_path))
+
+    for fail_at in (1, 2, 3, 5, 8):
+        crashed = FakeS3()
+        output = make_output(crashed)
+        crashed.fail_on_put = fail_at
+        with pytest.raises(PutError):
+            output.publish(make_request(tmp_path))
+        # Retry after the crash converges to the same final object set.
+        output.publish(make_request(tmp_path))
+        assert crashed.objects == clean.objects, f"fail_at={fail_at}"
+
+
+def test_metadata_update_stable_slug(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    first = output.publish(make_request(tmp_path))
+    audio_put_count = len([k for k in store.puts if k.startswith("assets/media/")])
+
+    updated = make_request(tmp_path, title="Completely Different Title")
+    second = output.publish(updated)
+    assert second.url == first.url  # stable slug survives title edits
+    assert len([k for k in store.puts if k.startswith("assets/media/")]) == audio_put_count
+
+    state_key = next(k for k in store.objects if k.startswith("_meta/publications/"))
+    state = json.loads(store.objects[state_key])
+    assert state["metadata"]["title"] == "Completely Different Title"
+    assert state["first_published_at"] == NOW.isoformat()
+
+
+def test_prefix_isolation(tmp_path: Path) -> None:
+    store = FakeS3()
+    inv_a, inv_b = FakeInvalidator(), FakeInvalidator()
+    out_a = make_output(
+        store,
+        inv_a,
+        prefix="church-a/",
+        cloudfront_distribution_id="DISTA",
+        name="arch-a",
+    )
+    out_b = make_output(
+        store,
+        inv_b,
+        prefix="church-b/",
+        cloudfront_distribution_id="DISTB",
+        name="arch-b",
+    )
+    out_a.publish(make_request(tmp_path, key="georg:test:service-1:arch-a"))
+    out_b.publish(make_request(tmp_path, key="georg:test:service-1:arch-b", title="Other"))
+
+    keys_a = {k for k in store.objects if k.startswith("church-a/")}
+    keys_b = {k for k in store.objects if k.startswith("church-b/")}
+    assert keys_a and keys_b
+    assert not keys_a & keys_b
+    unprefixed = {k for k in store.objects if not k.startswith(("church-a/", "church-b/"))}
+    assert not unprefixed
+
+    # Each output catalogs only its own publications.
+    catalog_a = json.loads(store.objects["church-a/catalog.json"])
+    catalog_b = json.loads(store.objects["church-b/catalog.json"])
+    assert len(catalog_a["sermons"]) == 1
+    assert len(catalog_b["sermons"]) == 1
+    assert catalog_a["sermons"][0]["title"] != catalog_b["sermons"][0]["title"]
+
+    # B's scan cannot see A's state objects.
+    states_b = out_b._scan_states()
+    assert all(s["publication_key"].endswith("arch-b") for s in states_b)
+
+    # Invalidations are distribution-scoped and never cross prefixes.
+    assert all(dist == "DISTA" for dist, _ in inv_a.batches)
+    assert all(dist == "DISTB" for dist, _ in inv_b.batches)
+
+
+def test_determinism(tmp_path: Path) -> None:
+    one, two = FakeS3(), FakeS3()
+    make_output(one).publish(make_request(tmp_path))
+    make_output(two).publish(make_request(tmp_path))
+    assert one.objects == two.objects
+
+
+def test_html_escaping_and_url_sanitization(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    hostile = make_request(
+        tmp_path,
+        title='<script>alert("xss")</script>',
+        preacher="<img src=x onerror=alert(1)>",
+        transcript=(
+            "Hello <script>alert(1)</script> world.\n\n"
+            "A [link](javascript:alert(1)) and [ok](https://example.org/x)."
+        ),
+        scripture=("<b>John</b> 3:16",),
+    )
+    output.publish(hostile)
+    page_key = next(k for k in store.objects if k.startswith("sermons/"))
+    page = store.objects[page_key].decode()
+    assert "<script>" not in page
+    assert "onerror" not in page.replace("onerror=", "") or "<img src=x" not in page
+    assert "&lt;script&gt;" in page
+    assert "javascript:alert" not in page  # unsafe link dropped entirely
+    assert 'href="https://example.org/x"' in page
+
+    catalog = json.loads(store.objects["catalog.json"])
+    assert catalog["sermons"][0]["title"] == '<script>alert("xss")</script>'  # JSON raw is fine
+
+
+def test_rebuild_without_audio(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(make_request(tmp_path))
+    snapshot = dict(store.objects)
+    store.puts.clear()
+
+    # Local audio file is gone (retention cleanup); rebuild must not need it.
+    for path in tmp_path.iterdir():
+        path.unlink()
+    output.rebuild()
+    assert not [k for k in store.puts if k.startswith("assets/media/")]
+    assert store.objects == snapshot
+
+
+def test_unpublish_tombstone(tmp_path: Path) -> None:
+    store = FakeS3()
+    invalidator = FakeInvalidator()
+    output = make_output(store, invalidator, cloudfront_distribution_id="DIST")
+    ref = output.publish(make_request(tmp_path))
+    assert ref.url
+
+    output.unpublish("georg:test:service-1:archive")
+
+    state_key = next(k for k in store.objects if k.startswith("_meta/publications/"))
+    state = json.loads(store.objects[state_key])
+    assert state["state"] == "withdrawn"
+    assert "transcript_markdown" not in state
+    assert "audio" not in state
+    assert state["slug"]  # stable key retained for a later re-publish
+
+    # Audio object deleted.
+    audio_rel = f"assets/media/{hashlib.sha256(AUDIO).hexdigest()}.mp3"
+    assert audio_rel not in store.objects
+
+    # Discovery files no longer mention the sermon.
+    catalog = json.loads(store.objects["catalog.json"])
+    assert catalog["sermons"] == []
+    feed = store.objects["feed.xml"].decode()
+    assert "Great Expectations" not in feed
+    manifest = json.loads(store.objects["search/index.json"])
+    assert manifest["documents"] == 0
+    home = store.objects["index.html"].decode()
+    assert "Great Expectations" not in home
+
+    # The sermon page is now a noindex tombstone.
+    page = store.objects[state["canonical_path"] + "index.html"].decode()
+    assert "no longer available" in page
+    assert "noindex" in page
+    assert "<audio" not in page
+
+    # find_existing still resolves both published and tombstoned keys.
+    assert output.find_existing("georg:test:service-1:archive") is not None
+
+    # Idempotent retry.
+    output.unpublish("georg:test:service-1:archive")
+
+    # Re-publish reuses the same stable URL.
+    again = output.publish(make_request(tmp_path))
+    assert again.url == ref.url
+    state = json.loads(store.objects[state_key])
+    assert state["state"] == "published"
+
+
+def test_unpublish_unknown_key(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    with pytest.raises(ModuleError):
+        output.unpublish("georg:test:nothing:archive")
+
+
+def test_invalidation_excludes_immutable(tmp_path: Path) -> None:
+    store = FakeS3()
+    invalidator = FakeInvalidator()
+    output = make_output(store, invalidator, cloudfront_distribution_id="DIST123")
+    output.publish(make_request(tmp_path))
+    assert invalidator.batches
+    all_paths = [p for _, paths in invalidator.batches for p in paths]
+    assert all(not p.startswith("/assets/") for p in all_paths)
+    assert all(not p.startswith("/_meta/") for p in all_paths)
+    # Both directory and index.html forms are invalidated for sermon pages.
+    sermon_paths = [p for p in all_paths if p.startswith("/sermons/")]
+    assert any(p.endswith("/") for p in sermon_paths)
+    assert any(p.endswith("index.html") for p in sermon_paths)
+    assert "/" in all_paths
+
+    # Idempotent re-publish changes nothing, so no new invalidation.
+    count = len(invalidator.batches)
+    output.publish(make_request(tmp_path))
+    assert len(invalidator.batches) == count
+
+
+def test_no_invalidation_without_distribution(tmp_path: Path) -> None:
+    store = FakeS3()
+    invalidator = FakeInvalidator()
+    output = make_output(store, invalidator)
+    output.publish(make_request(tmp_path))
+    assert invalidator.batches == []
+
+
+def test_skip_fields_not_resurrected(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(make_request(tmp_path, title="Edited On Site"))
+    request = make_request(tmp_path, title="Georg Title", skip=frozenset({"title"}))
+    # Simulate the reviewer editing the title at the target: prior state holds the
+    # published value; skip must keep it rather than overwriting.
+    output.publish(request)
+    state_key = next(k for k in store.objects if k.startswith("_meta/publications/"))
+    state = json.loads(store.objects[state_key])
+    assert state["metadata"]["title"] == "Edited On Site"
+
+
+def test_wcag_contrast_validation() -> None:
+    base = {
+        "bucket": "b",
+        "base_url": "https://sermons.example.org",
+        "church_name": "C",
+        "archive_title": "A",
+        "accent": "#354f8c",
+    }
+    # Body text nearly identical to background fails hard.
+    import pydantic
+
+    with pytest.raises((ValueError, pydantic.ValidationError)):
+        StaticArchiveOptions.model_validate({**base, "text": "#fffffe", "background": "#ffffff"})
+    # Bad hex values rejected.
+    with pytest.raises((ValueError, pydantic.ValidationError)):
+        StaticArchiveOptions.model_validate({**base, "accent": "red"})
+    with pytest.raises((ValueError, pydantic.ValidationError)):
+        StaticArchiveOptions.model_validate({**base, "accent": "#12345"})
+    # Borderline muted text produces warnings, not rejection.
+    options = StaticArchiveOptions.model_validate({**base, "muted_text": "#aaaaaa"})
+    warnings = theme_warnings(options)
+    assert any("muted_text" in w for w in warnings)
+    assert contrast_ratio("#000000", "#ffffff") == pytest.approx(21.0)
+
+
+def test_config_validation(tmp_path: Path) -> None:
+    store = FakeS3()
+    with pytest.raises(ConfigError):
+        make_output(store, base_url="http://insecure.example.org")
+    # https enforced unless explicitly allowed for local tests
+    make_output(store, base_url="http://localhost:8000", allow_insecure_base_url=True)
+    # access_key mode requires both credentials
+    with pytest.raises(ConfigError):
+        make_output(store, auth_mode="access_key", access_key_id="AKID")
+    # wrong rendition rejected
+    config = OutputConfig(
+        name="x",
+        type="static_archive",
+        options={
+            "bucket": "b",
+            "base_url": "https://s.example.org",
+            "church_name": "C",
+            "archive_title": "A",
+            "accent": "#354f8c",
+        },
+        renditions=("service_hq",),
+    )
+    with pytest.raises(ConfigError):
+        StaticArchiveOutput(config, store=store, clock=fixed_clock)
+
+
+def test_theme_css_deterministic_and_external(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store, font_preset="classic_pairing")
+    output.publish(make_request(tmp_path))
+    theme_key = next(k for k in store.objects if k.startswith("assets/theme/"))
+    css = store.objects[theme_key].decode()
+    assert ":root" in css
+    assert "--accent: #354f8c" in css
+    assert "Georgia" in css  # classic pairing uses serif headings
+    assert store.cache_control[theme_key] == "public, max-age=31536000, immutable"
+    page_key = next(k for k in store.objects if k.startswith("sermons/"))
+    page = store.objects[page_key].decode()
+    assert theme_key in page
+    assert "<style" not in page
+
+
+def test_search_index_contents(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(make_request(tmp_path))
+    manifest = json.loads(store.objects["search/index.json"])
+    assert manifest["documents"] == 1
+    assert manifest["vocabulary"]  # terms are indexed
+    # Transcript tokens are indexed; metadata terms too.
+    assert "gospel" in manifest["vocabulary"]
+    assert "jane" in manifest["vocabulary"]  # preacher is metadata
+    # Chunk exists at the hashed key the manifest points to.
+    shard = manifest["vocabulary"]["gospel"]
+    chunk_key = manifest["chunks"][shard]
+    assert chunk_key in store.objects
+    chunk = json.loads(store.objects[chunk_key])
+    assert "gospel" in chunk["postings"]
+    assert store.cache_control[chunk_key] == "public, max-age=31536000, immutable"
+    # Metadata matches outrank transcript-only matches.
+    preacher_posting = (
+        chunk["postings"].get("jane")
+        or json.loads(store.objects[manifest["chunks"][manifest["vocabulary"]["jane"]]])[
+            "postings"
+        ]["jane"]
+    )
+    assert preacher_posting[0][1] & 1  # FIELD_METADATA bit set
+
+
+def test_feed_and_sitemap(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store, feed_owner_email="podcast@example.org")
+    output.publish(make_request(tmp_path))
+    feed = store.objects["feed.xml"].decode()
+    assert "<rss" in feed
+    assert "georg-archive:georg:test:service-1:archive" in feed
+    assert "audio/mpeg" in feed
+    assert "itunes:duration" in feed
+    assert "podcast@example.org" in feed
+    assert "https://sermons.example.org/assets/media/" in feed
+
+    sitemap = store.objects["sitemap.xml"].decode()
+    assert "https://sermons.example.org/sermons/2026/" in sitemap
+    assert "_meta" not in sitemap
+
+    robots = store.objects["robots.txt"].decode()
+    assert "_meta" in robots
+
+
+def test_two_sermons_browse_pages(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(make_request(tmp_path, key="georg:test:service-1:archive"))
+    output.publish(
+        make_request(
+            tmp_path,
+            key="georg:test:service-2:archive",
+            title="Second Sermon",
+            preacher="John Smith",
+            service_date=date(2026, 11, 8),
+        )
+    )
+    assert "preachers/index.html" in store.objects
+    assert "preachers/jane-doe/index.html" in store.objects
+    assert "preachers/john-smith/index.html" in store.objects
+    assert "series/advent/index.html" in store.objects
+    assert "years/2026/index.html" in store.objects
+    assert "scripture/index.html" in store.objects
+    assert any(k.startswith("scripture/john-3-16") for k in store.objects)
+    catalog = json.loads(store.objects["catalog.json"])
+    assert len(catalog["sermons"]) == 2
+
+    # Relative links from a group page reach root-level assets.
+    group = store.objects["preachers/jane-doe/index.html"].decode()
+    assert "../../assets/theme/" in group
+
+    # Unpublishing one sermon keeps the other fully indexed.
+    output.unpublish("georg:test:service-1:archive")
+    catalog = json.loads(store.objects["catalog.json"])
+    assert len(catalog["sermons"]) == 1
+    assert catalog["sermons"][0]["title"] == "Second Sermon"
+
+
+def read_latest(store: FakeS3, prefix: str = "") -> dict[str, Any]:
+    return json.loads(store.objects[f"{prefix}latest.json"])
+
+
+def test_latest_json_initial_publish(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(make_request(tmp_path))
+    latest = read_latest(store)
+    sermon = latest["sermon"]
+    assert latest["archive_url"] == "https://sermons.example.org"
+    assert sermon["publication_key"] == "georg:test:service-1:archive"
+    assert sermon["title"] == "Great Expectations"
+    assert sermon["date"] == "2026-11-01"
+    assert sermon["preacher"] == "Jane Doe"
+    assert sermon["series"] == "Advent"
+    assert sermon["scripture"] == ["John 3:16-17"]
+    assert sermon["summary"] == "A sermon about hope."
+    assert sermon["audio_url"].startswith("https://sermons.example.org/assets/media/")
+    assert sermon["audio_bytes"] == len(AUDIO)
+    assert sermon["duration_seconds"] == 1800
+    assert "We read from the Gospel today." in sermon["transcript"]
+    assert sermon["sermon_url"].startswith("https://sermons.example.org/sermons/2026/")
+    assert store.cache_control["latest.json"].startswith("public, max-age=")
+    catalog_cc = store.cache_control["catalog.json"]
+    assert store.cache_control["latest.json"] == catalog_cc
+
+
+def test_latest_json_newer_and_backfill(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(make_request(tmp_path, key="georg:test:service-1:archive"))
+
+    # A newer sermon replaces latest.json.
+    output.publish(
+        make_request(
+            tmp_path,
+            key="georg:test:service-2:archive",
+            title="Newer Sermon",
+            service_date=date(2026, 11, 8),
+        )
+    )
+    assert read_latest(store)["sermon"]["title"] == "Newer Sermon"
+
+    # An older backfill must NOT overwrite latest.json.
+    output.publish(
+        make_request(
+            tmp_path,
+            key="georg:test:service-0:archive",
+            title="Ancient Backfill",
+            service_date=date(2026, 10, 25),
+        )
+    )
+    latest = read_latest(store)
+    assert latest["sermon"]["title"] == "Newer Sermon"
+    assert latest["sermon"]["date"] == "2026-11-08"
+
+
+def test_latest_json_metadata_update(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(make_request(tmp_path))
+    output.publish(make_request(tmp_path, title="Corrected Title", transcript="New words."))
+    latest = read_latest(store)
+    assert latest["sermon"]["title"] == "Corrected Title"
+    assert latest["sermon"]["transcript"] == "New words."
+
+
+def test_latest_json_unpublish_fallback(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(make_request(tmp_path, key="georg:test:service-1:archive"))
+    output.publish(
+        make_request(
+            tmp_path,
+            key="georg:test:service-2:archive",
+            title="Newer Sermon",
+            service_date=date(2026, 11, 8),
+        )
+    )
+    output.unpublish("georg:test:service-2:archive")
+    latest = read_latest(store)
+    assert latest["sermon"]["title"] == "Great Expectations"
+
+    output.unpublish("georg:test:service-1:archive")
+    latest = read_latest(store)
+    assert latest["sermon"] is None
+    assert latest["archive_url"] == "https://sermons.example.org"
+
+
+def test_latest_json_invalidated(tmp_path: Path) -> None:
+    store = FakeS3()
+    invalidator = FakeInvalidator()
+    output = make_output(store, invalidator, cloudfront_distribution_id="DIST")
+    output.publish(make_request(tmp_path))
+    all_paths = [p for _, paths in invalidator.batches for p in paths]
+    assert "/latest.json" in all_paths
+
+
+def test_latest_json_deterministic(tmp_path: Path) -> None:
+    one, two = FakeS3(), FakeS3()
+    make_output(one).publish(make_request(tmp_path))
+    make_output(two).publish(make_request(tmp_path))
+    assert one.objects["latest.json"] == two.objects["latest.json"]
+
+
+def test_malformed_transcript_links_do_not_raise(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    request = make_request(
+        tmp_path, transcript="See [bad link](http://[broken for details.\n\nMore text."
+    )
+    output.publish(request)  # must not raise
+    page_key = next(k for k in store.objects if k.startswith("sermons/"))
+    page = store.objects[page_key].decode()
+    assert "bad link" in page
+
+
+def test_year_correction_keeps_stable_url(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    first = output.publish(make_request(tmp_path))
+    corrected = make_request(tmp_path, service_date=date(2025, 11, 2))
+    second = output.publish(corrected)
+    assert second.url == first.url
+    assert "/sermons/2026/" in (second.url or "")
+
+
+def test_browse_groups_never_merge_distinct_labels(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(
+        make_request(tmp_path, key="georg:test:service-1:archive", preacher="John Smith")
+    )
+    output.publish(
+        make_request(
+            tmp_path,
+            key="georg:test:service-2:archive",
+            preacher="John  Smith",  # same slugify() output as "John Smith"
+            service_date=date(2026, 11, 8),
+        )
+    )
+    preacher_pages = sorted(
+        k for k in store.objects if k.startswith("preachers/") and k.count("/") == 2
+    )
+    assert len(preacher_pages) == 2  # two distinct groups, one collision-suffixed
+    for key in preacher_pages:
+        page = store.objects[key].decode()
+        # Each group page lists exactly one sermon.
+        assert page.count('<ul class="sermon-list"><li>') == 1
+
+
+def test_interrupted_write_restored_on_republish(tmp_path: Path) -> None:
+    # An interrupted edit writes a same-size object but crashes before the manifest;
+    # republishing the original must restore the original bytes, not skip the write.
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(make_request(tmp_path, transcript="Original words here indeed."))
+    index_before = store.objects["index.html"]
+
+    corrupted = FakeS3()
+    corrupted.objects = dict(store.objects)
+    corrupted.cache_control = dict(store.cache_control)
+    corrupted.hashes = dict(store.hashes)
+    # Simulate the interrupted foreign write: same length, different bytes.
+    corrupt_home = index_before.replace(b"Sermon Archive", b"X" * len("Sermon Archive"), 1)
+    assert len(corrupt_home) == len(index_before)
+    corrupted.objects["index.html"] = corrupt_home
+    corrupted.hashes["index.html"] = hashlib.sha256(corrupt_home).hexdigest()
+
+    output2 = StaticArchiveOutput(
+        OutputConfig(
+            name="archive",
+            type="static_archive",
+            options={
+                "bucket": "sermons-bucket",
+                "region": "us-east-2",
+                "base_url": "https://sermons.example.org",
+                "church_name": "Example Church",
+                "archive_title": "Sermon Archive",
+                "accent": "#354f8c",
+            },
+            renditions=("sermon",),
+            transcript=True,
+        ),
+        store=corrupted,
+        clock=fixed_clock,
+    )
+    output2.publish(make_request(tmp_path, transcript="Original words here indeed."))
+    assert corrupted.objects["index.html"] == index_before
+
+
+def test_env_bucket_reference_resolved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ARCHIVE_BUCKET", "real-bucket-name")
+    captured: dict[str, str] = {}
+
+    import georg.modules.outputs.static_archive.output as output_mod
+
+    real_store = FakeS3()
+
+    def fake_default_store(**kwargs: object) -> FakeS3:
+        captured["bucket"] = str(kwargs["bucket"])
+        return real_store
+
+    monkeypatch.setattr(output_mod, "default_store", fake_default_store)
+    config = OutputConfig(
+        name="archive",
+        type="static_archive",
+        options={
+            "bucket": "env:ARCHIVE_BUCKET",
+            "base_url": "https://sermons.example.org",
+            "church_name": "Example Church",
+            "archive_title": "Sermon Archive",
+            "accent": "#354f8c",
+        },
+        renditions=("sermon",),
+        transcript=True,
+    )
+    output = StaticArchiveOutput(config, clock=fixed_clock)
+    assert captured["bucket"] == "real-bucket-name"
+    output.publish(make_request(tmp_path))
+    assert real_store.objects
+
+
+def test_search_requires_all_terms() -> None:
+    from georg.modules.outputs.static_archive.search import search_js
+
+    js = search_js().decode()
+    # AND semantics: per-term intersection logic is present in the client script.
+    assert "common" in js
+    assert "delete common[doc]" in js

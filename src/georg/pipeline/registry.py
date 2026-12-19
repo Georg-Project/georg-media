@@ -59,6 +59,7 @@ INPUT_TYPES: dict[str, str] = {
 OUTPUT_TYPES: dict[str, str] = {
     "google_drive_upload": "georg.modules.outputs.google_drive_upload:GoogleDriveUploadOutput",
     "sftp": "georg.modules.outputs.sftp:SftpOutput",
+    "static_archive": "georg.modules.outputs.static_archive:StaticArchiveOutput",
     "wordpress": "georg.modules.outputs.wordpress:WordPressOutput",
 }
 """Output classes are constructed with their whole `OutputConfig`."""

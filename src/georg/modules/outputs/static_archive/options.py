@@ -1,0 +1,165 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Typed configuration for the `static_archive` output (ADR 0006)."""
+
+import re
+from pathlib import Path
+from typing import Literal
+from urllib.parse import urlsplit
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from georg.core.errors import ConfigError
+
+FONT_PRESETS = frozenset({"system_serif", "system_sans", "classic_pairing"})
+HEX_COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+def check_hex_color(value: str, field: str) -> str:
+    if not HEX_COLOR.match(value):
+        raise ValueError(f"{field} must be a #RRGGBB hex color")
+    return value.lower()
+
+
+def _luminance_channel(channel: float) -> float:
+    return channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4
+
+
+def relative_luminance(hex_color: str) -> float:
+    """WCAG relative luminance of a #RRGGBB color."""
+    r = int(hex_color[1:3], 16) / 255
+    g = int(hex_color[3:5], 16) / 255
+    b = int(hex_color[5:7], 16) / 255
+    return (
+        0.2126 * _luminance_channel(r)
+        + 0.7152 * _luminance_channel(g)
+        + 0.0722 * _luminance_channel(b)
+    )
+
+
+def contrast_ratio(foreground: str, background: str) -> float:
+    """WCAG contrast ratio between two #RRGGBB colors, in [1, 21]."""
+    lighter = max(relative_luminance(foreground), relative_luminance(background))
+    darker = min(relative_luminance(foreground), relative_luminance(background))
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+class StaticArchiveOptions(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    bucket: str = Field(min_length=1)
+    region: str | None = None
+    prefix: str = ""
+    """Optional key prefix, normalized without a leading slash, ending in '/' when set."""
+    base_url: str
+    """Canonical public site root, e.g. "https://sermons.example.org"."""
+    timezone: str | None = None
+    cloudfront_distribution_id: str | None = None
+    endpoint_url: str | None = None
+    """S3-compatible endpoint; empty for AWS."""
+    addressing_style: Literal["virtual", "path"] | None = None
+    auth_mode: Literal["instance_role", "access_key"] = "instance_role"
+    access_key_id: str | None = None
+    secret_access_key: str | None = None
+    rendition: str = "sermon"
+    church_name: str = Field(min_length=1)
+    archive_title: str = Field(min_length=1)
+    church_url: str | None = None
+    logo_path: str | None = None
+    """Resolved local path of the validated logo asset (PNG or WebP)."""
+    favicon_path: str | None = None
+    """Resolved local path of the validated favicon asset (PNG or ICO)."""
+    accent: str
+    background: str = "#ffffff"
+    surface: str = "#f6f3ed"
+    text: str = "#1e242c"
+    muted_text: str = "#5a6370"
+    font_preset: Literal["system_serif", "system_sans", "classic_pairing"] = "system_serif"
+    feed_title: str | None = None
+    feed_description: str | None = None
+    feed_language: str = "en"
+    feed_owner_email: str | None = None
+    allow_insecure_base_url: bool = False
+    """Allow an http:// base_url (local testing only)."""
+
+    @field_validator("prefix")
+    @classmethod
+    def _prefix(cls, value: str) -> str:
+        value = value.lstrip("/")
+        if value and not value.endswith("/"):
+            value += "/"
+        if ".." in value.split("/"):
+            raise ValueError("prefix must not contain '..' segments")
+        return value
+
+    @field_validator("accent", "background", "surface", "text", "muted_text")
+    @classmethod
+    def _color(cls, value: str, info: object) -> str:
+        return check_hex_color(value, getattr(info, "field_name", "color"))
+
+    @model_validator(mode="after")
+    def _validate(self) -> "StaticArchiveOptions":
+        scheme = urlsplit(self.base_url).scheme
+        if scheme != "https" and not (scheme == "http" and self.allow_insecure_base_url):
+            raise ValueError(
+                "base_url must be https:// (allow_insecure_base_url is for local tests)"
+            )
+        if not urlsplit(self.base_url).netloc:
+            raise ValueError("base_url must be an absolute URL")
+        if self.church_url is not None and urlsplit(self.church_url).scheme not in (
+            "https",
+            "http",
+        ):
+            raise ValueError("church_url must be an http(s) URL")
+        if self.auth_mode == "access_key" and not (self.access_key_id and self.secret_access_key):
+            raise ValueError("access_key auth_mode requires access_key_id and secret_access_key")
+        # WCAG AA hard rejections: body text vs both reading backgrounds.
+        for surface_name, surface in (("background", self.background), ("surface", self.surface)):
+            if contrast_ratio(self.text, surface) < 4.5:
+                raise ValueError(
+                    f"text does not meet WCAG AA contrast (4.5:1) against {surface_name}: "
+                    f"{contrast_ratio(self.text, surface):.2f}:1"
+                )
+        return self
+
+    @property
+    def base(self) -> str:
+        return self.base_url.rstrip("/")
+
+    def logo_bytes(self) -> bytes | None:
+        if self.logo_path is None:
+            return None
+        path = Path(self.logo_path)
+        return path.read_bytes() if path.is_file() else None
+
+    def favicon_bytes(self) -> bytes | None:
+        if self.favicon_path is None:
+            return None
+        path = Path(self.favicon_path)
+        return path.read_bytes() if path.is_file() else None
+
+
+def theme_warnings(options: StaticArchiveOptions) -> list[str]:
+    """Non-fatal WCAG contrast warnings for secondary combinations."""
+    warnings: list[str] = []
+    for surface_name, surface in (("background", options.background), ("surface", options.surface)):
+        muted = contrast_ratio(options.muted_text, surface)
+        if muted < 4.5:
+            warnings.append(
+                f"muted_text contrast against {surface_name} is {muted:.2f}:1, below 4.5:1"
+            )
+        accent = contrast_ratio(options.accent, surface)
+        if accent < 3.0:
+            warnings.append(
+                f"accent contrast against {surface_name} is {accent:.2f}:1, below the 3:1 "
+                "minimum for non-text emphasis"
+            )
+    return warnings
+
+
+def validate_or_raise(name: str, options: dict[str, object]) -> StaticArchiveOptions:
+    from pydantic import ValidationError
+
+    try:
+        return StaticArchiveOptions.model_validate(options)
+    except ValidationError as exc:
+        raise ConfigError(f"output {name!r}: {exc}") from exc
