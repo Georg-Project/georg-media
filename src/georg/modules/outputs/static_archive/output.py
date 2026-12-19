@@ -514,6 +514,7 @@ class StaticArchiveOutput:
                 "schema": STATE_SCHEMA_EXTERNAL,
                 "state": "published",
                 "publication_key": publication_key,
+                "legacy_id": item.legacy_id,
                 "slug": slug,
                 "canonical_path": canonical_path,
                 "service_date": item.service_date.isoformat(),
@@ -588,10 +589,6 @@ class StaticArchiveOutput:
 
     def imported_legacy_sermons(self) -> list[dict[str, Any]]:
         """Published schema-v2 external-audio states, shaped for re-import editing."""
-        church = render.slugify(self.options.church_name, max_length=40)
-        target = render.slugify(self.name, max_length=40)
-        prefix = f"georg:{church}:legacy-import:"
-        suffix = f":{target}"
         rows: list[dict[str, Any]] = []
         for state in self._scan_states():
             audio = state.get("audio") or {}
@@ -602,9 +599,16 @@ class StaticArchiveOutput:
             ):
                 continue
             publication_key = str(state.get("publication_key") or "")
-            legacy_id = publication_key
-            if publication_key.startswith(prefix) and publication_key.endswith(suffix):
-                legacy_id = publication_key[len(prefix) : -len(suffix)]
+            legacy_id = state.get("legacy_id")
+            if not isinstance(legacy_id, str) or not legacy_id:
+                # States written before legacy_id was persisted: parse around the
+                # fixed marker so a church or output rename cannot corrupt the id.
+                marker = ":legacy-import:"
+                if marker in publication_key:
+                    remainder = publication_key.split(marker, 1)[1]
+                    legacy_id = remainder.rsplit(":", 1)[0] if ":" in remainder else remainder
+                else:
+                    legacy_id = publication_key
             meta = state.get("metadata") or {}
             rows.append(
                 {
