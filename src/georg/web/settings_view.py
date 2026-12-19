@@ -184,12 +184,9 @@ def settings_sections(config: GeorgConfig, checkable: Checkable) -> list[Setting
         ),
     )
     wordpress_auth = (
-        [
-            *rows(data["wordpress_auth"]),
-            ("editable_in_georg", "no — server-only sign-in deployment switch"),
-        ]
+        rows(data["wordpress_auth"])
         if data.get("wordpress_auth")
-        else [("wordpress_auth", "not configured — server-only sign-in deployment switch")]
+        else [("wordpress_auth", "not configured — Georg passwords are used")]
     )
     return [
         SettingsSection("general", "Instance", general),
