@@ -6,8 +6,9 @@ Ciphertext layout:
     bytes 1..12: random 96-bit nonce
     bytes 13..:  AES-256-GCM ciphertext + 128-bit authentication tag
 
-Additional authenticated data (AAD) binds each blob to `(module_config_id, version_number)`
-so ciphertext cannot be transplanted across modules or versions.
+Additional authenticated data (AAD) binds each module blob to `(module_config_id, version_number)`
+and each WordPress sign-in blob to its version number, so ciphertext cannot be transplanted
+across modules, versions, or secret domains.
 
 Master keys come from `$GEORG_SECRETS_KEY` (or the file at `$GEORG_SECRETS_KEY_FILE`),
 separate from `$GEORG_SECRET_KEY` (web session signing). A comma-separated list of keys
@@ -31,8 +32,9 @@ from georg.core.errors import ConfigError
 SECRETS_KEY_ENV: Final = "GEORG_SECRETS_KEY"
 SECRETS_KEY_FILE_ENV: Final = "GEORG_SECRETS_KEY_FILE"
 DB_SECRET_PREFIX: Final = "dbsecret:"
+WP_AUTH_DB_SECRET_PREFIX: Final = "dbsecret:wp_auth:"
 DB_SECRET_PLACEHOLDER: Final = "dbsecret:"
-"""Placeholder stored in `options_json` for a secret field encrypted in `secrets_ciphertext`."""
+"""Placeholder stored for a secret field whose value is encrypted in `secrets_ciphertext`."""
 FORMAT_VERSION: Final = 0x01
 NONCE_BYTES: Final = 12
 KEY_BYTES: Final = 32
@@ -79,8 +81,13 @@ def _aad(module_config_id: int, version_number: int) -> bytes:
     return f"georg:module_config:{module_config_id}:v{version_number}".encode()
 
 
+def wordpress_auth_aad(version_number: int) -> bytes:
+    """AAD for one `wordpress_auth_versions` row, domain-separated from module secrets."""
+    return f"georg:wordpress_auth:v{version_number}".encode()
+
+
 class SecretBox:
-    """Encrypts and decrypts per-version module secret maps with AES-256-GCM."""
+    """Encrypts and decrypts per-version secret maps with AES-256-GCM."""
 
     def __init__(self, keys: tuple[bytes, ...]) -> None:
         if not keys:
@@ -94,6 +101,38 @@ class SecretBox:
     def from_raw(cls, raw: str) -> "SecretBox":
         return cls(parse_keys(raw))
 
+    def _encrypt_with_aad(self, secrets: Mapping[str, str], aad: bytes) -> bytes | None:
+        if not secrets:
+            return None
+        payload = json.dumps(
+            dict(secrets), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        ).encode("utf-8")
+        nonce = os.urandom(NONCE_BYTES)
+        ciphertext = AESGCM(self._keys[0]).encrypt(nonce, payload, aad)
+        return bytes([FORMAT_VERSION]) + nonce + ciphertext
+
+    def _decrypt_with_aad(self, blob: bytes, aad: bytes, *, subject: str) -> dict[str, str]:
+        if len(blob) <= 1 + NONCE_BYTES:
+            raise ConfigError(f"stored {subject} secrets are truncated or corrupted")
+        if blob[0] != FORMAT_VERSION:
+            raise ConfigError(f"unsupported secret format version {blob[0]}")
+        nonce = blob[1 : 1 + NONCE_BYTES]
+        ciphertext = blob[1 + NONCE_BYTES :]
+        for key in self._keys:
+            try:
+                plaintext = AESGCM(key).decrypt(nonce, ciphertext, aad)
+            except InvalidTag:
+                continue
+            data = json.loads(plaintext.decode("utf-8"))
+            if not isinstance(data, dict) or not all(
+                isinstance(k, str) and isinstance(v, str) for k, v in data.items()
+            ):
+                raise ConfigError(f"stored {subject} secrets have unexpected structure")
+            return data
+        raise ConfigError(
+            f"cannot decrypt stored {subject} secrets; check GEORG_SECRETS_KEY or key rotation"
+        )
+
     def encrypt(
         self,
         secrets: Mapping[str, str],
@@ -106,15 +145,7 @@ class SecretBox:
         Returns None when `secrets` is empty so versions without DB-stored secrets
         stay NULL.
         """
-        if not secrets:
-            return None
-        payload = json.dumps(
-            dict(secrets), sort_keys=True, separators=(",", ":"), ensure_ascii=False
-        ).encode("utf-8")
-        nonce = os.urandom(NONCE_BYTES)
-        aad = _aad(module_config_id, version_number)
-        ciphertext = AESGCM(self._keys[0]).encrypt(nonce, payload, aad)
-        return bytes([FORMAT_VERSION]) + nonce + ciphertext
+        return self._encrypt_with_aad(secrets, _aad(module_config_id, version_number))
 
     def decrypt(
         self,
@@ -123,27 +154,21 @@ class SecretBox:
         module_config_id: int,
         version_number: int,
     ) -> dict[str, str]:
-        """Decrypt a blob produced by `encrypt`, trying every configured key."""
-        if len(blob) <= 1 + NONCE_BYTES:
-            raise ConfigError("stored module secrets are truncated or corrupted")
-        if blob[0] != FORMAT_VERSION:
-            raise ConfigError(f"unsupported secret format version {blob[0]}")
-        nonce = blob[1 : 1 + NONCE_BYTES]
-        ciphertext = blob[1 + NONCE_BYTES :]
-        aad = _aad(module_config_id, version_number)
-        for key in self._keys:
-            try:
-                plaintext = AESGCM(key).decrypt(nonce, ciphertext, aad)
-            except InvalidTag:
-                continue
-            data = json.loads(plaintext.decode("utf-8"))
-            if not isinstance(data, dict) or not all(
-                isinstance(k, str) and isinstance(v, str) for k, v in data.items()
-            ):
-                raise ConfigError("stored module secrets have unexpected structure")
-            return data
-        raise ConfigError(
-            "cannot decrypt stored module secrets; check GEORG_SECRETS_KEY or key rotation"
+        """Decrypt a module-secret blob produced by `encrypt`, trying every key."""
+        return self._decrypt_with_aad(
+            blob, _aad(module_config_id, version_number), subject="module"
+        )
+
+    def encrypt_wordpress_auth(
+        self, secrets: Mapping[str, str], *, version_number: int
+    ) -> bytes | None:
+        """Encrypt WordPress sign-in secrets bound to `version_number`."""
+        return self._encrypt_with_aad(secrets, wordpress_auth_aad(version_number))
+
+    def decrypt_wordpress_auth(self, blob: bytes, *, version_number: int) -> dict[str, str]:
+        """Decrypt a WordPress sign-in secret blob, trying every configured key."""
+        return self._decrypt_with_aad(
+            blob, wordpress_auth_aad(version_number), subject="WordPress sign-in"
         )
 
 
@@ -167,14 +192,30 @@ def load_secret_box(environ: Mapping[str, str] | None = None) -> SecretBox | Non
 
 
 def db_secret_ref(version_id: int, field: str) -> str:
-    """Opaque option placeholder referencing an encrypted secret on `version_id`."""
+    """Opaque option placeholder referencing an encrypted module secret on `version_id`."""
     return f"{DB_SECRET_PREFIX}{version_id}:{field}"
 
 
+def wp_auth_db_secret_ref(version_id: int) -> str:
+    """Opaque runtime token for the WordPress sign-in key stored on `version_id`."""
+    return f"{WP_AUTH_DB_SECRET_PREFIX}{version_id}:key"
+
+
 def parse_db_secret_ref(value: str) -> tuple[int, str] | None:
-    """Parse `dbsecret:<version_id>:<field>`, or return None if not a DB secret ref."""
+    """Parse a `dbsecret:` reference as `(version_id, field)`, or return None.
+
+    Both module references (`dbsecret:<version_id>:<field>`) and the WordPress
+    sign-in reference (`dbsecret:wp_auth:<version_id>:key`) parse to the same shape;
+    callers distinguish them by `WP_AUTH_DB_SECRET_PREFIX`.
+    """
     if not value.startswith(DB_SECRET_PREFIX):
         return None
+    if value.startswith(WP_AUTH_DB_SECRET_PREFIX):
+        rest = value.removeprefix(WP_AUTH_DB_SECRET_PREFIX)
+        vid_str, sep, field = rest.partition(":")
+        if not sep or field != "key" or not vid_str.isdigit():
+            raise ConfigError(f"malformed stored secret reference {value!r}")
+        return int(vid_str), field
     rest = value.removeprefix(DB_SECRET_PREFIX)
     vid_str, sep, field = rest.partition(":")
     if not sep or not field or not vid_str.isdigit():

@@ -154,6 +154,8 @@ class WordPressAuthConfig(_Section):
     key_id: str = Field(pattern=r"^[A-Za-z0-9._-]{1,64}$")
     key: str
     allow_insecure_http: bool = False
+    version_id: int | None = None
+    """Database `wordpress_auth_versions.id` when assembled from the database; None for TOML."""
 
     @model_validator(mode="after")
     def _https(self) -> "WordPressAuthConfig":

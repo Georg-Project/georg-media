@@ -17,6 +17,7 @@ from georg.core.secrets import (
     DB_SECRET_PLACEHOLDER,
     MODULE_SECRET_FIELDS,
     SECRETS_KEY_ENV,
+    WP_AUTH_DB_SECRET_PREFIX,
     SecretBox,
     SecretResolver,
     load_secret_box,
@@ -30,6 +31,7 @@ from georg.core.settings import (
 from georg.db.engine import writer
 from georg.db.models import ModuleConfig, ModuleConfigVersion
 from georg.db.repositories import IdentityRepository, ModuleConfigRepository, SettingsRepository
+from georg.db.wordpress_auth_store import WordPressAuthRepository
 
 log = logging.getLogger(__name__)
 
@@ -225,6 +227,9 @@ def config_fingerprint(session: Session) -> str:
             "UNION ALL "
             "SELECT 'm', CAST(id AS TEXT), COALESCE(CAST(current_version_id AS TEXT), ''), "
             "CAST(enabled AS TEXT), COALESCE(deleted_at, '') FROM module_configs "
+            "UNION ALL "
+            "SELECT 'w', 'seeded', COALESCE(seeded_at, ''), "
+            "COALESCE(CAST(current_version_id AS TEXT), ''), '' FROM wordpress_auth_config "
             "ORDER BY 1, 2"
         )
     ).all()
@@ -232,10 +237,14 @@ def config_fingerprint(session: Session) -> str:
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
+def _modules_seeded(session: Session) -> bool:
+    return IdentityRepository(session).modules_seeded_at() is not None
+
+
 def _ensure_seeded(file_config: GeorgConfig, sessions: sessionmaker[Session]) -> None:
     """Run one-time TOML seeding safely even when multiple processes start together."""
     with sessions() as session:
-        if IdentityRepository(session).modules_seeded_at() is not None:
+        if _modules_seeded(session):
             return
     bind = sessions.kw.get("bind")
     immediate_sessions = (
@@ -245,10 +254,11 @@ def _ensure_seeded(file_config: GeorgConfig, sessions: sessionmaker[Session]) ->
     )
     try:
         with immediate_sessions.begin() as session:
-            seed_modules_from_toml(file_config, session)
+            if not _modules_seeded(session):
+                seed_modules_from_toml(file_config, session)
     except (IntegrityError, OperationalError):
         with sessions() as session:
-            if IdentityRepository(session).modules_seeded_at() is not None:
+            if _modules_seeded(session):
                 return
         raise
 
@@ -273,7 +283,7 @@ def load_effective_config_if_changed(
         if seeded:
             snapshots = active_module_snapshots(session)
             return assemble_config(file_config, overrides, snapshots), fp
-        return apply_overrides(file_config, overrides), fp
+        return assemble_config(file_config, overrides), fp
 
 
 def load_effective_config(
@@ -295,18 +305,41 @@ def make_secret_resolver(
     *,
     box: SecretBox | None = None,
 ) -> SecretResolver:
-    """Build a `SecretResolver` that decrypts `dbsecret:<version_id>:<field>` on demand."""
+    """Build a resolver for module and WordPress sign-in `dbsecret:` runtime tokens."""
 
     def resolve(value: str) -> str:
+        wordpress_auth_ref = value.startswith(WP_AUTH_DB_SECRET_PREFIX)
         parsed = parse_db_secret_ref(value)
         if parsed is None:
             return resolve_secret(value)
         version_id, field = parsed
+        if wordpress_auth_ref:
+            with sessions() as session:
+                wp_ver = WordPressAuthRepository(session).get_version(version_id)
+                ciphertext = wp_ver.secrets_ciphertext
+                number = wp_ver.number
+            if ciphertext is None:
+                raise ConfigError(
+                    f"stored secret {field!r} for WordPress sign-in version {version_id} "
+                    "is missing (re-enter it in Sign-in settings)"
+                )
+            active_box = box if box is not None else load_secret_box()
+            if active_box is None:
+                raise ConfigError(
+                    f"cannot decrypt stored secret {field!r}: {SECRETS_KEY_ENV} is not set"
+                )
+            secrets = active_box.decrypt_wordpress_auth(ciphertext, version_number=number)
+            if field not in secrets:
+                raise ConfigError(
+                    f"stored secret {field!r} not found in WordPress sign-in version {version_id}"
+                )
+            return secrets[field]
+
         with sessions() as session:
-            ver = ModuleConfigRepository(session).get_version(version_id)
-            ciphertext = ver.secrets_ciphertext
-            module_config_id = ver.module_config_id
-            number = ver.number
+            module_ver = ModuleConfigRepository(session).get_version(version_id)
+            ciphertext = module_ver.secrets_ciphertext
+            module_config_id = module_ver.module_config_id
+            number = module_ver.number
         if ciphertext is None:
             raise ConfigError(
                 f"stored secret {field!r} for module version {version_id} is missing "

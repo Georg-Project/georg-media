@@ -53,6 +53,7 @@ INSTANCE_STATES: Final = ("active", "paused", "frozen")
 discovers or publishes again, so two deployments can't act on the same church."""
 MODULE_KINDS: Final = ("input", "output")
 MODULE_VERSION_SOURCES: Final = ("toml_import", "ui", "restore")
+WORDPRESS_AUTH_VERSION_SOURCES: Final = ("toml_import", "ui", "restore", "cli")
 ARTIFACT_KINDS: Final = (
     "source_media",
     "service_audio",
@@ -209,6 +210,50 @@ class ModuleConfigVersion(Base):
     source: Mapped[str]
     restored_from_version_id: Mapped[int | None] = mapped_column(
         ForeignKey("module_config_versions.id")
+    )
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    last_worked_at: Mapped[datetime | None]
+
+
+class WordPressAuthConfigRow(Base):
+    """Singleton state for UI-managed WordPress single sign-on."""
+
+    __tablename__ = "wordpress_auth_config"
+    __table_args__ = (CheckConstraint("id = 1", name="single_row"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    current_version_id: Mapped[int | None] = mapped_column(
+        ForeignKey("wordpress_auth_versions.id", use_alter=True)
+    )
+    seeded_at: Mapped[datetime | None]
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
+
+
+class WordPressAuthVersion(Base):
+    """One immutable snapshot of the WordPress sign-in configuration.
+
+    SQLite triggers forbid DELETE and forbid UPDATE on every column except
+    advancing `last_worked_at` (and `georg export` clearing `secrets_ciphertext`).
+    """
+
+    __tablename__ = "wordpress_auth_versions"
+    __table_args__ = (
+        CheckConstraint("number >= 1", name="number"),
+        CheckConstraint(_in("source", WORDPRESS_AUTH_VERSION_SOURCES), name="source"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    number: Mapped[int] = mapped_column(unique=True)
+    enabled: Mapped[bool] = mapped_column(default=False)
+    site_url: Mapped[str | None]
+    key_id: Mapped[str | None]
+    key_ref: Mapped[str | None]
+    allow_insecure_http: Mapped[bool] = mapped_column(default=False)
+    secrets_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary)
+    source: Mapped[str]
+    restored_from_version_id: Mapped[int | None] = mapped_column(
+        ForeignKey("wordpress_auth_versions.id")
     )
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
