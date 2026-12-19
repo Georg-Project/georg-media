@@ -637,11 +637,17 @@ class StaticArchiveOutput:
             # exactly equal to the prefix is only an S3 console folder marker: Georg
             # can never write it (its prefix-relative key is empty), so it collides
             # with nothing.
-            foreign = [
-                key
-                for key in self._store.list_keys(self.options.prefix, max_keys=2)
-                if key != self.options.prefix
-            ]
+            first_keys = self._store.list_keys(self.options.prefix, max_keys=2)
+            foreign = [key for key in first_keys if key != self.options.prefix]
+            if not foreign and self.options.prefix in first_keys:
+                # S3-compatible stores may return a short truncated page. If the only
+                # visible key is the folder marker, follow pagination far enough to
+                # know whether real content exists behind it.
+                foreign = [
+                    key
+                    for key in self._store.list_keys(self.options.prefix)
+                    if key != self.options.prefix
+                ]
         return sorted(set(collisions)), sorted(set(foreign)), False
 
     def _ownership_refusal_message(self) -> str | None:

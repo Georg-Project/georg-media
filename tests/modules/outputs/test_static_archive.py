@@ -1209,6 +1209,26 @@ def test_empty_s3_folder_marker_does_not_block_first_publish(tmp_path: Path) -> 
     assert "georg/index.html" in store.objects
 
 
+def test_short_truncated_listing_does_not_hide_content_behind_folder_marker(
+    tmp_path: Path,
+) -> None:
+    class ShortPageStore(FakeS3):
+        def list_keys(self, prefix: str, max_keys: int | None = None) -> list[str]:
+            if max_keys is not None and prefix == "georg/":
+                return ["georg/"]
+            return super().list_keys(prefix, max_keys)
+
+    store = ShortPageStore(
+        objects={"georg/": b"", "georg/search/index.html": b"legacy search page"}
+    )
+    output = make_output(store, prefix="georg/")
+
+    with pytest.raises(ModuleError, match="will not overwrite or delete files it did not create"):
+        output.publish(make_request(tmp_path))
+    assert store.puts == []
+    assert store.objects["georg/search/index.html"] == b"legacy search page"
+
+
 def test_first_publish_refuses_nested_foreign_object_inside_managed_prefix(
     tmp_path: Path,
 ) -> None:
