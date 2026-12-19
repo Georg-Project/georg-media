@@ -568,18 +568,21 @@ def _requeue_archive_rebuilds(session: Session, queue: JobQueue, config: GeorgCo
     alone cannot be trusted to carry them across `georg resume`. The rebuild is
     additive and re-uploads no audio, so running it once per activation is cheap.
     """
-    # TOML outputs not yet mirrored into the database are active too, but an
-    # admin's disable or delete in the database wins over the file.
-    rows = session.scalars(
-        select(ModuleConfig).where(
-            ModuleConfig.kind == "output",
-            ModuleConfig.module_type == "static_archive",
+    # Mirror assemble_config: once the database is seeded its rows are the whole
+    # module list and the file no longer applies; before seeding the file rules.
+    if IdentityRepository(session).modules_seeded_at() is not None:
+        names = set(
+            session.scalars(
+                select(ModuleConfig.name).where(
+                    ModuleConfig.kind == "output",
+                    ModuleConfig.module_type == "static_archive",
+                    ModuleConfig.enabled.is_(True),
+                    ModuleConfig.deleted_at.is_(None),
+                )
+            ).all()
         )
-    ).all()
-    enabled_db = {row.name for row in rows if row.enabled and row.deleted_at is None}
-    suppressed = {row.name for row in rows if not row.enabled or row.deleted_at is not None}
-    toml_names = {c.name for c in config.outputs if c.type == "static_archive"}
-    names = (toml_names - suppressed) | enabled_db
+    else:
+        names = {c.name for c in config.outputs if c.type == "static_archive"}
     queued = {
         str(job.payload.get("output"))
         for job in session.scalars(

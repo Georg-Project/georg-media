@@ -368,44 +368,59 @@ def test_output_assets_roundtrip(tmp_path: Path) -> None:
         import_bundle(make_config(dst2, tmp_path / "dst2" / "recordings"), bundle2)
 
 
-def test_resume_requeues_archive_rebuilds(exported) -> None:
-    """Branding edits made while paused die in the worker; resume re-enqueues
-    a convergent rebuild for each enabled static_archive output."""
-    from georg.db.repositories import ModuleConfigRepository
-
-    with exported.sessions.begin() as s:
-        repo = ModuleConfigRepository(s)
-        repo.create("output", "archive", "static_archive", options={}, source="ui")
-        repo.create("output", "retired", "static_archive", options={}, source="ui", enabled=False)
-
-    bundle = exported.tmp_path / "reexported.georg"
-    export_bundle(exported.config, exported.engine, database_path(exported.config.data_dir), bundle)
-    dst = exported.tmp_path / "moved" / "georg-data"
-    new_config = make_config(dst, exported.tmp_path / "new" / "recordings")
+def _moved_instance(exported, extra_outputs=(), seed_modules=False):
+    """Export, import elsewhere, and return (new_config, engine) for the moved instance."""
     from georg.core.config import OutputConfig
+    from georg.db.repositories import IdentityRepository, ModuleConfigRepository
 
-    new_config = new_config.model_copy(
-        update={
-            "outputs": (
-                *new_config.outputs,
-                OutputConfig(name="toml_archive", type="static_archive"),
-                OutputConfig(name="retired", type="static_archive"),
+    if seed_modules:
+        with exported.sessions.begin() as s:
+            repo = ModuleConfigRepository(s)
+            repo.create("output", "archive", "static_archive", options={}, source="ui")
+            repo.create(
+                "output", "retired", "static_archive", options={}, source="ui", enabled=False
             )
-        }
-    )
+            IdentityRepository(s).mark_modules_seeded()
+    bundle = exported.tmp_path / f"reexported-{seed_modules}.georg"
+    export_bundle(exported.config, exported.engine, database_path(exported.config.data_dir), bundle)
+    dst = exported.tmp_path / f"moved-{seed_modules}" / "georg-data"
+    new_config = make_config(dst, exported.tmp_path / "new" / "recordings")
+    if extra_outputs:
+        new_config = new_config.model_copy(
+            update={
+                "outputs": (
+                    *new_config.outputs,
+                    *(OutputConfig(name=n, type="static_archive") for n in extra_outputs),
+                )
+            }
+        )
     import_bundle(new_config, bundle)
+    return new_config, create_engine(database_path(dst))
 
-    engine = create_engine(database_path(dst))
+
+def _resumed_rebuilds(new_config, engine):
     try:
         sessions = session_factory(engine)
-        new_queue = JobQueue(engine)
         target = FakeTarget(existing=ExternalRef(target="website", external_id="post-1"))
-        report = resume(new_config, sessions, queue=new_queue, targets={"website": target})
+        report = resume(new_config, sessions, queue=JobQueue(engine), targets={"website": target})
         assert report.resumed
         with sessions() as s:
             rebuilds = [j for j in s.scalars(select(Job)) if j.kind == "rebuild_output"]
-        payloads = sorted(j.payload["output"] for j in rebuilds)
-        # "retired" stays disabled in the database even though the file lists it.
-        assert payloads == ["archive", "toml_archive"]
+        return sorted(j.payload["output"] for j in rebuilds)
     finally:
         engine.dispose()
+
+
+def test_resume_requeues_archive_rebuilds_seeded(exported) -> None:
+    """A seeded instance's database is the whole module list: enabled archives are
+    rebuilt, disabled ones are not, and TOML additions no longer apply."""
+    new_config, engine = _moved_instance(
+        exported, extra_outputs=("toml_archive",), seed_modules=True
+    )
+    assert _resumed_rebuilds(new_config, engine) == ["archive"]
+
+
+def test_resume_requeues_archive_rebuilds_unseeded(exported) -> None:
+    """Before module seeding the TOML file rules, so its archives are rebuilt."""
+    new_config, engine = _moved_instance(exported, extra_outputs=("toml_archive",))
+    assert _resumed_rebuilds(new_config, engine) == ["toml_archive"]
