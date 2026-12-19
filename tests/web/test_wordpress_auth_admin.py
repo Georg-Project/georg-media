@@ -661,3 +661,127 @@ def test_literal_key_requires_secrets_key(env: Any, monkeypatch: pytest.MonkeyPa
         follow_redirects=False,
     )
     assert response.status_code == 303
+
+
+def test_handshake_rejects_unrelated_redirect() -> None:
+    def handle(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/wp-json/georg/v1/users"):
+            return httpx.Response(200, json={"users": [{"id": 1, "georg_role": "admin"}]})
+        if "/wp-json/georg/v1/sermons/" in path:
+            return httpx.Response(404, json={"version": "0.7.0"})
+        if "admin-post.php" in path:
+            return httpx.Response(302, headers={"location": "https://holding.example/"})
+        return httpx.Response(404)
+
+    result = handshake(handle)
+    assert not result.ok
+    assert "wp-login.php" in result.message
+
+
+def test_save_while_enabled_requires_disable_panel(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, engine = env
+    _login(client)
+    _enable_wordpress_mode(client, monkeypatch)
+    _break_glass(client, engine)
+    token = _csrf(client)
+    # saving with enabled unchecked must not bypass Guard 2
+    response = client.post("/admin/sign-in/save", data=_save_form(token), follow_redirects=False)
+    assert response.status_code == 400
+    assert "disable panel" in response.text
+    with session_factory(engine).begin() as s:
+        current = WordPressAuthRepository(s).current_version()
+        assert current is not None and current.enabled
+
+
+def test_save_strips_userinfo(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    client, engine = env
+    _login(client)
+    token = _csrf(client)
+    response = client.post(
+        "/admin/sign-in/save",
+        data=_save_form(token, site_url="https://user:passw0rd@www.example.org"),
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    with session_factory(engine).begin() as s:
+        current = WordPressAuthRepository(s).current_version()
+        assert current is not None
+        assert current.site_url == "https://www.example.org"
+        assert "passw0rd" not in (current.site_url or "")
+    page = client.get("/admin/settings")
+    assert "passw0rd" not in page.text
+
+
+def test_save_rejects_invalid_key_id_when_disabled(env: Any) -> None:
+    client, engine = env
+    _login(client)
+    token = _csrf(client)
+    response = client.post("/admin/sign-in/save", data=_save_form(token, key_id="bad key!"))
+    assert response.status_code == 400
+    with session_factory(engine).begin() as s:
+        assert WordPressAuthRepository(s).current_version() is None
+
+
+def test_save_rejects_bad_scheme_when_disabled(env: Any) -> None:
+    client, _engine = env
+    _login(client)
+    token = _csrf(client)
+    response = client.post(
+        "/admin/sign-in/save", data=_save_form(token, site_url="ftp://example.org")
+    )
+    assert response.status_code == 400
+
+
+def test_save_rejects_http_without_insecure_flag(env: Any) -> None:
+    client, _ = env
+    _login(client)
+    token = _csrf(client)
+    response = client.post(
+        "/admin/sign-in/save", data=_save_form(token, site_url="http://www.example.org")
+    )
+    assert response.status_code == 400
+    assert "https" in response.text
+
+
+def test_save_enabled_rejects_when_wp_admins_disabled_locally(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, engine = env
+    # root is linked to wp user 1 and disabled; a second, unrelated admin drives the UI
+    with session_factory(engine).begin() as s:
+        users = UserRepository(s)
+        root = users.by_username("root")
+        assert root is not None
+        root.external_id = "1"
+        root.disabled_at = utcnow()
+        users.add("root2", hash_password(PASSWORD), "admin")
+    _login(client, "root2")
+    body = {"users": [{"id": 1, "georg_role": "admin"}]}
+    _patch_bridge(monkeypatch, bridge_handler(users_body=body))
+    token = _csrf(client)
+    response = client.post(
+        "/admin/sign-in/save", data=_save_form(token, enabled="true"), follow_redirects=False
+    )
+    assert response.status_code == 400
+    assert "disabled" in response.text
+    with session_factory(engine).begin() as s:
+        current = WordPressAuthRepository(s).current_version()
+        assert current is None or not current.enabled
+
+
+def test_save_enabled_passes_when_wp_admin_is_unknown_local(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """WordPress admins with no local account yet are fine: the callback creates them."""
+    client, _engine = env
+    _login(client)
+    body = {"users": [{"id": 99, "georg_role": "admin"}]}
+    _patch_bridge(monkeypatch, bridge_handler(users_body=body))
+    token = _csrf(client)
+    response = client.post(
+        "/admin/sign-in/save", data=_save_form(token, enabled="true"), follow_redirects=False
+    )
+    assert response.status_code == 303
