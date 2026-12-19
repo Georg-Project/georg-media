@@ -82,6 +82,7 @@ from georg.web.wordpress_auth import (
     AUTH_CHECKED,
     AUTH_DISPLAY_NAME,
     AUTH_ROLE,
+    AUTH_SITE,
     AUTH_STATE,
     AUTH_WP_USER,
     new_state,
@@ -381,13 +382,13 @@ def create_app(
         # sessions) authorize anything: a password session from before the mode
         # was enabled does not.
         wordpress_enabled = config.wordpress_auth is not None and config.wordpress_auth.enabled
-        if (
-            wordpress_enabled
-            and user.external_id is None
-            and not request.session.get(SESSION_BREAK_GLASS)
-        ):
-            request.session.clear()
-            raise LoginRequired
+        if wordpress_enabled and not request.session.get(SESSION_BREAK_GLASS):
+            assert config.wordpress_auth is not None
+            wordpress_session = isinstance(request.session.get(AUTH_WP_USER), int)
+            same_site = request.session.get(AUTH_SITE) == config.wordpress_auth.site_url
+            if user.external_id is None or not wordpress_session or not same_site:
+                request.session.clear()
+                raise LoginRequired
         if not wordpress_enabled and isinstance(request.session.get(AUTH_WP_USER), int):
             request.session.clear()
             raise LoginRequired
@@ -566,6 +567,7 @@ def create_app(
             request.session[AUTH_DISPLAY_NAME] = parsed.display_name
             request.session[AUTH_ROLE] = parsed.role
             request.session[AUTH_WP_USER] = parsed.wp_user_id
+            request.session[AUTH_SITE] = auth.site_url
             request.session[AUTH_CHECKED] = int(time.time())
             return _redirect(safe_next(next_target if isinstance(next_target, str) else "/"))
         except ValueError as exc:
