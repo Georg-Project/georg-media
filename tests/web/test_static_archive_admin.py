@@ -100,6 +100,7 @@ def _archive_form(token: str, **overrides: Any) -> dict[str, Any]:
         "name": "archive",
         "renditions": ["sermon"],
         "transcript": "1",
+        "opt_provider": "custom",
         "opt_bucket": "sermons-test-bucket",
         "opt_region": "us-east-1",
         "opt_prefix": "",
@@ -644,3 +645,38 @@ def test_nullable_choice_defaults_to_unset(env: tuple[TestClient, Engine, GeorgC
     assert ver.options.get("addressing_style") is None
     page = client.get(f"/admin/inputs-outputs/{mod.id}/edit")
     assert "(default)" in page.text
+
+
+def test_provider_preset_r2_form_roundtrip(env: tuple[TestClient, Engine, GeorgConfig]) -> None:
+    client, engine, _ = env
+    _login(client, "root")
+    page = client.get("/admin/inputs-outputs/new?kind=output&module_type=static_archive")
+    assert "AWS S3" in page.text
+    assert "Cloudflare R2" in page.text
+    assert "Backblaze B2" in page.text
+    assert "MinIO" in page.text
+    assert "Custom S3-compatible" in page.text
+    assert "https://&lt;account_id&gt;.r2.cloudflarestorage.com" in page.text
+
+    _create_archive(
+        client,
+        opt_provider="r2",
+        opt_region="",
+        opt_endpoint_url="https://account123.r2.cloudflarestorage.com",
+        opt_auth_mode="access_key",
+        opt_access_key_id="r2-key-id",
+        opt_secret_access_key="r2-secret-key",
+        opt_cloudfront_distribution_id="",
+    )
+    with session_factory(engine)() as s:
+        mod = ModuleConfigRepository(s).by_name("output", "archive")
+        assert mod is not None
+        ver = ModuleConfigRepository(s).current_version(mod.id)
+    assert ver.options["provider"] == "r2"
+    assert ver.options["region"] == "auto"
+    assert ver.options["endpoint_url"] == "https://account123.r2.cloudflarestorage.com"
+    assert ver.options["cloudfront_distribution_id"] is None
+
+    edit = client.get(f"/admin/inputs-outputs/{mod.id}/edit")
+    assert 'value="r2" selected' in edit.text
+    assert "r2-secret-key" not in edit.text

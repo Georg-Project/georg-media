@@ -60,8 +60,9 @@ class FakeS3:
 
         return StoredObject(key=key, size=len(self.objects[key]), sha256=self.hashes.get(key))
 
-    def list_keys(self, prefix: str) -> list[str]:
-        return sorted(k for k in self.objects if k.startswith(prefix))
+    def list_keys(self, prefix: str, max_keys: int | None = None) -> list[str]:
+        keys = sorted(k for k in self.objects if k.startswith(prefix))
+        return keys[:max_keys] if max_keys is not None else keys
 
     def delete(self, key: str) -> None:
         self.deletes.append(key)
@@ -87,6 +88,7 @@ def make_output(
     store: FakeS3,
     invalidator: FakeInvalidator | None = None,
     name: str = "archive",
+    http_get: Any = None,
     **options: Any,
 ) -> StaticArchiveOutput:
     opts = {
@@ -98,10 +100,20 @@ def make_output(
         "accent": "#354f8c",
         **options,
     }
+    if http_get is None:
+
+        def offline_http_get(
+            url: str, headers: dict[str, str], timeout: float
+        ) -> tuple[int, dict[str, str], bytes]:
+            raise OSError("public HTTP probe disabled for the injected fake store")
+
+        http_get = offline_http_get
     config = OutputConfig(
         name=name, type="static_archive", options=opts, renditions=("sermon",), transcript=True
     )
-    return StaticArchiveOutput(config, store=store, invalidator=invalidator, clock=fixed_clock)
+    return StaticArchiveOutput(
+        config, store=store, invalidator=invalidator, clock=fixed_clock, http_get=http_get
+    )
 
 
 AUDIO = b"ID3\x04\x00\x00\x00\x00\x00\x00fake sermon audio bytes for tests"
@@ -845,3 +857,253 @@ def test_connection_check_failure_no_secret_leak(tmp_path: Path) -> None:
     assert not result.ok
     assert "secret-key-material" not in result.message
     assert "AKIATESTUSEREXAMPLE" not in result.message
+
+
+def test_provider_presets_validation() -> None:
+    base = {
+        "bucket": "sermons",
+        "base_url": "https://sermons.example.org",
+        "church_name": "Example Church",
+        "archive_title": "Sermons",
+        "accent": "#354f8c",
+        "auth_mode": "access_key",
+        "access_key_id": "key-id",
+        "secret_access_key": "secret",
+    }
+    r2 = StaticArchiveOptions.model_validate(
+        {
+            **base,
+            "provider": "r2",
+            "endpoint_url": "https://account.r2.cloudflarestorage.com",
+        }
+    )
+    assert r2.region == "auto"
+    assert r2.cloudfront_distribution_id is None
+
+    minio = StaticArchiveOptions.model_validate(
+        {
+            **base,
+            "provider": "minio",
+            "endpoint_url": "https://minio.example.org",
+        }
+    )
+    assert minio.addressing_style == "path"
+
+    with pytest.raises(ValueError, match="https endpoint"):
+        StaticArchiveOptions.model_validate(
+            {
+                **base,
+                "provider": "r2",
+                "endpoint_url": "http://account.r2.cloudflarestorage.com",
+            }
+        )
+    with pytest.raises(ValueError, match="AWS-native"):
+        StaticArchiveOptions.model_validate(
+            {
+                **base,
+                "provider": "aws",
+                "endpoint_url": "https://s3.us-east-1.amazonaws.com",
+            }
+        )
+
+    custom = StaticArchiveOptions.model_validate(base)
+    assert custom.provider == "custom"
+    assert custom.auth_mode == "access_key"
+
+
+@pytest.mark.parametrize(
+    ("provider", "endpoint"),
+    (
+        ("r2", "https://account.r2.cloudflarestorage.com"),
+        ("backblaze", "https://s3.us-east-005.backblazeb2.com"),
+        ("minio", "https://minio.example.org"),
+    ),
+)
+def test_non_aws_providers_require_access_key_and_endpoint(provider: str, endpoint: str) -> None:
+    base = {
+        "bucket": "sermons",
+        "base_url": "https://sermons.example.org",
+        "church_name": "Example Church",
+        "archive_title": "Sermons",
+        "accent": "#354f8c",
+        "auth_mode": "access_key",
+        "access_key_id": "key-id",
+        "secret_access_key": "secret",
+    }
+    with pytest.raises(ValueError, match="access_key"):
+        StaticArchiveOptions.model_validate(
+            {
+                **base,
+                "provider": provider,
+                "endpoint_url": endpoint,
+                "auth_mode": "instance_role",
+                "access_key_id": None,
+                "secret_access_key": None,
+            }
+        )
+    with pytest.raises(ValueError, match="endpoint_url"):
+        StaticArchiveOptions.model_validate({**base, "provider": provider})
+
+
+def test_feed_cache_ttl_is_five_minutes(tmp_path: Path) -> None:
+    store = FakeS3()
+    publish_one(store, tmp_path)
+    assert store.cache_control["feed.xml"] == "public, max-age=300"
+    assert store.cache_control["index.html"] == "public, max-age=60"
+    assert store.cache_control["_meta/build.json"] == "no-store"
+
+
+def test_default_store_provider_client_construction(monkeypatch: pytest.MonkeyPatch) -> None:
+    import boto3
+
+    from georg.modules.outputs.static_archive.storage import default_store
+
+    calls: list[dict[str, Any]] = []
+
+    def fake_client(service: str, **kwargs: Any) -> object:
+        assert service == "s3"
+        calls.append(kwargs)
+        return object()
+
+    monkeypatch.setattr(boto3, "client", fake_client)
+
+    def build(**overrides: Any) -> dict[str, Any]:
+        kwargs = {
+            "bucket": "sermons",
+            "provider": "custom",
+            "region": None,
+            "endpoint_url": None,
+            "addressing_style": None,
+            "auth_mode": "access_key",
+            "access_key_id": "key",
+            "secret_access_key": "secret",
+        }
+        kwargs.update(overrides)
+        default_store(**kwargs)
+        return calls.pop()
+
+    r2 = build(provider="r2", endpoint_url="https://account.r2.cloudflarestorage.com")
+    assert r2["region_name"] == "auto"
+    assert r2["endpoint_url"] == "https://account.r2.cloudflarestorage.com"
+    assert r2["config"].request_checksum_calculation == "when_required"
+    assert r2["config"].response_checksum_validation == "when_required"
+
+    minio = build(
+        provider="minio", endpoint_url="https://minio.example.org", addressing_style="path"
+    )
+    assert minio["config"].request_checksum_calculation == "when_required"
+    assert minio["config"].s3 == {"addressing_style": "path"}
+
+    backblaze = build(
+        provider="backblaze",
+        region="us-east-005",
+        endpoint_url="https://s3.us-east-005.backblazeb2.com",
+    )
+    assert backblaze["region_name"] == "us-east-005"
+    assert backblaze["config"].response_checksum_validation == "when_required"
+
+    aws = build(provider="aws", region="us-east-1")
+    assert aws["region_name"] == "us-east-1"
+    assert aws["endpoint_url"] is None
+    assert aws["config"] is None
+
+    custom_endpoint = build(endpoint_url="https://s3-compatible.example.org")
+    assert custom_endpoint["config"].request_checksum_calculation == "when_required"
+
+
+def test_connection_check_write_probe_stays_inside_prefix() -> None:
+    store = FakeS3()
+    output = make_output(store, prefix="georg/")
+    result = output.check()
+    assert result.ok
+    probes = [key for key in store.puts if key.startswith("georg/_meta/connection-probe-")]
+    assert len(probes) == 1
+    assert probes[0].endswith(".txt")
+    assert probes[0] in store.deletes
+    assert probes[0] not in store.objects
+    assert all(key.startswith("georg/") for key in [*store.puts, *store.deletes])
+    assert "write probe passed" in result.message
+
+
+def test_connection_check_public_serving_range() -> None:
+    calls: list[tuple[str, dict[str, str]]] = []
+
+    def good_get(
+        url: str, headers: dict[str, str], timeout: float
+    ) -> tuple[int, dict[str, str], bytes]:
+        calls.append((url, headers))
+        if "Range" in headers:
+            return 206, {"Content-Type": "text/plain; charset=utf-8"}, b"g"
+        return 200, {"Content-Type": "text/plain; charset=utf-8"}, b"georg"
+
+    store = FakeS3()
+    result = make_output(store, http_get=good_get).check()
+    assert result.ok
+    assert "GET 200" in result.message
+    assert "Range 206" in result.message
+    assert calls[0][0].startswith("https://sermons.example.org/_meta/connection-probe-")
+    assert calls[0][0].endswith(".txt")
+    assert calls[1][1] == {"Range": "bytes=0-0"}
+
+    def buffered_get(
+        url: str, headers: dict[str, str], timeout: float
+    ) -> tuple[int, dict[str, str], bytes]:
+        return 200, {"Content-Type": "text/plain; charset=utf-8"}, b"x"
+
+    result = make_output(FakeS3(), http_get=buffered_get).check()
+    assert result.ok
+    assert "not 206 Partial Content" in result.message
+
+    def offline_get(
+        url: str, headers: dict[str, str], timeout: float
+    ) -> tuple[int, dict[str, str], bytes]:
+        raise OSError("offline")
+
+    result = make_output(FakeS3(), http_get=offline_get).check()
+    assert result.ok
+    assert "not reachable" in result.message
+
+
+def test_connection_check_collision_only_before_first_build(tmp_path: Path) -> None:
+    store = FakeS3(objects={"index.html": b"legacy", "feed.xml": b"legacy feed"})
+    result = make_output(store).check()
+    assert result.ok
+    assert "collision warning" in result.message
+    assert "index.html" in result.message and "feed.xml" in result.message
+
+    built = FakeS3()
+    make_output(built).publish(make_request(tmp_path))
+    built.objects["index.html"] = b"foreign replacement"
+    result = make_output(built).check()
+    assert result.ok
+    assert "collision warning" not in result.message
+
+
+def test_connection_check_r2_has_no_cloudfront_requirement() -> None:
+    store = FakeS3()
+    result = make_output(
+        store,
+        provider="r2",
+        region=None,
+        endpoint_url="https://account.r2.cloudflarestorage.com",
+        auth_mode="access_key",
+        access_key_id="key-id",
+        secret_access_key="secret-key",
+    ).check()
+    assert result.ok
+    assert "CloudFront" not in result.message
+
+
+def test_boto3_store_bounded_prefix_list() -> None:
+    from georg.modules.outputs.static_archive.storage import Boto3ObjectStore
+
+    calls: list[dict[str, Any]] = []
+
+    class FakeClient:
+        def list_objects_v2(self, **kwargs: Any) -> dict[str, Any]:
+            calls.append(kwargs)
+            return {"Contents": [{"Key": "georg/index.html"}], "IsTruncated": True}
+
+    store = Boto3ObjectStore(FakeClient(), "sermons")  # type: ignore[arg-type]
+    assert store.list_keys("georg/", max_keys=1) == ["georg/index.html"]
+    assert calls == [{"Bucket": "sermons", "Prefix": "georg/", "MaxKeys": 1}]

@@ -46,17 +46,40 @@ def contrast_ratio(foreground: str, background: str) -> float:
 class StaticArchiveOptions(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
+    provider: Literal["aws", "r2", "backblaze", "minio", "custom"] = Field(
+        default="custom",
+        description=(
+            "Storage provider preset. Choose Cloudflare R2, Backblaze B2, MinIO, or AWS S3 "
+            "for guided validation; choose Custom for another S3-compatible service."
+        ),
+    )
     bucket: str = Field(min_length=1)
-    region: str | None = None
+    region: str | None = Field(
+        default=None,
+        description=(
+            "Storage region. Use auto for Cloudflare R2; AWS uses regions such as us-east-1."
+        ),
+    )
     prefix: str = ""
     """Optional key prefix, normalized without a leading slash, ending in '/' when set."""
     base_url: str
     """Canonical public site root, e.g. "https://sermons.example.org"."""
     timezone: str | None = None
-    cloudfront_distribution_id: str | None = None
-    endpoint_url: str | None = None
-    """S3-compatible endpoint; empty for AWS."""
-    addressing_style: Literal["virtual", "path"] | None = None
+    cloudfront_distribution_id: str | None = Field(
+        default=None,
+        description="Optional AWS CloudFront distribution id. Leave empty for R2, B2, and MinIO.",
+    )
+    endpoint_url: str | None = Field(
+        default=None,
+        description=(
+            "S3 API endpoint. For Cloudflare R2 use "
+            "https://<account_id>.r2.cloudflarestorage.com; leave empty for AWS S3."
+        ),
+    )
+    addressing_style: Literal["virtual", "path"] | None = Field(
+        default=None,
+        description="Usually automatic. MinIO commonly uses path addressing.",
+    )
     auth_mode: Literal["instance_role", "access_key"] = "instance_role"
     access_key_id: str | None = None
     secret_access_key: str | None = None
@@ -96,6 +119,22 @@ class StaticArchiveOptions(BaseModel):
     def _color(cls, value: str, info: object) -> str:
         return check_hex_color(value, getattr(info, "field_name", "color"))
 
+    @model_validator(mode="before")
+    @classmethod
+    def _provider_defaults(cls, data: object) -> object:
+        if not isinstance(data, dict):
+            return data
+        values = dict(data)
+        for field in ("region", "cloudfront_distribution_id", "endpoint_url", "addressing_style"):
+            if values.get(field) == "":
+                values[field] = None
+        provider = values.get("provider") or "custom"
+        if provider == "r2" and values.get("region") in (None, ""):
+            values["region"] = "auto"
+        if provider == "minio" and values.get("addressing_style") in (None, ""):
+            values["addressing_style"] = "path"
+        return values
+
     @model_validator(mode="after")
     def _validate(self) -> "StaticArchiveOptions":
         scheme = urlsplit(self.base_url).scheme
@@ -112,6 +151,21 @@ class StaticArchiveOptions(BaseModel):
             raise ValueError("church_url must be an http(s) URL")
         if self.auth_mode == "access_key" and not (self.access_key_id and self.secret_access_key):
             raise ValueError("access_key auth_mode requires access_key_id and secret_access_key")
+
+        endpoint = self.endpoint_url or None
+        endpoint_scheme = urlsplit(endpoint).scheme if endpoint else ""
+        endpoint_host = urlsplit(endpoint).netloc if endpoint else ""
+        if self.provider == "aws" and endpoint:
+            raise ValueError("provider aws uses AWS-native endpoints; leave endpoint_url empty")
+        if self.provider in ("r2", "backblaze", "minio"):
+            if self.auth_mode != "access_key":
+                raise ValueError(f"provider {self.provider} requires access_key authentication")
+            if not endpoint:
+                raise ValueError(f"provider {self.provider} requires endpoint_url")
+            if endpoint_scheme not in ("http", "https") or not endpoint_host:
+                raise ValueError("endpoint_url must be an absolute http(s) URL")
+            if self.provider in ("r2", "backblaze") and endpoint_scheme != "https":
+                raise ValueError(f"provider {self.provider} requires an https endpoint_url")
         # WCAG AA hard rejections: body text vs both reading backgrounds.
         for surface_name, surface in (("background", self.background), ("surface", self.surface)):
             if contrast_ratio(self.text, surface) < 4.5:

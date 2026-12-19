@@ -424,3 +424,50 @@ def test_resume_requeues_archive_rebuilds_unseeded(exported) -> None:
     """Before module seeding the TOML file rules, so its archives are rebuilt."""
     new_config, engine = _moved_instance(exported, extra_outputs=("toml_archive",))
     assert _resumed_rebuilds(new_config, engine) == ["toml_archive"]
+
+
+def test_static_archive_provider_export_import_roundtrip(exported) -> None:
+    """Provider presets and endpoint configuration survive instance export/import."""
+    from georg.db.repositories import ModuleConfigRepository
+
+    options = {
+        "provider": "r2",
+        "bucket": "sermons-r2",
+        "region": "auto",
+        "prefix": "georg/",
+        "base_url": "https://sermons.example.org",
+        "endpoint_url": "https://account123.r2.cloudflarestorage.com",
+        "auth_mode": "access_key",
+        "access_key_id": "env:R2_ACCESS_KEY_ID",
+        "secret_access_key": "env:R2_SECRET_ACCESS_KEY",
+        "church_name": "Example Church",
+        "archive_title": "Sermons",
+        "accent": "#354f8c",
+    }
+    with exported.sessions.begin() as s:
+        ModuleConfigRepository(s).create(
+            "output",
+            "archive",
+            "static_archive",
+            options=options,
+            renditions=("sermon",),
+            transcript=True,
+            source="ui",
+        )
+    bundle = exported.tmp_path / "provider-roundtrip.georg"
+    export_bundle(exported.config, exported.engine, database_path(exported.config.data_dir), bundle)
+    dst = exported.tmp_path / "provider-moved" / "georg-data"
+    import_bundle(make_config(dst, exported.tmp_path / "new" / "recordings"), bundle)
+
+    engine = create_engine(database_path(dst))
+    try:
+        with session_factory(engine)() as s:
+            mod = ModuleConfigRepository(s).by_name("output", "archive")
+            assert mod is not None
+            version = ModuleConfigRepository(s).current_version(mod.id)
+            assert version.options["provider"] == "r2"
+            assert version.options["region"] == "auto"
+            assert version.options["endpoint_url"] == options["endpoint_url"]
+            assert version.options["prefix"] == "georg/"
+    finally:
+        engine.dispose()
