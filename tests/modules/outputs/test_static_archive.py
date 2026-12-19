@@ -1158,6 +1158,8 @@ def test_connection_check_collision_only_before_first_build(tmp_path: Path) -> N
     result = make_output(store).check()
     assert result.ok
     assert "collision warning" in result.message
+    assert "first publish or rebuild will refuse" in result.message
+    assert "non-empty prefix" in result.message
     assert "index.html" in result.message and "feed.xml" in result.message
 
     built = FakeS3()
@@ -1166,6 +1168,208 @@ def test_connection_check_collision_only_before_first_build(tmp_path: Path) -> N
     result = make_output(built).check()
     assert result.ok
     assert "collision warning" not in result.message
+
+
+@pytest.mark.parametrize(
+    ("prefix", "foreign_key"),
+    (
+        ("", "index.html"),
+        ("", "feed.xml"),
+        ("georg/", "georg/index.html"),
+        ("georg/", "georg/feed.xml"),
+    ),
+)
+def test_first_publish_refuses_foreign_boundary_objects_without_writes(
+    tmp_path: Path, prefix: str, foreign_key: str
+) -> None:
+    store = FakeS3(objects={foreign_key: b"legacy bytes"})
+    output = make_output(store, prefix=prefix)
+
+    with pytest.raises(ModuleError, match="will not overwrite or delete files it did not create"):
+        output.publish(make_request(tmp_path))
+    assert store.puts == []
+    assert store.deletes == []
+    assert store.objects[foreign_key] == b"legacy bytes"
+
+    remedy = "different empty prefix" if prefix else "non-empty prefix such as 'georg/'"
+    with pytest.raises(ModuleError, match=remedy):
+        output.rebuild()
+    assert store.puts == []
+    assert store.deletes == []
+    assert store.objects[foreign_key] == b"legacy bytes"
+
+
+def test_empty_s3_folder_marker_does_not_block_first_publish(tmp_path: Path) -> None:
+    store = FakeS3(objects={"georg/": b""})
+    output = make_output(store, prefix="georg/")
+
+    output.publish(make_request(tmp_path))
+    assert store.objects["georg/"] == b""
+    assert "georg/_meta/build.json" in store.objects
+    assert "georg/index.html" in store.objects
+
+
+def test_short_truncated_listing_does_not_hide_content_behind_folder_marker(
+    tmp_path: Path,
+) -> None:
+    class ShortPageStore(FakeS3):
+        def list_keys(self, prefix: str, max_keys: int | None = None) -> list[str]:
+            if max_keys is not None and prefix == "georg/":
+                return ["georg/"]
+            return super().list_keys(prefix, max_keys)
+
+    store = ShortPageStore(
+        objects={"georg/": b"", "georg/search/index.html": b"legacy search page"}
+    )
+    output = make_output(store, prefix="georg/")
+
+    with pytest.raises(ModuleError, match="will not overwrite or delete files it did not create"):
+        output.publish(make_request(tmp_path))
+    assert store.puts == []
+    assert store.objects["georg/search/index.html"] == b"legacy search page"
+
+
+def test_first_publish_refuses_nested_foreign_object_inside_managed_prefix(
+    tmp_path: Path,
+) -> None:
+    store = FakeS3(objects={"georg/search/index.html": b"legacy search page"})
+    output = make_output(store, prefix="georg/")
+
+    with pytest.raises(ModuleError, match="will not overwrite or delete files it did not create"):
+        output.publish(make_request(tmp_path))
+    assert store.puts == []
+    assert store.deletes == []
+    assert store.objects["georg/search/index.html"] == b"legacy search page"
+
+
+def test_markerless_empty_build_manifest_does_not_prove_ownership(tmp_path: Path) -> None:
+    forged_manifest = json.dumps({"schema": 1, "built_at": NOW.isoformat(), "objects": {}}).encode()
+    store = FakeS3(objects={"_meta/build.json": forged_manifest, "index.html": b"legacy"})
+    output = make_output(store)
+
+    with pytest.raises(ModuleError, match="will not overwrite or delete files it did not create"):
+        output.publish(make_request(tmp_path))
+    assert store.puts == []
+    assert store.objects["index.html"] == b"legacy"
+
+
+def test_empty_prefix_refuses_preexisting_foreign_bucket_objects(tmp_path: Path) -> None:
+    store = FakeS3(objects={"audio/legacy-sermon.mp3": b"legacy audio"})
+    output = make_output(store)
+    with pytest.raises(ModuleError, match="Georg did not create"):
+        output.publish(make_request(tmp_path))
+    assert store.puts == []
+    assert store.deletes == []
+    assert store.objects["audio/legacy-sermon.mp3"] == b"legacy audio"
+
+
+def test_successful_first_publish_writes_owned_build_lineage_and_retries(
+    tmp_path: Path,
+) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(make_request(tmp_path))
+
+    manifest = json.loads(store.objects["_meta/build.json"])
+    assert manifest["schema"] == 1
+    assert manifest["generator"] == "georg.static_archive"
+    assert manifest["objects"]["index.html"]
+    assert manifest["objects"]["feed.xml"]
+
+    output.publish(make_request(tmp_path, title="Retried Title"))
+    output.rebuild()
+    output.unpublish("georg:test:service-1:archive")
+    assert json.loads(store.objects["_meta/build.json"])["generator"] == "georg.static_archive"
+
+
+def test_write_boundary_property_across_publish_rebuild_withdrawal_and_check(
+    tmp_path: Path,
+) -> None:
+    foreign = {
+        "legacy/audio/2015-sermon.mp3": b"legacy audio bytes",
+        "legacy-site/index.html": b"legacy html bytes",
+    }
+    store = FakeS3(objects=dict(foreign))
+    logo = tmp_path / "logo.png"
+    logo.write_bytes(b"\x89PNG\r\n\x1a\nfake logo")
+    output = make_output(store, prefix="georg/", logo_path=str(logo))
+    output.publish(make_request(tmp_path, key="georg:test:service-1:archive"))
+    output.publish(make_request(tmp_path, key="georg:test:service-1:archive", title="Edited"))
+    output.rebuild()
+    output.unpublish("georg:test:service-1:archive")
+    result = output.check()
+    assert result.ok
+
+    mutating_keys = [*store.puts, *store.deletes]
+    assert mutating_keys
+    assert any(key.startswith("georg/assets/branding/logo-") for key in store.puts)
+    assert any(key.startswith("georg/assets/media/") for key in store.deletes)
+    assert any(key.startswith("georg/preachers/jane-doe/") for key in store.deletes)
+    assert all(key.startswith("georg/") for key in mutating_keys)
+    for key, data in foreign.items():
+        assert store.objects[key] == data  # byte-for-byte untouched
+
+
+def test_empty_prefix_operations_never_touch_foreign_objects_added_after_ownership(
+    tmp_path: Path,
+) -> None:
+    from georg.modules.outputs.static_archive.storage import is_managed_archive_key
+
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(make_request(tmp_path))
+    foreign = {
+        "legacy/audio/2015-sermon.mp3": b"legacy audio bytes",
+        "legacy-site/index.html": b"legacy html bytes",
+    }
+    store.objects.update(foreign)
+    store.puts.clear()
+    store.deletes.clear()
+
+    output.publish(make_request(tmp_path, title="Edited"))
+    output.rebuild()
+    output.unpublish("georg:test:service-1:archive")
+    assert output.check().ok
+
+    mutating_keys = [*store.puts, *store.deletes]
+    assert mutating_keys
+    assert all(is_managed_archive_key(key) for key in mutating_keys)
+    for key, data in foreign.items():
+        assert store.objects[key] == data
+
+
+def test_scoped_object_store_rejects_mutations_outside_boundary() -> None:
+    from georg.modules.outputs.static_archive.storage import (
+        ScopedObjectStore,
+        WriteBoundaryError,
+    )
+
+    backing = FakeS3()
+    scoped = ScopedObjectStore(backing, "georg/")
+    for key in (
+        "other/index.html",
+        "/georg/index.html",
+        "georg/../escape.txt",
+        "georg//double-slash.txt",
+        "georg/unmanaged.txt",
+    ):
+        with pytest.raises(WriteBoundaryError):
+            scoped.put(key, b"x", content_type="text/plain", cache_control="no-store")
+        with pytest.raises(WriteBoundaryError):
+            scoped.delete(key)
+    assert backing.puts == []
+    assert backing.deletes == []
+
+    scoped.put("georg/index.html", b"x", content_type="text/html", cache_control="no-store")
+    scoped.delete("georg/index.html")
+    assert backing.puts == ["georg/index.html"]
+    assert backing.deletes == ["georg/index.html"]
+
+    root_scoped = ScopedObjectStore(backing, "")
+    for key in ("../escape.txt", "/absolute.txt", "legacy/audio.mp3"):
+        with pytest.raises(WriteBoundaryError):
+            root_scoped.put(key, b"x", content_type="text/plain", cache_control="no-store")
+    assert backing.puts == ["georg/index.html"]
 
 
 def test_connection_check_r2_has_no_cloudfront_requirement() -> None:

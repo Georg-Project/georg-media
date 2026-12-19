@@ -35,6 +35,7 @@ from georg.modules.outputs.static_archive.options import StaticArchiveOptions
 from georg.modules.outputs.static_archive.storage import (
     Invalidator,
     ObjectStore,
+    ScopedObjectStore,
     default_invalidator,
     default_store,
 )
@@ -42,6 +43,16 @@ from georg.modules.outputs.static_archive.theme import theme_css
 
 TYPE_NAME = "static_archive"
 STATE_SCHEMA = 1
+BUILD_SCHEMA = 1
+GENERATOR_MARKER = "georg.static_archive"
+BOUNDARY_ROOT_OBJECTS = (
+    "index.html",
+    "feed.xml",
+    "catalog.json",
+    "latest.json",
+    "sitemap.xml",
+    "robots.txt",
+)
 IMMUTABLE_CACHE = "public, max-age=31536000, immutable"
 MUTABLE_CACHE = "public, max-age=60"
 FEED_CACHE = "public, max-age=300"
@@ -171,7 +182,7 @@ class StaticArchiveOutput:
                     resolve_secret(opts.secret_access_key) if opts.secret_access_key else None
                 ),
             )
-        self._store = store
+        self._store: ObjectStore = ScopedObjectStore(store, opts.prefix)
         if invalidator is None and opts.cloudfront_distribution_id:
             invalidator = default_invalidator(opts.region)
         self._invalidator = invalidator
@@ -280,6 +291,7 @@ class StaticArchiveOutput:
 
         prior = self._read_state(request.publication_key)
         states = self._scan_states()
+        self._assert_first_write_ownership()
         if prior is not None and prior.get("slug"):
             slug = str(prior["slug"])
         else:
@@ -580,15 +592,123 @@ class StaticArchiveOutput:
         )
         return objects
 
-    def _read_build_manifest(self) -> dict[str, Any]:
-        raw = self._store.get(self._key("_meta/build.json"))
+    def _parse_build_manifest(self, raw: bytes | None) -> dict[str, Any] | None:
         if raw is None:
-            return {}
+            return None
         try:
             manifest = json.loads(raw)
         except ValueError:
             return {}
-        return manifest if isinstance(manifest, dict) else {}
+        if not isinstance(manifest, dict):
+            return {}
+        objects = manifest.get("objects")
+        if manifest.get("schema") != BUILD_SCHEMA or not isinstance(objects, dict):
+            return {}
+        generator = manifest.get("generator")
+        if generator is not None and generator != GENERATOR_MARKER:
+            return {}
+        if generator is None and (not objects or not isinstance(manifest.get("built_at"), str)):
+            return {}  # markerless manifests are accepted only for legacy completed builds
+        return manifest
+
+    def _read_build_manifest(self) -> dict[str, Any]:
+        return self._parse_build_manifest(self._store.get(self._key("_meta/build.json"))) or {}
+
+    def _ownership_conflicts(self) -> tuple[list[str], list[str], bool]:
+        """Foreign boundary objects when no valid build manifest proves Georg ownership."""
+        build_key = self._key("_meta/build.json")
+        raw_build = self._store.get(build_key)
+        if self._parse_build_manifest(raw_build):
+            return [], [], True
+
+        collisions: list[str] = []
+        if raw_build is not None:
+            collisions.append("_meta/build.json")
+        for rel in BOUNDARY_ROOT_OBJECTS:
+            if self._store.head(self._key(rel)) is not None:
+                collisions.append(rel)
+
+        foreign: list[str] = []
+        if not collisions:
+            # Before ownership is established the managed namespace must be empty:
+            # with an empty prefix that means a dedicated empty bucket, and with a
+            # non-empty prefix it means no pre-existing objects below that prefix.
+            # One content key is enough to prove the namespace is occupied. A key
+            # exactly equal to the prefix is only an S3 console folder marker: Georg
+            # can never write it (its prefix-relative key is empty), so it collides
+            # with nothing.
+            # Ownership is established once per archive; use the paginated listing so
+            # a short or implementation-specific page can never hide foreign content.
+            foreign = [
+                key
+                for key in self._store.list_keys(self.options.prefix)
+                if key != self.options.prefix
+            ]
+        return sorted(set(collisions)), sorted(set(foreign)), False
+
+    def _ownership_refusal_message(self) -> str | None:
+        collisions, foreign, owned = self._ownership_conflicts()
+        if owned or not (collisions or foreign):
+            return None
+        if collisions:
+            detail = "existing file(s) at " + ", ".join(collisions)
+        else:
+            examples = ", ".join(foreign[:3])
+            extra = f" and {len(foreign) - 3} more" if len(foreign) > 3 else ""
+            detail = f"existing object(s) Georg did not create ({examples}{extra})"
+        if self.options.prefix:
+            remedy = "Choose a different empty prefix or use a dedicated empty bucket."
+        else:
+            remedy = (
+                "Configure a non-empty prefix such as 'georg/' or use a dedicated empty bucket."
+            )
+        return (
+            f"found {detail}, but no Georg build manifest proves this archive owns them. "
+            "Georg will not overwrite or delete files it did not create. "
+            f"{remedy}"
+        )
+
+    def _manifest_payload(
+        self,
+        objects: dict[str, str],
+        *,
+        invalidation_id: str | None,
+        complete: bool,
+    ) -> dict[str, Any]:
+        return {
+            "schema": BUILD_SCHEMA,
+            "generator": GENERATOR_MARKER,
+            "built_at": self._clock().astimezone(UTC).isoformat(),
+            "objects": objects,
+            "invalidation": invalidation_id,
+            "complete": complete,
+        }
+
+    def _write_build_manifest(
+        self,
+        objects: dict[str, str],
+        *,
+        invalidation_id: str | None,
+        complete: bool,
+    ) -> None:
+        self._store.put(
+            self._key("_meta/build.json"),
+            _json_bytes(
+                self._manifest_payload(objects, invalidation_id=invalidation_id, complete=complete)
+            ),
+            content_type="application/json",
+            cache_control=META_CACHE,
+        )
+
+    def _assert_first_write_ownership(self) -> None:
+        refusal = self._ownership_refusal_message()
+        if refusal is not None:
+            raise ModuleError(f"{self.name}: {refusal}")
+        if not self._read_build_manifest():
+            # Ownership is established before any other write. If the process crashes
+            # mid-publish, this lineage object lets the retry proceed while foreign
+            # objects still trigger the refusal above on a genuinely first publish.
+            self._write_build_manifest({}, invalidation_id=None, complete=False)
 
     @staticmethod
     def _viewer_paths(rel_key: str, prefix: str) -> list[str]:
@@ -601,8 +721,8 @@ class StaticArchiveOutput:
         return ["/" + rel_key]
 
     def _build_site(self, states: list[dict[str, Any]]) -> None:
-        """Converge the bucket on the proposed generation; the build manifest is the
-        completion record written last, so a crash mid-build simply retries."""
+        """Converge the bucket on the proposed generation; the completed build manifest
+        is written last, so a crash mid-build simply retries against the ownership stub."""
         proposed = self._generation(states)
         prior_manifest = self._read_build_manifest()
         prior_objects: dict[str, str] = prior_manifest.get("objects") or {}
@@ -654,18 +774,8 @@ class StaticArchiveOutput:
                 batch = paths[start : start + INVALIDATION_BATCH_SIZE]
                 invalidation_id = self._invalidator.create_invalidation(distribution, batch)
 
-        manifest = {
-            "schema": 1,
-            "built_at": self._clock().astimezone(UTC).isoformat(),
-            "objects": {rel: obj.sha256 for rel, obj in sorted(proposed.items())},
-            "invalidation": invalidation_id,
-        }
-        self._store.put(
-            self._key("_meta/build.json"),
-            _json_bytes(manifest),
-            content_type="application/json",
-            cache_control=META_CACHE,
-        )
+        objects = {rel: obj.sha256 for rel, obj in sorted(proposed.items())}
+        self._write_build_manifest(objects, invalidation_id=invalidation_id, complete=True)
 
     # ----- additive capabilities --------------------------------------------
 
@@ -694,22 +804,16 @@ class StaticArchiveOutput:
             self._store.list_keys(self.options.prefix, max_keys=1)
             build = self._store.head(self._key("_meta/build.json"))
             state_keys = self._store.list_keys(self._key("_meta/publications/"))
-            boundary_heads = {
-                rel: self._store.head(self._key(rel)) for rel in ("index.html", "feed.xml")
-            }
+            ownership_refusal = self._ownership_refusal_message()
         except Exception as exc:
             return CheckResult(False, f"Cannot read the archive {where}: {redacted(exc)}")
 
         warnings: list[str] = []
-        if build is None:
-            collisions = sorted(rel for rel, head in boundary_heads.items() if head is not None)
-            if collisions:
-                warnings.append(
-                    "collision warning: existing "
-                    + " and ".join(collisions)
-                    + " object(s) were found before the first Georg build; use an empty "
-                    "bucket/prefix or confirm they may be replaced"
-                )
+        if ownership_refusal is not None:
+            collision_warning = (
+                f"collision warning: first publish or rebuild will refuse: {ownership_refusal}"
+            )
+            warnings.append(collision_warning)
 
         probe_rel = f"_meta/connection-probe-{uuid.uuid4().hex}.txt"
         probe_key = self._key(probe_rel)
@@ -841,6 +945,7 @@ class StaticArchiveOutput:
         no local files are read, so rebuild works after retention cleanup.
         """
         states = self._scan_states()
+        self._assert_first_write_ownership()
         self._build_site(states)
 
     def unpublish(self, publication_key: str) -> None:
@@ -853,6 +958,7 @@ class StaticArchiveOutput:
             return  # idempotent retry
 
         states = self._scan_states()
+        self._assert_first_write_ownership()
         audio = state.get("audio") or {}
         digest = audio.get("sha256")
         if digest:

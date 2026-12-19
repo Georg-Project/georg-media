@@ -53,6 +53,83 @@ class ObjectStore(Protocol):
         ...
 
 
+class WriteBoundaryError(ValueError):
+    """A mutating object-store call attempted to leave Georg's managed keyspace."""
+
+
+MANAGED_ROOT_OBJECTS = frozenset(
+    {"index.html", "feed.xml", "catalog.json", "latest.json", "sitemap.xml", "robots.txt"}
+)
+MANAGED_KEY_PREFIXES = (
+    "_meta/",
+    "assets/",
+    "sermons/",
+    "preachers/",
+    "series/",
+    "years/",
+    "scripture/",
+    "search/",
+    "connection-probe-",
+)
+
+
+def is_managed_archive_key(relative_key: str) -> bool:
+    """Whether a prefix-relative key belongs to the archive's enumerable keyspace."""
+    if not relative_key or relative_key.endswith("/"):
+        return False
+    segments = relative_key.split("/")
+    if any(segment in ("", ".", "..") for segment in segments):
+        return False
+    return relative_key in MANAGED_ROOT_OBJECTS or any(
+        relative_key.startswith(prefix) for prefix in MANAGED_KEY_PREFIXES
+    )
+
+
+class ScopedObjectStore:
+    """`ObjectStore` wrapper making the managed write boundary structural.
+
+    Reads pass through unchanged (legacy import may read individual foreign objects in
+    a later PR). Every write or delete must be strictly below `prefix` and within the
+    archive's managed keyspace; violations raise before reaching the backing store.
+    """
+
+    def __init__(self, store: ObjectStore, prefix: str) -> None:
+        self._store = store
+        self._prefix = prefix
+
+    def _check_mutation(self, key: str, operation: str) -> None:
+        if not key or key.startswith("/"):
+            raise WriteBoundaryError(f"{operation} rejected for malformed object key {key!r}")
+        if not key.startswith(self._prefix):
+            raise WriteBoundaryError(
+                f"{operation} rejected: object key {key!r} is outside the configured "
+                f"prefix {self._prefix!r}"
+            )
+        relative = key[len(self._prefix) :]
+        if not is_managed_archive_key(relative):
+            raise WriteBoundaryError(
+                f"{operation} rejected: object key {key!r} is outside Georg's managed "
+                "archive keyspace"
+            )
+
+    def put(self, key: str, data: bytes, *, content_type: str, cache_control: str) -> None:
+        self._check_mutation(key, "put")
+        self._store.put(key, data, content_type=content_type, cache_control=cache_control)
+
+    def get(self, key: str) -> bytes | None:
+        return self._store.get(key)
+
+    def head(self, key: str) -> StoredObject | None:
+        return self._store.head(key)
+
+    def list_keys(self, prefix: str, max_keys: int | None = None) -> list[str]:
+        return self._store.list_keys(prefix, max_keys)
+
+    def delete(self, key: str) -> None:
+        self._check_mutation(key, "delete")
+        self._store.delete(key)
+
+
 class Invalidator(Protocol):
     """The narrow CloudFront subset the archive needs."""
 
