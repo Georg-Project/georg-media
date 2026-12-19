@@ -21,8 +21,9 @@ import urllib.request
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
+from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
@@ -43,6 +44,8 @@ from georg.modules.outputs.static_archive.theme import theme_css
 
 TYPE_NAME = "static_archive"
 STATE_SCHEMA = 1
+STATE_SCHEMA_EXTERNAL = 2
+READABLE_STATE_SCHEMAS = frozenset({STATE_SCHEMA, STATE_SCHEMA_EXTERNAL})
 BUILD_SCHEMA = 1
 GENERATOR_MARKER = "georg.static_archive"
 BOUNDARY_ROOT_OBJECTS = (
@@ -122,6 +125,32 @@ def _mime_ext(mime: str) -> str:
         "image/x-icon": "ico",
         "image/vnd.microsoft.icon": "ico",
     }.get(mime, "bin")
+
+
+@dataclass(frozen=True)
+class ExternalSermonImport:
+    """One legacy sermon whose audio already lives at a public URL (ADR 0007 §3).
+
+    The module never uploads, copies, reads, or deletes the referenced bytes:
+    `key` is informational provenance only, and there is deliberately no sha256.
+    """
+
+    legacy_id: str
+    """Stable identifier of the legacy object, e.g. its bucket key or URL slug."""
+    service_date: date
+    title: str
+    url: str
+    """Canonical public audio URL, captured immutably at import time."""
+    size: int
+    mime: str
+    preacher: str | None = None
+    series: str | None = None
+    occasion: str | None = None
+    scripture: tuple[str, ...] = ()
+    summary: str | None = None
+    duration_ms: int | None = None
+    key: str | None = None
+    """Informational provenance key; never written or deleted by the module."""
 
 
 def _allocate_group_slugs(
@@ -210,7 +239,7 @@ class StaticArchiveOutput:
             state = json.loads(raw)
         except ValueError as exc:
             raise ModuleError(f"{self.name}: corrupt publication state: {exc}") from exc
-        if not isinstance(state, dict) or state.get("schema") != STATE_SCHEMA:
+        if not isinstance(state, dict) or state.get("schema") not in READABLE_STATE_SCHEMAS:
             raise ModuleError(f"{self.name}: unsupported publication state schema")
         return state
 
@@ -237,7 +266,7 @@ class StaticArchiveOutput:
             except ValueError:
                 log.warning("%s: skipping corrupt state object %r", self.name, key)
                 continue
-            if isinstance(state, dict) and state.get("schema") == STATE_SCHEMA:
+            if isinstance(state, dict) and state.get("schema") in READABLE_STATE_SCHEMAS:
                 states.append(state)
         return states
 
@@ -387,6 +416,129 @@ class StaticArchiveOutput:
             if field in current:
                 current[field] = old.get(field)
         return current
+
+    # ----- external audio import (ADR 0007 §3) ------------------------------
+
+    def _validate_external_audio(self, item: ExternalSermonImport) -> None:
+        parts = urlsplit(item.url)
+        if parts.scheme != "https" or not parts.netloc:
+            raise ModuleError(
+                f"{self.name}: external audio URL for {item.legacy_id!r} must be an "
+                "absolute https:// URL"
+            )
+        managed_prefixes = (
+            f"{self.options.base}/assets/",
+            f"{self.options.base}/_meta/",
+            f"{self.options.base}/sermons/",
+        )
+        if item.url.startswith(managed_prefixes):
+            raise ModuleError(
+                f"{self.name}: external audio URL for {item.legacy_id!r} points at "
+                "Georg-managed archive content, not a legacy object"
+            )
+        if not isinstance(item.size, int) or item.size <= 0:
+            raise ModuleError(
+                f"{self.name}: external audio size for {item.legacy_id!r} must be a "
+                "positive byte length"
+            )
+        if not item.mime:
+            raise ModuleError(
+                f"{self.name}: external audio for {item.legacy_id!r} requires a MIME type"
+            )
+        if item.duration_ms is not None and (
+            not isinstance(item.duration_ms, int) or item.duration_ms < 0
+        ):
+            raise ModuleError(
+                f"{self.name}: external audio duration_ms for {item.legacy_id!r} must "
+                "be a non-negative integer or None"
+            )
+
+    def import_publication_key(self, legacy_id: str) -> str:
+        """Namespaced publication key of one imported legacy sermon."""
+        church = render.slugify(self.options.church_name, max_length=40)
+        target = render.slugify(self.name, max_length=40)
+        return f"georg:{church}:legacy-import:{legacy_id}:{target}"
+
+    def import_external_sermons(self, items: list[ExternalSermonImport]) -> list[ExternalRef]:
+        """Publish schema-v2 external-audio states for legacy sermons, then rebuild once.
+
+        Idempotent: re-importing the same legacy id updates metadata in place, keeping
+        slug, canonical path, and first-published timestamp, never duplicating sermons.
+        No audio bytes are uploaded, copied, read, or deleted at any point.
+        """
+        for item in items:
+            self._validate_external_audio(item)
+        now = self._clock().astimezone(UTC).isoformat()
+        states = self._scan_states()
+        self._assert_first_write_ownership()
+        refs: list[ExternalRef] = []
+        written: list[dict[str, Any]] = []
+        for item in sorted(items, key=lambda i: (i.service_date.isoformat(), i.legacy_id)):
+            publication_key = self.import_publication_key(item.legacy_id)
+            prior = self._read_state(publication_key)
+            if prior is not None and prior.get("slug"):
+                slug = str(prior["slug"])
+                canonical_path = str(prior["canonical_path"])
+            else:
+                taken = {
+                    s.get("slug")
+                    for s in (*states, *written)
+                    if s.get("publication_key") != publication_key
+                }
+                base = f"{item.service_date.isoformat()}-{render.slugify(item.title, 40)}"
+                slug = base
+                if slug in taken:
+                    slug = f"{base}-{render.short_hash(publication_key, 6)}"
+                canonical_path = f"sermons/{item.service_date.isoformat()[:4]}/{slug}/"
+            audio: dict[str, Any] = {
+                "external": True,
+                "url": item.url,
+                "size": item.size,
+                "mime": item.mime,
+                "duration_ms": item.duration_ms,
+            }
+            if item.key:
+                audio["key"] = item.key
+            state = {
+                "schema": STATE_SCHEMA_EXTERNAL,
+                "state": "published",
+                "publication_key": publication_key,
+                "slug": slug,
+                "canonical_path": canonical_path,
+                "service_date": item.service_date.isoformat(),
+                "metadata": {
+                    "title": item.title,
+                    "preacher": item.preacher,
+                    "series": item.series,
+                    "occasion": item.occasion,
+                    "scripture": list(item.scripture),
+                },
+                "summary": item.summary,
+                "transcript_markdown": None,
+                "audio": audio,
+                "first_published_at": ((prior or {}).get("first_published_at") or now),
+                "updated_at": now,
+            }
+            state["content_hash"] = hashlib.sha256(
+                _json_bytes(
+                    {k: v for k, v in state.items() if k not in ("content_hash", "updated_at")}
+                )
+            ).hexdigest()
+            self._write_state(publication_key, state)
+            states = [s for s in states if s.get("publication_key") != publication_key]
+            states.append(state)
+            written.append(state)
+            refs.append(
+                ExternalRef(
+                    target=self.name,
+                    external_id=self._state_key(publication_key),
+                    url=render.sermon_url(self.options, canonical_path),
+                    written_at=self._clock().astimezone(UTC),
+                )
+            )
+        if written:
+            self._build_site(states)
+        return refs
 
     # ----- site generation -------------------------------------------------
 
@@ -961,7 +1113,8 @@ class StaticArchiveOutput:
         self._assert_first_write_ownership()
         audio = state.get("audio") or {}
         digest = audio.get("sha256")
-        if digest:
+        external = bool(audio.get("external"))
+        if digest and not external:
             still_used = any(
                 s.get("state") == "published"
                 and s.get("publication_key") != publication_key
@@ -974,7 +1127,7 @@ class StaticArchiveOutput:
         now = self._clock().astimezone(UTC).isoformat()
         meta = state.get("metadata") or {}
         tombstone = {
-            "schema": STATE_SCHEMA,
+            "schema": state.get("schema") or STATE_SCHEMA,
             "state": "withdrawn",
             "publication_key": publication_key,
             "slug": state.get("slug"),

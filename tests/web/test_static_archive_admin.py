@@ -126,6 +126,8 @@ def _archive_form(token: str, **overrides: Any) -> dict[str, Any]:
         "opt_feed_description": "",
         "opt_feed_language": "en",
         "opt_feed_owner_email": "",
+        "opt_feed_migration_mode": "false",
+        "opt_legacy_base_url": "",
     }
     fields.update(overrides)
     return fields
@@ -680,3 +682,54 @@ def test_provider_preset_r2_form_roundtrip(env: tuple[TestClient, Engine, GeorgC
     edit = client.get(f"/admin/inputs-outputs/{mod.id}/edit")
     assert 'value="r2" selected' in edit.text
     assert "r2-secret-key" not in edit.text
+
+
+def test_feed_migration_form_roundtrip(env: tuple[TestClient, Engine, GeorgConfig]) -> None:
+    client, engine, _ = env
+    _login(client, "root")
+    page = client.get("/admin/inputs-outputs/new?kind=output&module_type=static_archive")
+    assert "migrating subscribers from a legacy feed" in page.text
+    assert "opt_feed_migration_mode" in page.text
+    assert "opt_legacy_base_url" in page.text
+
+    _create_archive(
+        client,
+        opt_feed_migration_mode="true",
+        opt_legacy_base_url="https://podcast-files.example.org",
+    )
+    with session_factory(engine)() as s:
+        mod = ModuleConfigRepository(s).by_name("output", "archive")
+        assert mod is not None
+        ver = ModuleConfigRepository(s).current_version(mod.id)
+    assert ver.options["feed_migration_mode"] is True
+    assert ver.options["legacy_base_url"] == "https://podcast-files.example.org"
+
+    edit = client.get(f"/admin/inputs-outputs/{mod.id}/edit")
+    assert "https://podcast-files.example.org" in edit.text
+
+
+def test_feed_migration_defaults_off(env: tuple[TestClient, Engine, GeorgConfig]) -> None:
+    client, engine, _ = env
+    _login(client, "root")
+    _create_archive(client)
+    with session_factory(engine)() as s:
+        mod = ModuleConfigRepository(s).by_name("output", "archive")
+        assert mod is not None
+        ver = ModuleConfigRepository(s).current_version(mod.id)
+    assert ver.options["feed_migration_mode"] is False
+    assert ver.options["legacy_base_url"] is None
+
+
+def test_legacy_base_url_rejects_insecure(env: tuple[TestClient, Engine, GeorgConfig]) -> None:
+    client, engine, _ = env
+    _login(client, "root")
+    page = client.get("/admin/inputs-outputs/new?kind=output&module_type=static_archive")
+    token = _csrf(page.text)
+    resp = client.post(
+        "/admin/inputs-outputs/new",
+        data=_archive_form(token, opt_legacy_base_url="http://insecure.example.org"),
+        follow_redirects=False,
+    )
+    assert resp.status_code != 303 or b"https" in resp.content
+    with session_factory(engine)() as s:
+        assert ModuleConfigRepository(s).by_name("output", "archive") is None
