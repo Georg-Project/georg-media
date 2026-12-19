@@ -1191,11 +1191,25 @@ def test_first_publish_refuses_foreign_boundary_objects_without_writes(
     assert store.deletes == []
     assert store.objects[foreign_key] == b"legacy bytes"
 
-    with pytest.raises(ModuleError, match="non-empty prefix such as 'georg/'"):
+    remedy = "different empty prefix" if prefix else "non-empty prefix such as 'georg/'"
+    with pytest.raises(ModuleError, match=remedy):
         output.rebuild()
     assert store.puts == []
     assert store.deletes == []
     assert store.objects[foreign_key] == b"legacy bytes"
+
+
+def test_first_publish_refuses_nested_foreign_object_inside_managed_prefix(
+    tmp_path: Path,
+) -> None:
+    store = FakeS3(objects={"georg/search/index.html": b"legacy search page"})
+    output = make_output(store, prefix="georg/")
+
+    with pytest.raises(ModuleError, match="will not overwrite or delete files it did not create"):
+        output.publish(make_request(tmp_path))
+    assert store.puts == []
+    assert store.deletes == []
+    assert store.objects["georg/search/index.html"] == b"legacy search page"
 
 
 def test_markerless_empty_build_manifest_does_not_prove_ownership(tmp_path: Path) -> None:

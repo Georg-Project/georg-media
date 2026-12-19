@@ -629,10 +629,12 @@ class StaticArchiveOutput:
                 collisions.append(rel)
 
         foreign: list[str] = []
-        if not self.options.prefix and not collisions:
-            # With an empty prefix Georg needs a dedicated empty bucket. One key is
-            # enough to prove the bucket is already shared or otherwise non-empty.
-            foreign = self._store.list_keys("", max_keys=1)
+        if not collisions:
+            # Before ownership is established the managed namespace must be empty:
+            # with an empty prefix that means a dedicated empty bucket, and with a
+            # non-empty prefix it means no pre-existing objects below that prefix.
+            # One key is enough to prove the namespace is already occupied.
+            foreign = self._store.list_keys(self.options.prefix, max_keys=1)
         return sorted(set(collisions)), sorted(set(foreign)), False
 
     def _ownership_refusal_message(self) -> str | None:
@@ -645,10 +647,16 @@ class StaticArchiveOutput:
             examples = ", ".join(foreign[:3])
             extra = f" and {len(foreign) - 3} more" if len(foreign) > 3 else ""
             detail = f"existing object(s) Georg did not create ({examples}{extra})"
+        if self.options.prefix:
+            remedy = "Choose a different empty prefix or use a dedicated empty bucket."
+        else:
+            remedy = (
+                "Configure a non-empty prefix such as 'georg/' or use a dedicated empty bucket."
+            )
         return (
             f"found {detail}, but no Georg build manifest proves this archive owns them. "
-            "Georg will not overwrite or delete files it did not create. Configure a "
-            "non-empty prefix such as 'georg/' or use a dedicated empty bucket."
+            "Georg will not overwrite or delete files it did not create. "
+            f"{remedy}"
         )
 
     def _manifest_payload(
