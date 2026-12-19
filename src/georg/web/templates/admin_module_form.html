@@ -9,12 +9,22 @@
 {% if module_type == "static_archive" %}
 <div class="hint archive-copy">
   <p><strong>Everything this output publishes is public.</strong> The static archive is a
-  public website in your own S3 bucket behind a CDN: sermon audio, transcripts, and metadata
-  are visible to anyone on the internet, whether or not they use the review UI. It keeps
+  public website in your own S3-compatible bucket behind a custom domain or CDN:
+  sermon audio, transcripts, and metadata are visible to anyone on the internet,
+  whether or not they use the review UI. It keeps
   serving sermons even while Georg itself is stopped, and it is unaffected by retention
   cleanup of Georg's working files.</p>
   <p>Changing the logo, colors, fonts, or church details queues a lightweight rebuild:
   pages and indexes are regenerated without re-uploading or reprocessing any sermon audio.</p>
+  <p><strong>Storage provider setup:</strong> choose the provider preset first. For
+  <strong>Cloudflare R2</strong>, create a scoped R2 API token with object read/write permission
+  for this bucket, use <code>https://&lt;account_id&gt;.r2.cloudflarestorage.com</code> as the
+  endpoint, leave the region as <code>auto</code>, and use your R2 custom domain as the base URL.
+  On that domain, rewrite directory URLs to <code>index.html</code> and block public access to
+  <code>_meta/</code>; the R2 setup documentation gives the exact Cloudflare rules.
+  For <strong>Backblaze B2</strong>, use an application key and the bucket's S3 endpoint. For
+  <strong>MinIO</strong>, use the server's S3 URL; path addressing is selected automatically.
+  CloudFront is AWS-only and is never required for R2, B2, or MinIO.</p>
 </div>
 {% endif %}
 
@@ -99,7 +109,7 @@
             <option value=""{% if item.value in (none, "") %} selected{% endif %}>(default)</option>
             {% endif %}
             {% for c in spec.choices %}
-            <option value="{{ c }}"{% if item.value == c %} selected{% endif %}>{{ c }}</option>
+            <option value="{{ c }}"{% if item.value == c %} selected{% endif %}>{{ spec.choice_labels[loop.index0] if spec.choice_labels else c }}</option>
             {% endfor %}
           </select>
           {% elif spec.kind == "json" %}

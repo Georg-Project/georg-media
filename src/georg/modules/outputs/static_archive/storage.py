@@ -44,8 +44,8 @@ class ObjectStore(Protocol):
         """Object metadata, or None when it does not exist."""
         ...
 
-    def list_keys(self, prefix: str) -> list[str]:
-        """All object keys under `prefix`."""
+    def list_keys(self, prefix: str, max_keys: int | None = None) -> list[str]:
+        """Object keys under `prefix`, optionally bounded for connectivity probes."""
         ...
 
     def delete(self, key: str) -> None:
@@ -107,16 +107,18 @@ class Boto3ObjectStore:
             sha256=(response.get("Metadata") or {}).get("sha256"),
         )
 
-    def list_keys(self, prefix: str) -> list[str]:
+    def list_keys(self, prefix: str, max_keys: int | None = None) -> list[str]:
         keys: list[str] = []
         token: str | None = None
         while True:
             kwargs: dict[str, object] = {"Bucket": self._bucket, "Prefix": prefix}
+            if max_keys is not None:
+                kwargs["MaxKeys"] = max_keys
             if token:
                 kwargs["ContinuationToken"] = token
             page = self._client.list_objects_v2(**kwargs)  # type: ignore[arg-type]
             keys.extend(str(obj["Key"]) for obj in page.get("Contents", []))
-            if not page.get("IsTruncated"):
+            if max_keys is not None or not page.get("IsTruncated"):
                 return keys
             token = page.get("NextContinuationToken")
 
@@ -150,6 +152,7 @@ class Boto3Invalidator:
 def default_store(
     *,
     bucket: str,
+    provider: str = "custom",
     region: str | None,
     endpoint_url: str | None,
     addressing_style: str | None,
@@ -160,13 +163,17 @@ def default_store(
     import boto3
     from botocore.config import Config
 
-    config = None
+    config_options: dict[str, Any] = {}
+    non_aws_endpoint = provider in ("r2", "backblaze", "minio") or bool(endpoint_url)
+    if non_aws_endpoint:
+        config_options["request_checksum_calculation"] = "when_required"
+        config_options["response_checksum_validation"] = "when_required"
     if addressing_style in ("virtual", "path"):
-        s3_config: Any = {"addressing_style": addressing_style}
-        config = Config(s3=s3_config)
+        config_options["s3"] = {"addressing_style": addressing_style}
+    config = Config(**config_options) if config_options else None
     client = boto3.client(
         "s3",
-        region_name=region,
+        region_name="auto" if provider == "r2" else region,
         endpoint_url=endpoint_url,
         aws_access_key_id=access_key_id if auth_mode == "access_key" else None,
         aws_secret_access_key=secret_access_key if auth_mode == "access_key" else None,

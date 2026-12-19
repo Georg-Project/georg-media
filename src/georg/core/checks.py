@@ -2,8 +2,9 @@
 """Optional connection checks for configured modules, run from the admin settings page.
 
 Not part of `georg.core.contracts`: a module opts in by having a `check()` method.
-A check is read-only. It never uploads, writes or sends anything, and its message
-never contains secrets.
+A check is non-destructive. It may use a tightly bounded temporary probe object when
+that is the only way to verify write permission, must clean the probe up, and its
+message never contains secrets.
 """
 
 from dataclasses import dataclass

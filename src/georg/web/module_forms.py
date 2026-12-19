@@ -34,7 +34,7 @@ OUTPUT_TYPE_LABELS: Final[dict[str, str]] = {
     "wordpress": "WordPress website",
     "sftp": "SFTP (e.g. phone line)",
     "google_drive_upload": "Google Drive archive",
-    "static_archive": "Static sermon archive (S3 + CloudFront)",
+    "static_archive": "Static sermon archive (S3-compatible)",
 }
 
 UI_CREATABLE_INPUT_TYPES: Final[tuple[str, ...]] = ("google_drive", "s3")
@@ -145,6 +145,7 @@ class FieldSpec:
     nullable: bool
     default: Any
     choices: tuple[str, ...] = ()
+    choice_labels: tuple[str, ...] = ()
     is_secret: bool = False
     read_only: bool = False
     help_text: str = ""
@@ -221,6 +222,18 @@ def fields_for(module_type: str) -> list[FieldSpec]:
             default = info.default_factory()  # type: ignore[call-arg]
         else:
             default = None
+        choice_labels = choices
+        if module_type == "static_archive" and name == "provider":
+            choice_labels = tuple(
+                {
+                    "aws": "AWS S3",
+                    "r2": "Cloudflare R2",
+                    "backblaze": "Backblaze B2",
+                    "minio": "MinIO",
+                    "custom": "Custom S3-compatible",
+                }.get(choice, choice)
+                for choice in choices
+            )
         specs.append(
             FieldSpec(
                 name=name,
@@ -230,6 +243,7 @@ def fields_for(module_type: str) -> list[FieldSpec]:
                 nullable=nullable,
                 default=default,
                 choices=choices,
+                choice_labels=choice_labels,
                 is_secret=is_secret,
                 read_only=name in read_only_fields,
                 help_text=(info.description or "").strip(),

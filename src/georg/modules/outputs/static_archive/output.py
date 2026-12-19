@@ -16,6 +16,9 @@ import hashlib
 import json
 import logging
 import re
+import urllib.error
+import urllib.request
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -41,9 +44,24 @@ TYPE_NAME = "static_archive"
 STATE_SCHEMA = 1
 IMMUTABLE_CACHE = "public, max-age=31536000, immutable"
 MUTABLE_CACHE = "public, max-age=60"
+FEED_CACHE = "public, max-age=300"
 META_CACHE = "no-store"
 INVALIDATION_BATCH_SIZE = 3000
 _SLUG_COLLISION = re.compile(r"^\d{4}-\d{2}-\d{2}-")
+
+HttpGet = Callable[[str, dict[str, str], float], tuple[int, dict[str, str], bytes]]
+
+
+def _urllib_get(
+    url: str, headers: dict[str, str], timeout: float
+) -> tuple[int, dict[str, str], bytes]:
+    request = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return response.status, dict(response.headers.items()), response.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, dict(exc.headers.items()), exc.read()
+
 
 log = logging.getLogger(__name__)
 
@@ -68,10 +86,13 @@ class Generated:
     data: bytes
     content_type: str
     immutable: bool
+    mutable_cache: str | None = None
 
     @property
     def cache_control(self) -> str:
-        return IMMUTABLE_CACHE if self.immutable else MUTABLE_CACHE
+        if self.immutable:
+            return IMMUTABLE_CACHE
+        return self.mutable_cache or MUTABLE_CACHE
 
     @property
     def sha256(self) -> str:
@@ -120,6 +141,7 @@ class StaticArchiveOutput:
         store: ObjectStore | None = None,
         invalidator: Invalidator | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        http_get: HttpGet | None = None,
     ) -> None:
         try:
             self.options = StaticArchiveOptions.model_validate(config.options)
@@ -135,9 +157,11 @@ class StaticArchiveOutput:
         self.renditions = frozenset({opts.rendition})
         self.wants_transcript = config.transcript
         self._clock = clock
+        self._http_get = http_get or _urllib_get
         if store is None:
             store = default_store(
                 bucket=resolve_secret(opts.bucket),
+                provider=opts.provider,
                 region=opts.region,
                 endpoint_url=opts.endpoint_url,
                 addressing_style=opts.addressing_style,
@@ -541,6 +565,7 @@ class StaticArchiveOutput:
             render.feed_xml(self.options, published),
             CONTENT_TYPES[".xml"],
             immutable=False,
+            mutable_cache=FEED_CACHE,
         )
         urls = [self.options.base + "/"]
         for state in published:
@@ -645,30 +670,169 @@ class StaticArchiveOutput:
     # ----- additive capabilities --------------------------------------------
 
     def check(self) -> CheckResult:
-        """Read-only connection check for `/admin/inputs-outputs`: bucket access and
-        prefix writability are inferred from metadata reads; nothing is uploaded.
-        The message never contains credentials."""
+        """Connection check for `/admin/inputs-outputs`.
+
+        The write probe is one temporary object under the configured prefix's `_meta/`
+        directory and is deleted before returning. Public-serving probes are warn-only;
+        object-store failures are fatal. Messages never contain credentials.
+        """
         # The display name is the raw configured value: an `env:NAME` reference reveals
         # nothing, while the resolved value could itself be sensitive.
         bucket = self.options.bucket
         where = f"bucket {bucket!r}" + (
             f" prefix {self.options.prefix!r}" if self.options.prefix else ""
         )
-        try:
-            build = self._store.head(self._key("_meta/build.json"))
-            state_keys = self._store.list_keys(self._key("_meta/publications/"))
-        except Exception as exc:
+
+        def redacted(exc: Exception) -> str:
             detail = str(exc)
             for secret in (self.options.access_key_id, self.options.secret_access_key):
                 if secret and len(secret) >= 8 and secret in detail:
                     detail = detail.replace(secret, "***")
-            return CheckResult(False, f"Cannot read the archive {where}: {detail}")
+            return detail
+
+        try:
+            self._store.list_keys(self.options.prefix, max_keys=1)
+            build = self._store.head(self._key("_meta/build.json"))
+            state_keys = self._store.list_keys(self._key("_meta/publications/"))
+            boundary_heads = {
+                rel: self._store.head(self._key(rel)) for rel in ("index.html", "feed.xml")
+            }
+        except Exception as exc:
+            return CheckResult(False, f"Cannot read the archive {where}: {redacted(exc)}")
+
+        warnings: list[str] = []
+        if build is None:
+            collisions = sorted(rel for rel, head in boundary_heads.items() if head is not None)
+            if collisions:
+                warnings.append(
+                    "collision warning: existing "
+                    + " and ".join(collisions)
+                    + " object(s) were found before the first Georg build; use an empty "
+                    "bucket/prefix or confirm they may be replaced"
+                )
+
+        probe_rel = f"_meta/connection-probe-{uuid.uuid4().hex}.txt"
+        probe_key = self._key(probe_rel)
+        probe_data = b"georg static archive connection probe\n"
+        write_error: str | None = None
+        probe_readable = False
+        try:
+            self._store.put(
+                probe_key,
+                probe_data,
+                content_type="text/plain; charset=utf-8",
+                cache_control=META_CACHE,
+            )
+            head = self._store.head(probe_key)
+            if head is None:
+                write_error = "write probe was not visible after PUT"
+            elif head.size != len(probe_data):
+                write_error = "write probe size did not match after PUT"
+            else:
+                probe_readable = True
+        except Exception as exc:
+            write_error = redacted(exc)
+
+        public_probe_rel = f"connection-probe-{uuid.uuid4().hex}/index.html"
+        public_probe_key = self._key(public_probe_rel)
+        public_probe_data = b"<!doctype html><title>connection probe</title>\n"
+        public_probe_ready = False
+        public_probe_written = False
+        if probe_readable:
+            try:
+                self._store.put(
+                    public_probe_key,
+                    public_probe_data,
+                    content_type="text/html; charset=utf-8",
+                    cache_control=MUTABLE_CACHE,
+                )
+                public_probe_written = True
+                public_probe_ready = self._store.head(public_probe_key) is not None
+                if not public_probe_ready:
+                    warnings.append("public serving probe was not visible after PUT")
+            except Exception as exc:
+                warnings.append(f"public serving probe setup failed: {redacted(exc)}")
+
+        public_notes: list[str] = []
+        probe_url = f"{self.options.base}/{public_probe_rel[: -len('index.html')]}"
+        if public_probe_ready and self._http_get is not None:
+            try:
+                status, headers, body = self._http_get(probe_url, {}, 5.0)
+                normalized_headers = {k.lower(): v for k, v in headers.items()}
+                if status != 200:
+                    warnings.append(
+                        "public serving check returned HTTP "
+                        f"{status} for a directory-style URL; configure index.html rewrites"
+                    )
+                elif public_probe_data not in body:
+                    warnings.append(
+                        "public serving check did not return the uploaded probe object; "
+                        "configure index.html rewrites or disable fallback HTML"
+                    )
+                elif "text/html" not in normalized_headers.get("content-type", ""):
+                    warnings.append(
+                        "public serving check returned an unexpected content type "
+                        "for the probe object"
+                    )
+                else:
+                    public_notes.append("GET 200")
+            except Exception as exc:
+                warnings.append(f"public serving probe is not reachable yet: {redacted(exc)}")
+            try:
+                range_status, _headers, _body = self._http_get(
+                    probe_url, {"Range": "bytes=0-0"}, 5.0
+                )
+                if range_status == 206:
+                    public_notes.append("Range 206")
+                else:
+                    warnings.append(
+                        "Range probe returned HTTP "
+                        f"{range_status}, not 206 Partial Content; audio seeking may be degraded"
+                    )
+            except Exception as exc:
+                warnings.append(f"Range probe could not run: {redacted(exc)}")
+
+        if probe_readable and self._http_get is not None:
+            meta_probe_url = f"{self.options.base}/{probe_rel}"
+            try:
+                meta_status, _headers, meta_body = self._http_get(meta_probe_url, {}, 5.0)
+                if meta_status == 200 and probe_data in meta_body:
+                    warnings.append(
+                        "internal _meta probe is publicly readable; configure the serving "
+                        "layer to deny _meta/ to anonymous visitors"
+                    )
+            except Exception:
+                pass
+
+        delete_error: str | None = None
+        cleanup_keys = [probe_key]
+        if public_probe_written:
+            cleanup_keys.append(public_probe_key)
+        for cleanup_key in cleanup_keys:
+            try:
+                self._store.delete(cleanup_key)
+            except Exception as exc:
+                detail = redacted(exc)
+                delete_error = detail if delete_error is None else f"{delete_error}; {detail}"
+
+        if write_error or delete_error:
+            parts = []
+            if write_error:
+                parts.append(f"write probe failed: {write_error}")
+            if delete_error:
+                parts.append(f"probe cleanup/delete failed: {delete_error}")
+            detail = "; ".join(parts)
+            return CheckResult(False, f"Cannot write inside the archive {where}: {detail}")
+
         count = len([k for k in state_keys if k.endswith(".json")])
         state = "no build yet" if build is None else "a completed build"
-        return CheckResult(
-            True,
-            f"Connected to the archive {where}: {state}, {count} publication state(s).",
-        )
+        details = [state, f"{count} publication state(s)", "write probe passed"]
+        if public_notes:
+            details.append("public serving " + " and ".join(public_notes))
+        message = f"Connected to the archive {where}: " + ", ".join(details) + "."
+        if warnings:
+            message += " Warnings: " + "; ".join(warnings) + "."
+        return CheckResult(True, message)
 
     def rebuild(self) -> None:
         """Regenerate HTML/CSS/assets/catalog/search/feed from S3 state alone.
