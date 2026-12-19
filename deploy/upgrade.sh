@@ -54,7 +54,24 @@ EOF
 }
 
 echo "upgrading Georg to $NEW_IMAGE (was $OLD_IMAGE)"
-# Images from earlier upgrades fill the root disk; the running one is kept for rollback.
+# Images from earlier upgrades fill the root disk; keep the running one(s) for
+# rollback and prune older tagged Georg images (including legacy ghcr.io/xanc/georg).
+keep_ids=""
+for svc in georg-web georg-worker; do
+    scid=$(compose ps -q "$svc" 2>/dev/null || true)
+    if [ -n "$scid" ]; then
+        sid=$(docker inspect -f '{{.Image}}' "$scid" 2>/dev/null || true)
+        [ -n "$sid" ] && keep_ids="$keep_ids $sid"
+    fi
+done
+for repo in "$REGISTRY" ghcr.io/xanc/georg; do
+    docker images --no-trunc --format '{{.ID}} {{.Repository}}:{{.Tag}}' "$repo" 2>/dev/null \
+        | while read -r id ref; do
+            case "$ref" in ""|*":<none>"|"$NEW_IMAGE") continue ;; esac
+            case " $keep_ids " in *" $id "*) continue ;; esac
+            docker rmi "$ref" || true
+        done
+done
 docker image prune -f
 docker pull "$NEW_IMAGE"
 
