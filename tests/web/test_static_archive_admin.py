@@ -482,3 +482,107 @@ def test_connection_check_result_no_secret_leak(
     assert resp.status_code == 200
     assert "Connected to the archive" in resp.text
     assert "super-secret-key-material" not in resp.text
+
+
+def test_restore_enqueues_rebuild(env: tuple[TestClient, Engine, GeorgConfig]) -> None:
+    client, engine, _ = env
+    _login(client, "root")
+    _create_archive(client)
+    mod = _module(engine)
+    # Change branding once so there are two versions.
+    page = client.get(f"/admin/inputs-outputs/{mod.id}/edit")
+    resp = client.post(
+        f"/admin/inputs-outputs/{mod.id}/edit",
+        data=_archive_form(_csrf(page.text), opt_accent="#003399"),
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    with session_factory(engine)() as s:
+        versions = ModuleConfigRepository(s).versions(mod.id)
+        v1 = versions[-1]
+    # Clear the rebuild job the branding save already queued, so the restore's own
+    # trigger is observable.
+    with engine.begin() as conn:
+        conn.exec_driver_sql("DELETE FROM jobs")
+    hist = client.get(f"/admin/inputs-outputs/{mod.id}/history")
+    token = _csrf(hist.text)
+    resp = client.post(
+        f"/admin/inputs-outputs/{mod.id}/restore/{v1.id}",
+        data={"csrf_token": token},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    jobs = [j for j in JobQueue(engine).list() if j.kind == REBUILD_OUTPUT]
+    assert len(jobs) == 1
+
+
+def test_toml_imported_logo_path_preserved_on_edit(
+    tmp_path: Path, engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A server-side (TOML) logo_path is never offered to the browser, but editing the
+    output must not silently drop it."""
+    monkeypatch.setenv(SECRETS_KEY_ENV, generate_key())
+    cfg = GeorgConfig.model_validate(
+        {
+            "instance": "test",
+            "data_dir": tmp_path / "data",
+            "inputs": [],
+            "processors": {
+                k: {"type": "unused"}
+                for k in ("classifier", "detector", "transcriber", "formatter", "metadata")
+            },
+            "outputs": [
+                {
+                    "name": "archive",
+                    "type": "static_archive",
+                    "renditions": ["sermon"],
+                    "options": {
+                        "bucket": "b",
+                        "region": "us-east-1",
+                        "base_url": "https://sermons.example.org",
+                        "church_name": "Grace",
+                        "archive_title": "Sermons",
+                        "accent": "#354f8c",
+                        "logo_path": "/srv/branding/logo.png",
+                    },
+                }
+            ],
+        }
+    )
+    sessions = session_factory(engine)
+    with sessions.begin() as s:
+        UserRepository(s).add("root", hash_password(PASSWORD), "admin")
+    app = create_app(
+        cfg,
+        engine,
+        secret_key="test-session-secret",
+        store=LocalStore(tmp_path / "artifacts"),
+        queue=JobQueue(engine),
+    )
+    with TestClient(app) as client:
+        _login(client, "root")
+        mod = _module(engine)
+        page = client.get(f"/admin/inputs-outputs/{mod.id}/edit")
+        assert "opt_logo_path" not in page.text
+        resp = client.post(
+            f"/admin/inputs-outputs/{mod.id}/edit",
+            data=_archive_form(_csrf(page.text), opt_accent="#003399"),
+            follow_redirects=False,
+        )
+        assert resp.status_code == 303, resp.text[:2000]
+    with session_factory(engine)() as s:
+        ver = ModuleConfigRepository(s).current_version(mod.id)
+    assert ver.options["logo_path"] == "/srv/branding/logo.png"
+
+
+def test_nullable_choice_defaults_to_unset(env: tuple[TestClient, Engine, GeorgConfig]) -> None:
+    client, engine, _ = env
+    _login(client, "root")
+    _create_archive(client)  # posts opt_addressing_style as "" -> stays unset
+    with session_factory(engine)() as s:
+        mod = ModuleConfigRepository(s).by_name("output", "archive")
+        assert mod is not None
+        ver = ModuleConfigRepository(s).current_version(mod.id)
+    assert ver.options.get("addressing_style") is None
+    page = client.get(f"/admin/inputs-outputs/{mod.id}/edit")
+    assert "(default)" in page.text

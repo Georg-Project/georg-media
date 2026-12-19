@@ -73,16 +73,33 @@ BRANDING_FIELDS: frozenset[str] = frozenset(
 
 async def _extract_asset_files(module_type: str, form: Any) -> dict[str, bytes]:
     """Read uploaded branding asset bytes out of a multipart form (empty when the
-    file input was left blank). Never trusts the browser-supplied filename."""
+    file input was left blank). Never trusts the browser-supplied filename. Reads at
+    most one byte past the kind's size limit, so an oversized upload is rejected
+    without ever being fully loaded into memory."""
+    from georg.core.assets import MAX_FAVICON_BYTES, MAX_LOGO_BYTES
+
+    limits = {"logo": MAX_LOGO_BYTES, "favicon": MAX_FAVICON_BYTES}
     files: dict[str, bytes] = {}
     for spec in ASSET_FIELDS.get(module_type, ()):
         upload = form.get(f"asset_{spec.name}")
         if upload is None or not getattr(upload, "filename", ""):
             continue
-        data = await upload.read()
+        data = await upload.read(limits.get(spec.name, MAX_LOGO_BYTES) + 1)
         if data:
             files[spec.name] = data
     return files
+
+
+def _enqueue_rebuild(queue: JobQueue, name: str) -> int | None:
+    """Enqueue a lightweight archive rebuild unless one is already queued for `name`.
+
+    Only a queued job deduplicates: a running rebuild reads its configuration when it
+    starts, so a branding save made while it runs needs a fresh job to take effect.
+    """
+    for job in queue.list(status="queued"):
+        if job.kind == REBUILD_OUTPUT and job.payload.get("output") == name:
+            return None
+    return queue.enqueue(REBUILD_OUTPUT, {"output": name})
 
 
 def register_module_routes(
@@ -524,12 +541,7 @@ def register_module_routes(
                 prev_options.get(field) != options.get(field) for field in BRANDING_FIELDS
             )
             if branding_changed:
-                rebuild_enqueued = (
-                    queue.enqueue_unless_active(
-                        REBUILD_OUTPUT, {"output": name}, match_payload={"output": name}
-                    )
-                    is not None
-                )
+                rebuild_enqueued = _enqueue_rebuild(queue, name) is not None
         flash(
             request,
             f"Saved {name} as v{ver.number}."
@@ -620,9 +632,7 @@ def register_module_routes(
             if mod.module_type != "static_archive" or mod.kind != "output":
                 return PlainTextResponse("not a static archive output", status_code=400)
             name = mod.name
-        job_id = queue.enqueue_unless_active(
-            REBUILD_OUTPUT, {"output": name}, match_payload={"output": name}
-        )
+        job_id = _enqueue_rebuild(queue, name)
         with sessions.begin() as session:
             audit(session, user, "module.rebuild", f"output:{name}", queued=job_id is not None)
         if job_id is None:
@@ -746,9 +756,21 @@ def register_module_routes(
                     to_version=new_ver.number,
                 )
                 from_num, to_num = target.number, new_ver.number
+                mod_type = mod.module_type
+                mod_kind = mod.kind
+                mod_name = mod.name
+                mod_enabled = mod.enabled
         except (KeyError, ConfigError) as exc:
             flash(request, str(exc), category="error")
             return redirect(f"/admin/inputs-outputs/{module_id}/history")
         apply_database_settings()
-        flash(request, f"Restored v{from_num} as v{to_num}.")
+        suffix = ""
+        if (
+            mod_type == "static_archive"
+            and mod_kind == "output"
+            and mod_enabled
+            and _enqueue_rebuild(queue, mod_name) is not None
+        ):
+            suffix = " Archive rebuild queued."
+        flash(request, f"Restored v{from_num} as v{to_num}.{suffix}")
         return redirect(f"/admin/inputs-outputs/{module_id}/history")
