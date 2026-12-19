@@ -670,6 +670,7 @@ def create_app(
                         target,
                         timezone=config.timezone,
                         resolver=make_secret_resolver(readers),
+                        data_dir=config.data_dir,
                     ),
                     "sermons_between",
                     None,
@@ -936,6 +937,7 @@ def create_app(
                     target.model_copy(update={"options": {**target.options, "attempts": 1}}),
                     timezone=config.timezone,
                     resolver=make_secret_resolver(readers),
+                    data_dir=config.data_dir,
                 )
                 request = pending_request(config, session, sermon_id, site, store=store)
                 sending = site.fields_to_send(request) if request else frozenset()

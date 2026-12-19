@@ -688,7 +688,7 @@ def test_publish_builds_outputs_in_instance_timezone(
     built: list[tuple[str, str]] = []
 
     def fake_build(
-        c: OutputConfig, *, timezone: str = "UTC", resolver: object = None
+        c: OutputConfig, *, timezone: str = "UTC", resolver: object = None, data_dir: object = None
     ) -> FakeOutput:
         built.append((c.name, timezone))
         return FakeOutput(c.name, {"sermon"})

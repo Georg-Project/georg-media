@@ -136,3 +136,5 @@ details.mono code { display: block; white-space: pre-wrap; word-break: break-all
   header.site nav a span { display: inline; }
   .card-number { font-size: 1.5rem; }
 }
+
+.archive-copy { max-width: 42rem; }

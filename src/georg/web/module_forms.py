@@ -14,6 +14,7 @@ from pydantic import BaseModel, ValidationError
 from pydantic_core import PydanticUndefined
 
 from georg.core.config import SECRET_PREFIX, NamedModuleConfig, OutputConfig, resolve_secret
+from georg.core.errors import ConfigError
 from georg.core.secrets import (
     DB_SECRET_PLACEHOLDER,
     MODULE_SECRET_FIELDS,
@@ -33,6 +34,7 @@ OUTPUT_TYPE_LABELS: Final[dict[str, str]] = {
     "wordpress": "WordPress website",
     "sftp": "SFTP (e.g. phone line)",
     "google_drive_upload": "Google Drive archive",
+    "static_archive": "Static sermon archive (S3 + CloudFront)",
 }
 
 UI_CREATABLE_INPUT_TYPES: Final[tuple[str, ...]] = ("google_drive", "s3")
@@ -40,7 +42,44 @@ UI_CREATABLE_OUTPUT_TYPES: Final[tuple[str, ...]] = (
     "wordpress",
     "sftp",
     "google_drive_upload",
+    "static_archive",
 )
+
+# Server-populated runtime fields: never accepted from browser forms. The database
+# stores logical `asset:<sha256>:<ext>` references (`logo_asset`); core resolves them
+# into these path options when constructing the output (ADR 0006 §7).
+HIDDEN_FIELDS: Final[dict[str, frozenset[str]]] = {
+    "static_archive": frozenset({"logo_path", "favicon_path", "allow_insecure_base_url"}),
+}
+
+
+@dataclass(frozen=True)
+class AssetFieldSpec:
+    """One validated public binary upload managed beside the typed options form."""
+
+    name: str
+    label: str
+    accept: str
+    help_text: str
+
+
+ASSET_FIELDS: Final[dict[str, tuple[AssetFieldSpec, ...]]] = {
+    "static_archive": (
+        AssetFieldSpec(
+            "logo",
+            "Logo image",
+            ".png,image/png,.webp,image/webp",
+            "PNG or WebP, at most 256 KiB. Public: it is published to the archive. "
+            "SVG is not supported.",
+        ),
+        AssetFieldSpec(
+            "favicon",
+            "Favicon (optional)",
+            ".png,image/png,.ico,image/x-icon",
+            "PNG or ICO, at most 64 KiB. When cleared, the logo is used instead.",
+        ),
+    )
+}
 
 READ_ONLY_FIELDS: Final[dict[str, frozenset[str]]] = {
     "local_folder": frozenset({"root", "glob"}),
@@ -78,6 +117,10 @@ def options_model_for(module_type: str) -> type[BaseModel] | None:
         from georg.modules.outputs.google_drive_upload import GoogleDriveUploadOptions
 
         return GoogleDriveUploadOptions
+    if module_type == "static_archive":
+        from georg.modules.outputs.static_archive.options import StaticArchiveOptions
+
+        return StaticArchiveOptions
     return None
 
 
@@ -163,8 +206,11 @@ def fields_for(module_type: str) -> list[FieldSpec]:
         return []
     secret_fields = set(MODULE_SECRET_FIELDS.get(module_type, ()))
     read_only_fields = READ_ONLY_FIELDS.get(module_type, frozenset())
+    hidden_fields = HIDDEN_FIELDS.get(module_type, frozenset())
     specs: list[FieldSpec] = []
     for name, info in model.model_fields.items():
+        if name in hidden_fields:
+            continue
         is_secret = name in secret_fields
         kind, nullable, choices = _field_kind(name, info.annotation, is_secret=is_secret)
         if info.is_required():
@@ -321,6 +367,12 @@ def parse_form_options(
         else:
             options[spec.name] = raw
 
+    # Server-only hidden fields never come from the browser, but an existing stored
+    # value (e.g. a TOML-imported path) is carried forward rather than silently dropped.
+    for field in HIDDEN_FIELDS.get(module_type, frozenset()):
+        if field in existing and field not in options:
+            options[field] = existing[field]
+
     # Validate with the module's Pydantic options model (dummy non-empty value for placeholders).
     to_validate = dict(options)
     for field in MODULE_SECRET_FIELDS.get(module_type, ()):
@@ -392,3 +444,49 @@ def build_candidate_for_test(
         ),
         candidate_resolver,
     )
+
+
+def apply_asset_uploads(
+    module_type: str,
+    *,
+    form: Mapping[str, Any],
+    files: Mapping[str, bytes],
+    options: dict[str, Any],
+    existing_options: Mapping[str, Any],
+    data_dir: Path,
+) -> str | None:
+    """Validate, store, replace, or clear branding asset uploads; mutates `options`.
+
+    `files` maps asset field names to their uploaded bytes (empty/absent when no new
+    file was chosen). Returns a form error message or None. Stored options carry only
+    logical `asset:<sha256>:<ext>` references, never paths or bytes.
+    """
+    from georg.core.assets import (
+        AssetError,
+        store_asset,
+        validate_favicon,
+        validate_logo,
+    )
+
+    validators = {"logo": validate_logo, "favicon": validate_favicon}
+    for spec in ASSET_FIELDS.get(module_type, ()):
+        key = f"{spec.name}_asset"
+        if form.get(f"clear_asset_{spec.name}"):
+            options.pop(key, None)
+            # A carried-forward server-side path (TOML import) would otherwise
+            # resurrect the image the admin just cleared.
+            options.pop(f"{spec.name}_path", None)
+            continue
+        data = files.get(spec.name)
+        if data:
+            try:
+                ext = validators[spec.name](data)
+            except AssetError as exc:
+                return f"{spec.label}: {exc}"
+            except ConfigError as exc:
+                return f"{spec.label}: {exc}"
+            options[key] = store_asset(data_dir, data, ext)
+            continue
+        if key in existing_options:
+            options[key] = existing_options[key]
+    return None

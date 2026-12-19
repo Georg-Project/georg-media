@@ -6,7 +6,31 @@
 
 {% if error %}<p class="flash error" role="alert">{{ error }}</p>{% endif %}
 
+{% if module_type == "static_archive" %}
+<div class="hint archive-copy">
+  <p><strong>Everything this output publishes is public.</strong> The static archive is a
+  public website in your own S3 bucket behind a CDN: sermon audio, transcripts, and metadata
+  are visible to anyone on the internet, whether or not they use the review UI. It keeps
+  serving sermons even while Georg itself is stopped, and it is unaffected by retention
+  cleanup of Georg's working files.</p>
+  <p>Changing the logo, colors, fonts, or church details queues a lightweight rebuild:
+  pages and indexes are regenerated without re-uploading or reprocessing any sermon audio.</p>
+</div>
+{% endif %}
+
+{% if theme_warnings %}
+<div class="flash warning" role="alert">
+  <strong>Theme contrast warnings:</strong>
+  <ul>
+    {% for warning in theme_warnings %}
+    <li>{{ warning }}</li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}
+
 <form method="post"
+      enctype="multipart/form-data"
       action="{{ '/admin/inputs-outputs/new' if mode == 'new' else '/admin/inputs-outputs/' ~ module_id ~ '/edit' }}"
       id="module-config-form">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -71,6 +95,9 @@
           </select>
           {% elif spec.kind == "choice" %}
           <select id="f-{{ spec.name }}" name="opt_{{ spec.name }}">
+            {% if spec.nullable %}
+            <option value=""{% if item.value in (none, "") %} selected{% endif %}>(default)</option>
+            {% endif %}
             {% for c in spec.choices %}
             <option value="{{ c }}"{% if item.value == c %} selected{% endif %}>{{ c }}</option>
             {% endfor %}
@@ -92,6 +119,23 @@
         </td>
       </tr>
       {% endfor %}
+
+      {% for item in asset_fields %}
+      {% set spec = item.spec %}
+      <tr>
+        <th scope="row"><label for="f-asset-{{ spec.name }}">{{ spec.label }}</label></th>
+        <td>
+          {% if item.current %}
+          <div><span class="badge">Uploaded</span>
+            <label class="hint"><input type="checkbox" name="clear_asset_{{ spec.name }}" value="1">
+            Clear{% if spec.name == "logo" %} (text-only header){% else %} (fall back to logo){% endif %}</label>
+          </div>
+          {% endif %}
+          <input id="f-asset-{{ spec.name }}" type="file" name="asset_{{ spec.name }}" accept="{{ spec.accept }}">
+          <div class="hint">{{ spec.help_text }}</div>
+        </td>
+      </tr>
+      {% endfor %}
     </tbody>
   </table>
 
@@ -107,4 +151,15 @@
     {% endif %}
   </p>
 </form>
+
+{% if mode == "edit" and module_type == "static_archive" %}
+<form method="post" action="/admin/inputs-outputs/{{ module_id }}/rebuild">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <p>
+    <button type="submit" class="small">Rebuild archive</button>
+    <span class="hint">Regenerates pages, theme, feed, and search indexes from the published
+    archive state. Sermon audio is never re-uploaded.</span>
+  </p>
+</form>
+{% endif %}
 {% endblock %}
