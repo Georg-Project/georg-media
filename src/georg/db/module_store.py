@@ -31,7 +31,12 @@ from georg.core.settings import (
 from georg.db.engine import writer
 from georg.db.models import ModuleConfig, ModuleConfigVersion
 from georg.db.repositories import IdentityRepository, ModuleConfigRepository, SettingsRepository
-from georg.db.wordpress_auth_store import WordPressAuthRepository
+from georg.db.wordpress_auth_store import (
+    WordPressAuthRepository,
+    seed_wordpress_auth_from_toml,
+    warn_if_wordpress_auth_toml_differs,
+    wordpress_auth_snapshot,
+)
 
 log = logging.getLogger(__name__)
 
@@ -241,10 +246,15 @@ def _modules_seeded(session: Session) -> bool:
     return IdentityRepository(session).modules_seeded_at() is not None
 
 
+def _wordpress_auth_seeded(session: Session) -> bool:
+    return WordPressAuthRepository(session).seeded_at() is not None
+
+
 def _ensure_seeded(file_config: GeorgConfig, sessions: sessionmaker[Session]) -> None:
     """Run one-time TOML seeding safely even when multiple processes start together."""
     with sessions() as session:
-        if _modules_seeded(session):
+        if _modules_seeded(session) and _wordpress_auth_seeded(session):
+            warn_if_wordpress_auth_toml_differs(file_config, session)
             return
     bind = sessions.kw.get("bind")
     immediate_sessions = (
@@ -256,9 +266,13 @@ def _ensure_seeded(file_config: GeorgConfig, sessions: sessionmaker[Session]) ->
         with immediate_sessions.begin() as session:
             if not _modules_seeded(session):
                 seed_modules_from_toml(file_config, session)
+            if not _wordpress_auth_seeded(session):
+                seed_wordpress_auth_from_toml(file_config, session)
+            else:
+                warn_if_wordpress_auth_toml_differs(file_config, session)
     except (IntegrityError, OperationalError):
         with sessions() as session:
-            if _modules_seeded(session):
+            if _modules_seeded(session) and _wordpress_auth_seeded(session):
                 return
         raise
 
@@ -280,10 +294,11 @@ def load_effective_config_if_changed(
             return None
         overrides = SettingsRepository(session).values()
         seeded = IdentityRepository(session).modules_seeded_at() is not None
+        wordpress_auth = wordpress_auth_snapshot(session)
         if seeded:
             snapshots = active_module_snapshots(session)
-            return assemble_config(file_config, overrides, snapshots), fp
-        return assemble_config(file_config, overrides), fp
+            return assemble_config(file_config, overrides, snapshots, wordpress_auth), fp
+        return assemble_config(file_config, overrides, wordpress_auth=wordpress_auth), fp
 
 
 def load_effective_config(

@@ -343,10 +343,9 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
 
             import httpx
 
-            from georg.core.config import resolve_secret
             from georg.modules.outputs.wordpress_signing import GeorgSigner, decode_secret
 
-            secret = decode_secret(resolve_secret(auth.key))
+            secret = decode_secret(make_secret_resolver(readers)(auth.key))
             base = auth.site_url.rstrip("/")
             rest_path = urlsplit(base).path.rstrip("/") + "/wp-json"
             signer = GeorgSigner(auth.key_id, secret, rest_path=rest_path)

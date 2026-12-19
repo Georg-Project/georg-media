@@ -21,6 +21,7 @@ from georg.db.models import USER_ROLES
 
 if TYPE_CHECKING:
     from sqlalchemy import Engine
+    from sqlalchemy.orm import Session, sessionmaker
 
     from georg.core.config import GeorgConfig
     from georg.core.contracts import OutputTarget
@@ -655,6 +656,74 @@ def _local_admin_link(args: argparse.Namespace) -> int:
     return 0
 
 
+def _seeded_sessions(config: "GeorgConfig", engine: "Engine") -> "sessionmaker[Session]":
+    from georg.db.engine import session_factory
+    from georg.db.module_store import load_effective_config
+
+    sessions = session_factory(engine)
+    load_effective_config(config, sessions)
+    return sessions
+
+
+def _auth_disable_wordpress(args: argparse.Namespace) -> int:
+    """Break-glass CLI: disable WordPress sign-in in the database, live for web."""
+    from georg.db.repositories import AuditRepository, UserRepository
+    from georg.db.wordpress_auth_store import WordPressAuthRepository
+
+    config, engine = _open(args)
+    sessions = _seeded_sessions(config, engine)
+    with sessions.begin() as session:
+        auth_repo = WordPressAuthRepository(session)
+        current = auth_repo.current_version()
+        local_admins = UserRepository(session).active_local_admin_count()
+        version = auth_repo.save(
+            enabled=False,
+            site_url=current.site_url if current else None,
+            key_id=current.key_id if current else None,
+            key_ref=current.key_ref if current else None,
+            allow_insecure_http=current.allow_insecure_http if current else False,
+            source="cli",
+            created_by=None,
+        )
+        AuditRepository(session).add(
+            None,
+            "wordpress_auth.disable",
+            version.site_url,
+            {"version": version.number, "via": "cli", "local_password_set": False},
+        )
+    print(f"WordPress sign-in disabled (version {version.number})")
+    if local_admins == 0:
+        print(
+            "warning: no active admin has a local password; run "
+            "`georg user add <username> --role admin` or "
+            "`georg auth local-admin-link <username>` before signing in",
+            file=sys.stderr,
+        )
+    return 0
+
+
+def _auth_status(args: argparse.Namespace) -> int:
+    """Print the DB-backed WordPress sign-in state without exposing secrets."""
+    from georg.db.repositories import UserRepository
+    from georg.db.wordpress_auth_store import WordPressAuthRepository
+
+    config, engine = _open(args)
+    sessions = _seeded_sessions(config, engine)
+    with sessions() as session:
+        repo = WordPressAuthRepository(session)
+        current = repo.current_version()
+        local_admins = UserRepository(session).active_local_admin_count()
+    enabled = bool(current and current.enabled)
+    print(f"wordpress sign-in: {'enabled' if enabled else 'disabled'}")
+    print(f"site_url: {current.site_url if current and current.site_url else '-'}")
+    print(f"key_id: {current.key_id if current and current.key_id else '-'}")
+    print(f"version: {current.number if current else '-'}")
+    last = current.last_worked_at.isoformat() if current and current.last_worked_at else "never"
+    print(f"last_worked_at: {last}")
+    print(f"local password-capable admins: {local_admins}")
+    return 0
+
+
 def _check_config(args: argparse.Namespace) -> int:
     """Load the configuration and construct every processor without running a job."""
     from georg.core.config import load_config
@@ -823,6 +892,19 @@ def build_parser() -> argparse.ArgumentParser:
     link.add_argument("--base-url", default=None)
     link.add_argument("--minutes", type=int, default=10)
     link.set_defaults(handler=_local_admin_link)
+
+    disable = auth_commands.add_parser(
+        "disable-wordpress",
+        help="disable WordPress sign-in immediately (break-glass recovery)",
+    )
+    disable.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    disable.set_defaults(handler=_auth_disable_wordpress)
+
+    status = auth_commands.add_parser(
+        "status", help="print WordPress sign-in state without exposing secrets"
+    )
+    status.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    status.set_defaults(handler=_auth_status)
 
     drive = commands.add_parser(
         "drive-login",

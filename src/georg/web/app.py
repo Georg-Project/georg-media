@@ -28,10 +28,11 @@ from starlette.responses import Response
 from georg import __version__
 from georg.core.config import GeorgConfig, OutputConfig
 from georg.core.errors import ConfigError
+from georg.core.settings import replace_config
 from georg.core.types import ServiceBoundaries
 from georg.db.engine import session_factory
 from georg.db.models import USER_ROLES, Artifact, Publication, SermonRevision, Service
-from georg.db.module_store import make_secret_resolver
+from georg.db.module_store import load_effective_config_if_changed, make_secret_resolver
 from georg.db.repositories import (
     ActivityRepository,
     ArtifactRepository,
@@ -225,18 +226,38 @@ def create_app(
     templates.env.filters["hms"] = format_hms
     templates.env.filters["tenths"] = format_tenths
 
-    content_security_headers = dict(_SECURITY_HEADERS)
-    if config.wordpress_auth is not None and config.wordpress_auth.enabled:
-        origin = _csp_origin(config.wordpress_auth.site_url)
-        if origin is not None:
-            content_security_headers["Content-Security-Policy"] = content_security_headers[
-                "Content-Security-Policy"
-            ].replace("form-action 'self'", f"form-action 'self' {origin}")
+    current_fingerprint: str | None = None
+    csp_cache: tuple[bool, str | None] | None = None
+    csp_headers: dict[str, str] = {}
+
+    def current_security_headers() -> dict[str, str]:
+        nonlocal csp_cache, csp_headers
+        auth = config.wordpress_auth
+        state = (bool(auth and auth.enabled), auth.site_url if auth else None)
+        if state != csp_cache:
+            csp_cache = state
+            csp_headers = dict(_SECURITY_HEADERS)
+            origin = _csp_origin(state[1]) if state[0] and state[1] is not None else None
+            form_action = "form-action 'self'" + (f" {origin}" if origin else "")
+            csp_headers["Content-Security-Policy"] = csp_headers["Content-Security-Policy"].replace(
+                "form-action 'self'", form_action
+            )
+        return csp_headers
 
     @app.middleware("http")
     async def security_headers(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
+        nonlocal current_fingerprint
+        refreshed = load_effective_config_if_changed(
+            file_config,
+            readers,
+            current_fingerprint=current_fingerprint,
+            seed=current_fingerprint is None,
+        )
+        if refreshed is not None:
+            effective, current_fingerprint = refreshed
+            replace_config(config, effective)
         if (
             activity is not None
             and (explicit_activity or config.idle_shutdown_minutes is not None)
@@ -244,7 +265,7 @@ def create_app(
         ):
             activity.touch()
         response = await call_next(request)
-        for name, value in content_security_headers.items():
+        for name, value in current_security_headers().items():
             response.headers.setdefault(name, value)
         return response
 
@@ -298,10 +319,9 @@ def create_app(
         try:
             import httpx
 
-            from georg.core.config import resolve_secret
             from georg.modules.outputs.wordpress_signing import GeorgSigner, decode_secret
 
-            secret = decode_secret(resolve_secret(auth.key))
+            secret = decode_secret(make_secret_resolver(readers)(auth.key))
             base = auth.site_url.rstrip("/")
             rest = base + "/wp-json"
             from urllib.parse import urlsplit
@@ -470,10 +490,12 @@ def create_app(
                 "WordPress sign-in is not configured or the assertion is missing.", status_code=400
             )
         try:
-            from georg.core.config import resolve_secret as _rs
-
+            version_id = auth.version_id
             parsed = verify_assertion(
-                assertion, key_id=auth.key_id, secret=_rs(auth.key), now=int(time.time())
+                assertion,
+                key_id=auth.key_id,
+                secret=make_secret_resolver(readers)(auth.key),
+                now=int(time.time()),
             )
             state = request.session.pop(AUTH_STATE, None)
             if not isinstance(state, str) or not hmac.compare_digest(state, parsed.state):
@@ -519,6 +541,10 @@ def create_app(
                         display_name=parsed.display_name,
                         email=parsed.email or None,
                     )
+                    if version_id is not None:
+                        from georg.db.wordpress_auth_store import WordPressAuthRepository
+
+                        WordPressAuthRepository(writer).stamp_worked(version_id)
                     user_id = local.id
             except _AccountDisabled:
                 return PlainTextResponse("This Georg account is disabled.", status_code=403)
@@ -590,15 +616,13 @@ def create_app(
         break_glass = bool(request.session.get(SESSION_BREAK_GLASS))
         request.session.clear()
         if auth is not None and auth.enabled and isinstance(wp_user_id, int) and not break_glass:
-            from georg.core.config import resolve_secret
-
             base = config.review.base_url or str(request.base_url).rstrip("/")
             return _redirect(
                 sign_out_url(
                     auth.site_url,
                     return_url=base.rstrip("/") + "/logged-out",
                     key_id=auth.key_id,
-                    secret=resolve_secret(auth.key),
+                    secret=make_secret_resolver(readers)(auth.key),
                     wp_user_id=wp_user_id,
                 )
             )

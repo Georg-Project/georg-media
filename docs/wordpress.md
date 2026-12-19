@@ -335,10 +335,31 @@ georg auth local-admin-link <username>
 ```
 
 The link logs in that local admin once; it is never reachable from the web UI (only the
-CLI can create one). To turn the mode off entirely, remove `[wordpress_auth]` from
-`georg.toml` and restart Georg; password login returns. Accounts that only ever signed
-in through WordPress have no password — set one with the break-glass link and the admin
-Users page.
+CLI can create one). To inspect the database-backed sign-in state without exposing the
+key, run:
+
+```sh
+georg auth status
+```
+
+It prints whether WordPress sign-in is enabled, the site URL, key id, configuration
+version, last verified sign-in, and how many active admins can still use a local
+password.
+
+To turn WordPress sign-in off entirely, run:
+
+```sh
+georg auth disable-wordpress
+```
+
+This appends a disabled configuration version, writes an audit-log entry, and takes
+effect in the running web process without a restart. After the initial import,
+`[wordpress_auth]` in `georg.toml` is ignored, so removing it there does not disable
+the mode. If no active admin has a local password, the command still disables SSO for
+break-glass recovery but warns on stderr to run `georg user add <username> --role admin`
+or `georg auth local-admin-link <username>` before signing in. Accounts that only ever
+signed in through WordPress have no password — set one with the break-glass link and
+the admin Users page.
 
 ### Security notes
 
