@@ -879,6 +879,15 @@ def test_provider_presets_validation() -> None:
     )
     assert r2.region == "auto"
     assert r2.cloudfront_distribution_id is None
+    retained_region = StaticArchiveOptions.model_validate(
+        {
+            **base,
+            "provider": "r2",
+            "region": "eu-west-1",
+            "endpoint_url": "https://account.r2.cloudflarestorage.com",
+        }
+    )
+    assert retained_region.region == "auto"
 
     minio = StaticArchiveOptions.model_validate(
         {

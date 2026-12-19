@@ -129,7 +129,7 @@ class StaticArchiveOptions(BaseModel):
             if values.get(field) == "":
                 values[field] = None
         provider = values.get("provider") or "custom"
-        if provider == "r2" and values.get("region") in (None, ""):
+        if provider == "r2":
             values["region"] = "auto"
         if provider == "minio" and values.get("addressing_style") in (None, ""):
             values["addressing_style"] = "path"
