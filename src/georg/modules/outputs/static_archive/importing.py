@@ -34,10 +34,60 @@ MAX_CSV_ROWS = 2000
 HttpHead = Callable[[str, float], tuple[int, dict[str, str]]]
 
 
+def _publicly_resolvable(url: str) -> str | None:
+    """None when every address `url`'s host resolves to is public; else the reason."""
+    import socket
+
+    host = urlsplit(url).hostname
+    if not host:
+        return "has no host"
+    try:
+        ipaddress.ip_address(host)
+        return None  # literal IPs are already checked by url_safety_error
+    except ValueError:
+        pass
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError as exc:
+        return f"host does not resolve: {exc}"
+    for info in infos:
+        address = ipaddress.ip_address(info[4][0])
+        if (
+            address.is_loopback
+            or address.is_private
+            or address.is_link_local
+            or address.is_multicast
+            or address.is_reserved
+            or address.is_unspecified
+        ):
+            return "resolves to a non-public IP address"
+    return None
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirect following: each verified URL must answer for itself, and
+    following redirects blind would re-open the SSRF surface url_safety_error closes."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: object,
+        code: int,
+        msg: str,
+        headers: object,
+        newurl: str,
+    ) -> None:
+        return None
+
+
 def _urllib_head(url: str, timeout: float) -> tuple[int, dict[str, str]]:
+    problem = _publicly_resolvable(url)
+    if problem is not None:
+        raise ValueError(f"{url} {problem}")
+    opener = urllib.request.build_opener(_NoRedirect)
     request = urllib.request.Request(url, method="HEAD")
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with opener.open(request, timeout=timeout) as response:
             return response.status, dict(response.headers.items())
     except urllib.error.HTTPError as exc:
         return exc.code, dict(exc.headers.items())
