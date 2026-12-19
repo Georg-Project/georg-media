@@ -812,3 +812,36 @@ def test_search_requires_all_terms() -> None:
     # AND semantics: per-term intersection logic is present in the client script.
     assert "common" in js
     assert "delete common[doc]" in js
+
+
+def test_connection_check(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    result = output.check()
+    assert result.ok
+    assert "sermons-bucket" in result.message
+    assert "no build yet" in result.message
+
+    request = make_request(tmp_path, key="georg:test:service-1:archive")
+    output.publish(request)
+    result = output.check()
+    assert result.ok
+    assert "1 publication state(s)" in result.message
+
+
+def test_connection_check_failure_no_secret_leak(tmp_path: Path) -> None:
+    class FailingStore(FakeS3):
+        def head(self, key: str) -> Any:
+            raise ConnectionError("denied for user AKIATESTUSEREXAMPLE")
+
+    store = FailingStore()
+    output = make_output(
+        store,
+        auth_mode="access_key",
+        access_key_id="AKIATESTUSEREXAMPLE",
+        secret_access_key="secret-key-material",
+    )
+    result = output.check()
+    assert not result.ok
+    assert "secret-key-material" not in result.message
+    assert "AKIATESTUSEREXAMPLE" not in result.message

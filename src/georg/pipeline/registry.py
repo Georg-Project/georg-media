@@ -7,8 +7,10 @@ import importlib
 import inspect
 import logging
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal
 
+from georg.core.assets import resolve_output_asset_options
 from georg.core.config import (
     CalendarConfig,
     ModuleConfig,
@@ -79,8 +81,13 @@ def build_output(
     *,
     timezone: str = "UTC",
     resolver: SecretResolver | None = None,
+    data_dir: Path | None = None,
 ) -> OutputTarget:
-    """Construct the output; pass `timezone` to classes that take `default_timezone`."""
+    """Construct the output; pass `timezone` to classes that take `default_timezone`.
+
+    `asset:` references in options are resolved to local files under `data_dir`
+    (ADR 0006 §7), just-in-time like `dbsecret:` references.
+    """
     target = OUTPUT_TYPES.get(config.type)
     if target is None:
         known = ", ".join(sorted(OUTPUT_TYPES))
@@ -90,7 +97,12 @@ def build_output(
     kwargs: dict[str, Any] = {}
     if "default_timezone" in inspect.signature(cls).parameters:
         kwargs["default_timezone"] = timezone
-    resolved = config.model_copy(update={"options": _resolve_db_secrets(config.options, resolver)})
+    options = _resolve_db_secrets(config.options, resolver)
+    if any(key.endswith("_asset") for key in options):
+        if data_dir is None:
+            raise ConfigError(f"output {config.name!r}: asset references require a data directory")
+        options = resolve_output_asset_options(options, data_dir)
+    resolved = config.model_copy(update={"options": options})
     output: OutputTarget = cls(resolved, **kwargs)
     return output
 

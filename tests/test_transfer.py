@@ -323,3 +323,104 @@ def test_frozen_instance_exports_again_but_never_resumes(exported) -> None:
     assert report.bundle.is_file()
     with pytest.raises(GeorgError, match="frozen"):
         resume(exported.config, exported.sessions)
+
+
+def test_output_assets_roundtrip(tmp_path: Path) -> None:
+    """`georg export` / `georg import` carry `<data_dir>/output-assets/` branding files."""
+    from georg.core.assets import store_asset
+
+    src_dir = tmp_path / "src" / "data"
+    input_root = tmp_path / "src" / "recordings"
+    input_root.mkdir(parents=True)
+    config = make_config(src_dir, input_root)
+    db_path = database_path(src_dir)
+    upgrade(db_path)
+    engine = create_engine(db_path)
+    try:
+        logo = b"\x89PNG\r\n\x1a\nnot-really-a-png-but-content-addressed"
+        ref = store_asset(src_dir, logo, "png")
+        digest = ref.split(":")[1]
+        bundle = tmp_path / "church.georg"
+        export_bundle(config, engine, db_path, bundle)
+    finally:
+        engine.dispose()
+
+    dst = tmp_path / "dst" / "data"
+    new_config = make_config(dst, tmp_path / "dst" / "recordings")
+    import_bundle(new_config, bundle)
+    restored = dst / "output-assets" / f"{digest}.png"
+    assert restored.read_bytes() == logo
+
+    # Corrupting the asset in the bundle is detected by its content-addressed name.
+    bundle2 = tmp_path / "corrupt.georg"
+    with tarfile.open(bundle) as src_tar, tarfile.open(bundle2, "w") as dst_tar:
+        for member in src_tar.getmembers():
+            data = src_tar.extractfile(member).read() if member.isfile() else b""
+            if member.name.startswith("output-assets/"):
+                data = b"tampered" + data
+                manifest_size = len(data)
+                member.size = manifest_size
+            import io
+
+            dst_tar.addfile(member, io.BytesIO(data) if member.isfile() else None)
+    dst2 = tmp_path / "dst2" / "data"
+    with pytest.raises(GeorgError, match=r"corrupt or missing|checksum"):
+        import_bundle(make_config(dst2, tmp_path / "dst2" / "recordings"), bundle2)
+
+
+def _moved_instance(exported, extra_outputs=(), seed_modules=False):
+    """Export, import elsewhere, and return (new_config, engine) for the moved instance."""
+    from georg.core.config import OutputConfig
+    from georg.db.repositories import IdentityRepository, ModuleConfigRepository
+
+    if seed_modules:
+        with exported.sessions.begin() as s:
+            repo = ModuleConfigRepository(s)
+            repo.create("output", "archive", "static_archive", options={}, source="ui")
+            repo.create(
+                "output", "retired", "static_archive", options={}, source="ui", enabled=False
+            )
+            IdentityRepository(s).mark_modules_seeded()
+    bundle = exported.tmp_path / f"reexported-{seed_modules}.georg"
+    export_bundle(exported.config, exported.engine, database_path(exported.config.data_dir), bundle)
+    dst = exported.tmp_path / f"moved-{seed_modules}" / "georg-data"
+    new_config = make_config(dst, exported.tmp_path / "new" / "recordings")
+    if extra_outputs:
+        new_config = new_config.model_copy(
+            update={
+                "outputs": (
+                    *new_config.outputs,
+                    *(OutputConfig(name=n, type="static_archive") for n in extra_outputs),
+                )
+            }
+        )
+    import_bundle(new_config, bundle)
+    return new_config, create_engine(database_path(dst))
+
+
+def _resumed_rebuilds(new_config, engine):
+    try:
+        sessions = session_factory(engine)
+        target = FakeTarget(existing=ExternalRef(target="website", external_id="post-1"))
+        report = resume(new_config, sessions, queue=JobQueue(engine), targets={"website": target})
+        assert report.resumed
+        with sessions() as s:
+            rebuilds = [j for j in s.scalars(select(Job)) if j.kind == "rebuild_output"]
+        return sorted(j.payload["output"] for j in rebuilds)
+    finally:
+        engine.dispose()
+
+
+def test_resume_requeues_archive_rebuilds_seeded(exported) -> None:
+    """A seeded instance's database is the whole module list: enabled archives are
+    rebuilt, disabled ones are not, and TOML additions no longer apply."""
+    new_config, engine = _moved_instance(
+        exported, extra_outputs=("toml_archive",), seed_modules=True
+    )
+    assert _resumed_rebuilds(new_config, engine) == ["archive"]
+
+
+def test_resume_requeues_archive_rebuilds_unseeded(exported) -> None:
+    """Before module seeding the TOML file rules, so its archives are rebuilt."""
+    new_config, engine = _moved_instance(exported, extra_outputs=("toml_archive",))
+    assert _resumed_rebuilds(new_config, engine) == ["toml_archive"]

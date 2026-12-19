@@ -23,6 +23,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from georg.core.checks import CheckResult
 from georg.core.config import OutputConfig, resolve_secret
 from georg.core.errors import ConfigError, ModuleError
 from georg.core.types import ArtifactRef, ExternalRef, PublicationRequest
@@ -642,6 +643,32 @@ class StaticArchiveOutput:
         )
 
     # ----- additive capabilities --------------------------------------------
+
+    def check(self) -> CheckResult:
+        """Read-only connection check for `/admin/inputs-outputs`: bucket access and
+        prefix writability are inferred from metadata reads; nothing is uploaded.
+        The message never contains credentials."""
+        # The display name is the raw configured value: an `env:NAME` reference reveals
+        # nothing, while the resolved value could itself be sensitive.
+        bucket = self.options.bucket
+        where = f"bucket {bucket!r}" + (
+            f" prefix {self.options.prefix!r}" if self.options.prefix else ""
+        )
+        try:
+            build = self._store.head(self._key("_meta/build.json"))
+            state_keys = self._store.list_keys(self._key("_meta/publications/"))
+        except Exception as exc:
+            detail = str(exc)
+            for secret in (self.options.access_key_id, self.options.secret_access_key):
+                if secret and len(secret) >= 8 and secret in detail:
+                    detail = detail.replace(secret, "***")
+            return CheckResult(False, f"Cannot read the archive {where}: {detail}")
+        count = len([k for k in state_keys if k.endswith(".json")])
+        state = "no build yet" if build is None else "a completed build"
+        return CheckResult(
+            True,
+            f"Connected to the archive {where}: {state}, {count} publication state(s).",
+        )
 
     def rebuild(self) -> None:
         """Regenerate HTML/CSS/assets/catalog/search/feed from S3 state alone.

@@ -33,15 +33,16 @@ from sqlalchemy import update as sa_update
 from sqlalchemy.orm import Session, sessionmaker
 
 from georg import __version__
+from georg.core.assets import assets_root, parse_asset_ref
 from georg.core.config import GeorgConfig
 from georg.core.errors import GeorgError
 from georg.db.engine import create_engine, database_path, session_factory
 from georg.db.migrate import current_revision, scripts, upgrade
-from georg.db.models import Job, Publication, Sermon, Service, StageRun
+from georg.db.models import Job, ModuleConfig, Publication, Sermon, Service, StageRun
 from georg.db.repositories import AuditRepository, IdentityRepository
 from georg.jobs.queue import JobQueue
 from georg.pipeline.registry import build_output
-from georg.pipeline.service import PROCESS, PUBLISH
+from georg.pipeline.service import PROCESS, PUBLISH, REBUILD_OUTPUT
 from georg.storage.local import LocalStore
 
 log = logging.getLogger(__name__)
@@ -50,6 +51,7 @@ BUNDLE_FORMAT = 1
 MANIFEST_NAME = "manifest.json"
 BUNDLE_DB = "db.sqlite3"
 ARTIFACTS_DIR = "artifacts"
+OUTPUT_ASSETS_DIR = "output-assets"
 DATA_DIR_TOKEN = "@georg-data-dir@"
 _PATH_TOKEN = "@georg-path-{n}@"
 DRAIN_SECONDS = 120.0
@@ -332,9 +334,23 @@ def export_bundle(
             else:
                 missing.append(sha)
 
+        asset_files: list[Path] = []
+        asset_root = assets_root(config.data_dir)
+        if asset_root.is_dir():
+            for entry in sorted(asset_root.iterdir()):
+                if not entry.is_file() or entry.name.startswith("."):
+                    continue
+                try:
+                    digest, ext = parse_asset_ref(f"asset:{entry.stem}:{entry.suffix[1:]}")
+                except GeorgError:
+                    continue  # foreign files in the directory are not managed assets
+                if entry.name == f"{digest}.{ext}":
+                    asset_files.append(entry)
+
         files = {
             BUNDLE_DB: _sha256(snapshot),
             **{f"{ARTIFACTS_DIR}/{p.name}": _sha256(p) for p in stored},
+            **{f"{OUTPUT_ASSETS_DIR}/{p.name}": _sha256(p) for p in asset_files},
         }
         manifest = {
             "format": BUNDLE_FORMAT,
@@ -355,6 +371,8 @@ def export_bundle(
             tar.add(snapshot, arcname=BUNDLE_DB)
             for p in stored:  # tar streams the store files; no copy, no buffering
                 tar.add(p, arcname=f"{ARTIFACTS_DIR}/{p.name}")
+            for p in asset_files:
+                tar.add(p, arcname=f"{OUTPUT_ASSETS_DIR}/{p.name}")
 
     return ExportReport(out, church_id, len(stored), missing, cells)
 
@@ -450,6 +468,19 @@ def import_bundle(config: GeorgConfig, bundle: Path) -> ImportReport:
                 dest.chmod(0o444)
             restored += 1
 
+        # Branding assets are content-addressed public configuration: the logical
+        # `asset:<sha256>:<ext>` references in module options are layout-independent,
+        # so they simply reappear at the same relative location on the new host.
+        bundle_assets = tmp / OUTPUT_ASSETS_DIR
+        for p in bundle_assets.iterdir() if bundle_assets.is_dir() else []:
+            digest, ext = parse_asset_ref(f"asset:{p.stem}:{p.suffix[1:]}")
+            if p.name != f"{digest}.{ext}" or _sha256(p) != digest:
+                raise GeorgError(f"{bundle}: asset {p.name} failed its checksum")
+            dest = assets_root(config.data_dir) / p.name
+            if not dest.is_file():
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(p, dest)
+
     upgrade(db_path)
     engine = create_engine(db_path)
     try:
@@ -529,6 +560,43 @@ def _rederive_jobs(session: Session, queue: JobQueue) -> int:
     return len(pending) + len(unprocessed)
 
 
+def _requeue_archive_rebuilds(session: Session, queue: JobQueue, config: GeorgConfig) -> int:
+    """Re-enqueue a convergent rebuild for every enabled static_archive output.
+
+    Branding edits made while the instance was paused produced rebuild jobs the
+    worker refused (a frozen instance never rewrites the archive), so the queue
+    alone cannot be trusted to carry them across `georg resume`. The rebuild is
+    additive and re-uploads no audio, so running it once per activation is cheap.
+    """
+    # Mirror assemble_config: once the database is seeded its rows are the whole
+    # module list and the file no longer applies; before seeding the file rules.
+    if IdentityRepository(session).modules_seeded_at() is not None:
+        names = set(
+            session.scalars(
+                select(ModuleConfig.name).where(
+                    ModuleConfig.kind == "output",
+                    ModuleConfig.module_type == "static_archive",
+                    ModuleConfig.enabled.is_(True),
+                    ModuleConfig.deleted_at.is_(None),
+                )
+            ).all()
+        )
+    else:
+        names = {c.name for c in config.outputs if c.type == "static_archive"}
+    queued = {
+        str(job.payload.get("output"))
+        for job in session.scalars(
+            select(Job).where(Job.kind == REBUILD_OUTPUT, Job.status == "queued")
+        ).all()
+    }
+    missing = names - queued
+    for name in sorted(missing):
+        session.add(
+            Job(kind=REBUILD_OUTPUT, payload={"output": name}, max_attempts=queue.max_attempts)
+        )
+    return len(missing)
+
+
 def resume(
     config: GeorgConfig,
     sessions: sessionmaker[Session],
@@ -568,7 +636,12 @@ def resume(
             if output_config is None:
                 report.unverifiable.append(f"{target_name}: {key} (target not configured)")
                 continue
-            target = build_output(output_config, timezone=effective.timezone, resolver=resolver)
+            target = build_output(
+                output_config,
+                timezone=effective.timezone,
+                resolver=resolver,
+                data_dir=effective.data_dir,
+            )
         try:
             existing = target.find_existing(key)
         except Exception as exc:
@@ -585,6 +658,7 @@ def resume(
         IdentityRepository(session).set_state("active")
         if queue is not None:
             enqueued = _rederive_jobs(session, queue)
+            enqueued += _requeue_archive_rebuilds(session, queue, config)
     if enqueued:
         log.info("re-derived %d pending job(s)", enqueued)
     report.resumed = True
