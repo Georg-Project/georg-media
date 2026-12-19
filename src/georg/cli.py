@@ -199,7 +199,8 @@ def _open(args: argparse.Namespace) -> tuple["GeorgConfig", "Engine"]:
     from georg.db import create_engine, upgrade
     from georg.db.engine import database_path
 
-    config = load_config(args.config)
+    config_path = args.config or Path(os.environ.get("GEORG_CONFIG", DEFAULT_CONFIG))
+    config = load_config(config_path)
     path = database_path(config.data_dir)
     path.parent.mkdir(parents=True, exist_ok=True)
     upgrade(path)
@@ -903,7 +904,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="print a one-time, short-lived login URL for a local admin",
     )
     link.add_argument("username")
-    link.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    link.add_argument("--config", type=Path, default=None)
     link.add_argument("--base-url", default=None)
     link.add_argument("--minutes", type=int, default=10)
     link.set_defaults(handler=_local_admin_link)
@@ -912,13 +913,13 @@ def build_parser() -> argparse.ArgumentParser:
         "disable-wordpress",
         help="disable WordPress sign-in immediately (break-glass recovery)",
     )
-    disable.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    disable.add_argument("--config", type=Path, default=None)
     disable.set_defaults(handler=_auth_disable_wordpress)
 
     status = auth_commands.add_parser(
         "status", help="print WordPress sign-in state without exposing secrets"
     )
-    status.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    status.add_argument("--config", type=Path, default=None)
     status.set_defaults(handler=_auth_status)
 
     drive = commands.add_parser(
