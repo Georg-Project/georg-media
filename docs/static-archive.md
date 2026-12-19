@@ -28,7 +28,18 @@ storage service; the storage and publishing code path is the same for every prov
    the prefix in the base URL/path or configure the equivalent edge rewrite in
    Cloudflare. The custom domain provides HTTPS and byte-range responses for audio
    seeking.
-5. Leave **CloudFront distribution id** empty. CloudFront is AWS-specific and is not
+5. Configure Cloudflare edge rules for the custom domain. R2 maps URL paths directly to
+   object keys and does not implement static-website directory indexes by itself. Add a
+   URL rewrite rule so directory-style sermon pages work, for example matching
+   `ends_with(http.request.uri.path, "/")` on the archive hostname and rewriting the
+   path dynamically to `concat(http.request.uri.path, "index.html")`. Add a Cloudflare
+   WAF custom rule blocking internal Georg state, using
+   `starts_with(http.request.uri.path, "/_meta/")` for a bucket-root archive or
+   `starts_with(http.request.uri.path, "/georg/_meta/")` when the prefix is `georg/`.
+   These rules are the R2 equivalents of the CloudFront viewer-function behavior in
+   ADR 0006: directory URLs resolve to `index.html`, while `_meta/` remains unavailable
+   to anonymous visitors.
+6. Leave **CloudFront distribution id** empty. CloudFront is AWS-specific and is not
    needed for R2; Cloudflare's custom domain already caches at the edge.
 
 R2 credentials use `access_key` authentication. Georg configures boto3 for R2's checksum
@@ -91,11 +102,16 @@ on the output's edit page at any time.
 
 ## Test connection
 
-**Test connection** checks bucket access, writes one small temporary probe object under
-the archive prefix's `_meta/` directory, reads its metadata, and deletes it. It also
-fetches the probe through **Base URL** when possible and performs a byte-range request.
-A missing `206 Partial Content` range response is a warning rather than a failure: the
-archive still works, but audio seeking and podcast-client resume may be degraded.
+**Test connection** checks bucket access, writes one small temporary write-probe object
+under the archive prefix's `_meta/` directory, reads its metadata, and deletes it. For
+public serving it creates a separate temporary `index.html` probe inside a uniquely
+named probe directory, requests the directory-style URL through **Base URL** when
+possible, performs a byte-range request, and deletes the probe. It also verifies that
+the `_meta/` write probe is not anonymously readable. That checks the same `index.html`
+rewrite behavior used by sermon pages rather than accidentally exposing or depending on
+`_meta/`. A missing `206 Partial Content` range response or a missing
+directory rewrite is a warning rather than a failure: the archive still stores content,
+but audio seeking, podcast-client resume, or sermon-page URLs may be degraded.
 Before the first Georg build, pre-existing `index.html` or `feed.xml` objects at the
 same archive boundary are reported as collision warnings so you can choose an empty
 bucket or prefix rather than overwriting legacy content accidentally.

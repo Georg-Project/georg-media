@@ -20,6 +20,8 @@
   <strong>Cloudflare R2</strong>, create a scoped R2 API token with object read/write permission
   for this bucket, use <code>https://&lt;account_id&gt;.r2.cloudflarestorage.com</code> as the
   endpoint, leave the region as <code>auto</code>, and use your R2 custom domain as the base URL.
+  On that domain, rewrite directory URLs to <code>index.html</code> and block public access to
+  <code>_meta/</code>; the R2 setup documentation gives the exact Cloudflare rules.
   For <strong>Backblaze B2</strong>, use an application key and the bucket's S3 endpoint. For
   <strong>MinIO</strong>, use the server's S3 URL; path addressing is selected automatically.
   CloudFront is AWS-only and is never required for R2, B2, or MinIO.</p>

@@ -1045,6 +1045,8 @@ def test_connection_check_public_serving_range() -> None:
         url: str, headers: dict[str, str], timeout: float
     ) -> tuple[int, dict[str, str], bytes]:
         calls.append((url, headers))
+        if "/_meta/" in url:
+            return 403, {"Content-Type": "text/html; charset=utf-8"}, b""
         if "Range" in headers:
             return 206, {"Content-Type": "text/html; charset=utf-8"}, b"g"
         return 200, {"Content-Type": "text/html; charset=utf-8"}, b"georg"
@@ -1058,10 +1060,24 @@ def test_connection_check_public_serving_range() -> None:
     assert calls[0][0].endswith("/")
     assert not calls[0][0].endswith("index.html")
     assert calls[1][1] == {"Range": "bytes=0-0"}
+    assert "_meta" not in result.message
+
+    def exposed_meta_get(
+        url: str, headers: dict[str, str], timeout: float
+    ) -> tuple[int, dict[str, str], bytes]:
+        if "Range" in headers:
+            return 206, {"Content-Type": "text/html; charset=utf-8"}, b"g"
+        return 200, {"Content-Type": "text/html; charset=utf-8"}, b"georg"
+
+    result = make_output(FakeS3(), http_get=exposed_meta_get).check()
+    assert result.ok
+    assert "internal _meta probe is publicly readable" in result.message
 
     def buffered_get(
         url: str, headers: dict[str, str], timeout: float
     ) -> tuple[int, dict[str, str], bytes]:
+        if "/_meta/" in url:
+            return 403, {"Content-Type": "text/html; charset=utf-8"}, b""
         return 200, {"Content-Type": "text/html; charset=utf-8"}, b"x"
 
     result = make_output(FakeS3(), http_get=buffered_get).check()
@@ -1080,6 +1096,8 @@ def test_connection_check_public_serving_range() -> None:
     def unrewritten_get(
         url: str, headers: dict[str, str], timeout: float
     ) -> tuple[int, dict[str, str], bytes]:
+        if "/_meta/" in url:
+            return 403, {"Content-Type": "text/html; charset=utf-8"}, b""
         return 404, {"Content-Type": "text/html; charset=utf-8"}, b""
 
     result = make_output(FakeS3(), http_get=unrewritten_get).check()

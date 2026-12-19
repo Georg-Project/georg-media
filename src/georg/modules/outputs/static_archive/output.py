@@ -785,6 +785,18 @@ class StaticArchiveOutput:
             except Exception as exc:
                 warnings.append(f"Range probe could not run: {redacted(exc)}")
 
+        if probe_readable and self._http_get is not None:
+            meta_probe_url = f"{self.options.base}/{probe_rel}"
+            try:
+                meta_status, _headers, _body = self._http_get(meta_probe_url, {}, 5.0)
+                if meta_status == 200:
+                    warnings.append(
+                        "internal _meta probe is publicly readable; configure the serving "
+                        "layer to deny _meta/ to anonymous visitors"
+                    )
+            except Exception:
+                pass
+
         delete_error: str | None = None
         for cleanup_key in (probe_key, public_probe_key):
             try:
