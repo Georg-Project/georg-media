@@ -620,12 +620,17 @@ def register_signin_routes(
             client_factory=active_client_factory(),
             redact_values=redaction_values(plaintext),
         )
+        try:
+            urlsplit(site_url)
+            audit_target = _strip_userinfo(site_url)
+        except ValueError:
+            audit_target = "<invalid url>"
         with sessions.begin() as session:
             audit(
                 session,
                 user,
                 "wordpress_auth.check",
-                site_url,
+                audit_target,
                 ok=result.ok,
                 bridge_version=result.bridge_version,
             )
