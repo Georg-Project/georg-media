@@ -733,17 +733,36 @@ class StaticArchiveOutput:
         except Exception as exc:
             write_error = redacted(exc)
 
+        public_probe_rel = f"connection-probe-{uuid.uuid4().hex}/index.html"
+        public_probe_key = self._key(public_probe_rel)
+        public_probe_data = b"<!doctype html><title>connection probe</title>\n"
+        public_probe_ready = False
+        if probe_readable:
+            try:
+                self._store.put(
+                    public_probe_key,
+                    public_probe_data,
+                    content_type="text/html; charset=utf-8",
+                    cache_control=MUTABLE_CACHE,
+                )
+                public_probe_ready = self._store.head(public_probe_key) is not None
+                if not public_probe_ready:
+                    warnings.append("public serving probe was not visible after PUT")
+            except Exception as exc:
+                warnings.append(f"public serving probe setup failed: {redacted(exc)}")
+
         public_notes: list[str] = []
-        if probe_readable and self._http_get is not None:
-            probe_url = f"{self.options.base}/{probe_rel}"
+        probe_url = f"{self.options.base}/{public_probe_rel[: -len('index.html')]}"
+        if public_probe_ready and self._http_get is not None:
             try:
                 status, headers, _body = self._http_get(probe_url, {}, 5.0)
                 normalized_headers = {k.lower(): v for k, v in headers.items()}
                 if status != 200:
                     warnings.append(
-                        f"public serving check returned HTTP {status} for the probe object"
+                        "public serving check returned HTTP "
+                        f"{status} for a directory-style URL; configure index.html rewrites"
                     )
-                elif "text/plain" not in normalized_headers.get("content-type", ""):
+                elif "text/html" not in normalized_headers.get("content-type", ""):
                     warnings.append(
                         "public serving check returned an unexpected content type "
                         "for the probe object"
@@ -767,10 +786,12 @@ class StaticArchiveOutput:
                 warnings.append(f"Range probe could not run: {redacted(exc)}")
 
         delete_error: str | None = None
-        try:
-            self._store.delete(probe_key)
-        except Exception as exc:
-            delete_error = redacted(exc)
+        for cleanup_key in (probe_key, public_probe_key):
+            try:
+                self._store.delete(cleanup_key)
+            except Exception as exc:
+                detail = redacted(exc)
+                delete_error = detail if delete_error is None else f"{delete_error}; {detail}"
 
         if write_error or delete_error:
             parts = []

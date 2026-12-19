@@ -1030,6 +1030,10 @@ def test_connection_check_write_probe_stays_inside_prefix() -> None:
     assert probes[0].endswith(".txt")
     assert probes[0] in store.deletes
     assert probes[0] not in store.objects
+    public_probes = [key for key in store.puts if key.startswith("georg/connection-probe-")]
+    assert len(public_probes) == 1
+    assert public_probes[0].endswith("/index.html")
+    assert public_probes[0] in store.deletes
     assert all(key.startswith("georg/") for key in [*store.puts, *store.deletes])
     assert "write probe passed" in result.message
 
@@ -1042,22 +1046,23 @@ def test_connection_check_public_serving_range() -> None:
     ) -> tuple[int, dict[str, str], bytes]:
         calls.append((url, headers))
         if "Range" in headers:
-            return 206, {"Content-Type": "text/plain; charset=utf-8"}, b"g"
-        return 200, {"Content-Type": "text/plain; charset=utf-8"}, b"georg"
+            return 206, {"Content-Type": "text/html; charset=utf-8"}, b"g"
+        return 200, {"Content-Type": "text/html; charset=utf-8"}, b"georg"
 
     store = FakeS3()
     result = make_output(store, http_get=good_get).check()
     assert result.ok
     assert "GET 200" in result.message
     assert "Range 206" in result.message
-    assert calls[0][0].startswith("https://sermons.example.org/_meta/connection-probe-")
-    assert calls[0][0].endswith(".txt")
+    assert calls[0][0].startswith("https://sermons.example.org/connection-probe-")
+    assert calls[0][0].endswith("/")
+    assert not calls[0][0].endswith("index.html")
     assert calls[1][1] == {"Range": "bytes=0-0"}
 
     def buffered_get(
         url: str, headers: dict[str, str], timeout: float
     ) -> tuple[int, dict[str, str], bytes]:
-        return 200, {"Content-Type": "text/plain; charset=utf-8"}, b"x"
+        return 200, {"Content-Type": "text/html; charset=utf-8"}, b"x"
 
     result = make_output(FakeS3(), http_get=buffered_get).check()
     assert result.ok
@@ -1071,6 +1076,16 @@ def test_connection_check_public_serving_range() -> None:
     result = make_output(FakeS3(), http_get=offline_get).check()
     assert result.ok
     assert "not reachable" in result.message
+
+    def unrewritten_get(
+        url: str, headers: dict[str, str], timeout: float
+    ) -> tuple[int, dict[str, str], bytes]:
+        return 404, {"Content-Type": "text/html; charset=utf-8"}, b""
+
+    result = make_output(FakeS3(), http_get=unrewritten_get).check()
+    assert result.ok
+    assert "directory-style URL" in result.message
+    assert "index.html rewrites" in result.message
 
 
 def test_connection_check_collision_only_before_first_build(tmp_path: Path) -> None:
