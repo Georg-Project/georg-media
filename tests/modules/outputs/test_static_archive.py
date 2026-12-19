@@ -34,6 +34,7 @@ class FakeS3:
 
     objects: dict[str, bytes] = field(default_factory=dict)
     cache_control: dict[str, str] = field(default_factory=dict)
+    hashes: dict[str, str] = field(default_factory=dict)
     puts: list[str] = field(default_factory=list)
     deletes: list[str] = field(default_factory=list)
     fail_on_put: int | None = None
@@ -47,6 +48,7 @@ class FakeS3:
         self.puts.append(key)
         self.objects[key] = data
         self.cache_control[key] = cache_control
+        self.hashes[key] = hashlib.sha256(data).hexdigest()
 
     def get(self, key: str) -> bytes | None:
         return self.objects.get(key)
@@ -56,7 +58,7 @@ class FakeS3:
             return None
         from georg.modules.outputs.static_archive.storage import StoredObject
 
-        return StoredObject(key=key, size=len(self.objects[key]))
+        return StoredObject(key=key, size=len(self.objects[key]), sha256=self.hashes.get(key))
 
     def list_keys(self, prefix: str) -> list[str]:
         return sorted(k for k in self.objects if k.startswith(prefix))
@@ -65,6 +67,7 @@ class FakeS3:
         self.deletes.append(key)
         self.objects.pop(key, None)
         self.cache_control.pop(key, None)
+        self.hashes.pop(key, None)
 
 
 @dataclass
@@ -682,3 +685,130 @@ def test_latest_json_deterministic(tmp_path: Path) -> None:
     make_output(one).publish(make_request(tmp_path))
     make_output(two).publish(make_request(tmp_path))
     assert one.objects["latest.json"] == two.objects["latest.json"]
+
+
+def test_malformed_transcript_links_do_not_raise(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    request = make_request(
+        tmp_path, transcript="See [bad link](http://[broken for details.\n\nMore text."
+    )
+    output.publish(request)  # must not raise
+    page_key = next(k for k in store.objects if k.startswith("sermons/"))
+    page = store.objects[page_key].decode()
+    assert "bad link" in page
+
+
+def test_year_correction_keeps_stable_url(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    first = output.publish(make_request(tmp_path))
+    corrected = make_request(tmp_path, service_date=date(2025, 11, 2))
+    second = output.publish(corrected)
+    assert second.url == first.url
+    assert "/sermons/2026/" in (second.url or "")
+
+
+def test_browse_groups_never_merge_distinct_labels(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(
+        make_request(tmp_path, key="georg:test:service-1:archive", preacher="John Smith")
+    )
+    output.publish(
+        make_request(
+            tmp_path,
+            key="georg:test:service-2:archive",
+            preacher="John  Smith",  # same slugify() output as "John Smith"
+            service_date=date(2026, 11, 8),
+        )
+    )
+    preacher_pages = sorted(
+        k for k in store.objects if k.startswith("preachers/") and k.count("/") == 2
+    )
+    assert len(preacher_pages) == 2  # two distinct groups, one collision-suffixed
+    for key in preacher_pages:
+        page = store.objects[key].decode()
+        # Each group page lists exactly one sermon.
+        assert page.count('<ul class="sermon-list"><li>') == 1
+
+
+def test_interrupted_write_restored_on_republish(tmp_path: Path) -> None:
+    # An interrupted edit writes a same-size object but crashes before the manifest;
+    # republishing the original must restore the original bytes, not skip the write.
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(make_request(tmp_path, transcript="Original words here indeed."))
+    index_before = store.objects["index.html"]
+
+    corrupted = FakeS3()
+    corrupted.objects = dict(store.objects)
+    corrupted.cache_control = dict(store.cache_control)
+    corrupted.hashes = dict(store.hashes)
+    # Simulate the interrupted foreign write: same length, different bytes.
+    corrupt_home = index_before.replace(b"Sermon Archive", b"X" * len("Sermon Archive"), 1)
+    assert len(corrupt_home) == len(index_before)
+    corrupted.objects["index.html"] = corrupt_home
+    corrupted.hashes["index.html"] = hashlib.sha256(corrupt_home).hexdigest()
+
+    output2 = StaticArchiveOutput(
+        OutputConfig(
+            name="archive",
+            type="static_archive",
+            options={
+                "bucket": "sermons-bucket",
+                "region": "us-east-2",
+                "base_url": "https://sermons.example.org",
+                "church_name": "Example Church",
+                "archive_title": "Sermon Archive",
+                "accent": "#354f8c",
+            },
+            renditions=("sermon",),
+            transcript=True,
+        ),
+        store=corrupted,
+        clock=fixed_clock,
+    )
+    output2.publish(make_request(tmp_path, transcript="Original words here indeed."))
+    assert corrupted.objects["index.html"] == index_before
+
+
+def test_env_bucket_reference_resolved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ARCHIVE_BUCKET", "real-bucket-name")
+    captured: dict[str, str] = {}
+
+    import georg.modules.outputs.static_archive.output as output_mod
+
+    real_store = FakeS3()
+
+    def fake_default_store(**kwargs: object) -> FakeS3:
+        captured["bucket"] = str(kwargs["bucket"])
+        return real_store
+
+    monkeypatch.setattr(output_mod, "default_store", fake_default_store)
+    config = OutputConfig(
+        name="archive",
+        type="static_archive",
+        options={
+            "bucket": "env:ARCHIVE_BUCKET",
+            "base_url": "https://sermons.example.org",
+            "church_name": "Example Church",
+            "archive_title": "Sermon Archive",
+            "accent": "#354f8c",
+        },
+        renditions=("sermon",),
+        transcript=True,
+    )
+    output = StaticArchiveOutput(config, clock=fixed_clock)
+    assert captured["bucket"] == "real-bucket-name"
+    output.publish(make_request(tmp_path))
+    assert real_store.objects
+
+
+def test_search_requires_all_terms() -> None:
+    from georg.modules.outputs.static_archive.search import search_js
+
+    js = search_js().decode()
+    # AND semantics: per-term intersection logic is present in the client script.
+    assert "common" in js
+    assert "delete common[doc]" in js

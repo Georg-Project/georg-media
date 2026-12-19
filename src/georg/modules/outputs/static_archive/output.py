@@ -91,6 +91,24 @@ def _mime_ext(mime: str) -> str:
     }.get(mime, "bin")
 
 
+def _allocate_group_slugs(
+    base_slugs: dict[str, str], by_label: dict[str, list[dict[str, Any]]]
+) -> tuple[dict[str, list[dict[str, Any]]], dict[str, str]]:
+    """Deterministic collision-free slugs for browse groups: distinct labels never share
+    a group even when they slugify identically; collisions gain a stable hash suffix."""
+    taken: set[str] = set()
+    groups: dict[str, list[dict[str, Any]]] = {}
+    labels: dict[str, str] = {}
+    for label in sorted(by_label):
+        slug = base_slugs[label]
+        if slug in taken:
+            slug = f"{slug}-{render.short_hash(label, 6)}"
+        taken.add(slug)
+        groups[slug] = by_label[label]
+        labels[slug] = label
+    return groups, labels
+
+
 class StaticArchiveOutput:
     """`OutputTarget` of type "static_archive"."""
 
@@ -118,7 +136,7 @@ class StaticArchiveOutput:
         self._clock = clock
         if store is None:
             store = default_store(
-                bucket=opts.bucket,
+                bucket=resolve_secret(opts.bucket),
                 region=opts.region,
                 endpoint_url=opts.endpoint_url,
                 addressing_style=opts.addressing_style,
@@ -241,8 +259,11 @@ class StaticArchiveOutput:
             slug = str(prior["slug"])
         else:
             slug = self._allocate_slug(request, states)
-        year = request.service_date.isoformat()[:4]
-        canonical_path = f"sermons/{year}/{slug}/"
+        if prior is not None and prior.get("canonical_path"):
+            canonical_path = str(prior["canonical_path"])
+        else:
+            year = request.service_date.isoformat()[:4]
+            canonical_path = f"sermons/{year}/{slug}/"
 
         # Upload immutable audio when absent; content-addressed, so retries are harmless.
         ext = _mime_ext(artifact.mime)
@@ -406,15 +427,14 @@ class StaticArchiveOutput:
 
         # Browse pages: preachers, series, years, scripture.
         for kind, field in (("preachers", "preacher"), ("series", "series")):
-            groups: dict[str, list[dict[str, Any]]] = {}
-            labels: dict[str, str] = {}
+            by_label: dict[str, list[dict[str, Any]]] = {}
             for state in published:
                 value = (state.get("metadata") or {}).get(field)
-                if not value:
-                    continue
-                key = render.slugify(str(value))
-                groups.setdefault(key, []).append(state)
-                labels.setdefault(key, str(value))
+                if value:
+                    by_label.setdefault(str(value), []).append(state)
+            groups, labels = _allocate_group_slugs(
+                {label: render.slugify(label) for label in sorted(by_label)}, by_label
+            )
             objects[f"{kind}/index.html"] = Generated(
                 render.browse_index_page(
                     self.options, branding, kind=kind, groups=groups, labels=labels, depth=1
@@ -456,13 +476,15 @@ class StaticArchiveOutput:
                 immutable=False,
             )
 
-        scripture_groups: dict[str, list[dict[str, Any]]] = {}
-        scripture_labels: dict[str, str] = {}
+        scripture_by_label: dict[str, list[dict[str, Any]]] = {}
         for state in published:
             for ref in (state.get("metadata") or {}).get("scripture") or ():
-                key = render.scripture_key(str(ref))
-                scripture_groups.setdefault(key, []).append(state)
-                scripture_labels.setdefault(key, render.normalize_scripture(str(ref)))
+                normalized = render.normalize_scripture(str(ref))
+                scripture_by_label.setdefault(normalized, []).append(state)
+        scripture_groups, scripture_labels = _allocate_group_slugs(
+            {label: render.scripture_key(label) for label in sorted(scripture_by_label)},
+            scripture_by_label,
+        )
         objects["scripture/index.html"] = Generated(
             render.browse_index_page(
                 self.options,
@@ -578,8 +600,8 @@ class StaticArchiveOutput:
                     continue  # content-addressed: same key means same bytes
             elif prior_objects.get(rel) == obj.sha256:
                 head = self._store.head(self._key(rel))
-                if head is not None and head.size == len(obj.data):
-                    continue  # unchanged mutable object already written
+                if head is not None and head.size == len(obj.data) and head.sha256 == obj.sha256:
+                    continue  # unchanged mutable object already written (verified by content hash)
             self._store.put(
                 self._key(rel),
                 obj.data,

@@ -70,6 +70,7 @@ SEARCH_JS = r"""/* Georg static archive client-side search (vanilla JS, no depen
       })).then(function (chunks) {
         var scores = {};
         var missing = false;
+        var common = null;
         query.forEach(function (t) {
           var seen = {};
           chunks.forEach(function (chunk) {
@@ -82,8 +83,19 @@ SEARCH_JS = r"""/* Georg static archive client-side search (vanilla JS, no depen
             });
           });
           if (!Object.keys(seen).length) missing = true;
+          /* AND semantics: a sermon must match every query term. */
+          if (common === null) {
+            common = seen;
+          } else {
+            Object.keys(common).forEach(function (doc) {
+              if (!seen[doc]) delete common[doc];
+            });
+          }
         });
         if (missing) { results.innerHTML = "<li>No results.</li>"; return; }
+        Object.keys(scores).forEach(function (doc) {
+          if (!common || !common[doc]) delete scores[doc];
+        });
         var docs = cat.sermons || [];
         var rows = Object.keys(scores).map(Number).sort(function (a, b) {
           return scores[b] - scores[a];

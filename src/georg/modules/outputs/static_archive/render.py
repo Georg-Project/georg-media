@@ -45,7 +45,10 @@ def scripture_key(reference: str) -> str:
 
 def safe_href(url: str) -> str | None:
     """The URL if its scheme is safe for public pages, else None."""
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return None
     if parts.scheme.lower() in _SAFE_SCHEMES:
         return url
     if not parts.scheme and not url.startswith("//"):

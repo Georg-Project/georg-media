@@ -18,6 +18,8 @@ if TYPE_CHECKING:
 class StoredObject:
     key: str
     size: int
+    sha256: str | None = None
+    """Content hash recorded in object metadata at write time, when present."""
 
 
 class ObjectStore(Protocol):
@@ -67,12 +69,15 @@ class Boto3ObjectStore:
         self._bucket = bucket
 
     def put(self, key: str, data: bytes, *, content_type: str, cache_control: str) -> None:
+        import hashlib
+
         self._client.put_object(
             Bucket=self._bucket,
             Key=key,
             Body=data,
             ContentType=content_type,
             CacheControl=cache_control,
+            Metadata={"sha256": hashlib.sha256(data).hexdigest()},
         )
 
     def get(self, key: str) -> bytes | None:
@@ -96,7 +101,11 @@ class Boto3ObjectStore:
             if exc.response.get("Error", {}).get("Code") in ("NoSuchKey", "404", "NotFound"):
                 return None
             raise
-        return StoredObject(key=key, size=int(response.get("ContentLength", 0)))
+        return StoredObject(
+            key=key,
+            size=int(response.get("ContentLength", 0)),
+            sha256=(response.get("Metadata") or {}).get("sha256"),
+        )
 
     def list_keys(self, prefix: str) -> list[str]:
         keys: list[str] = []
@@ -125,7 +134,9 @@ class Boto3Invalidator:
         self._counter = sequence or itertools.count(1).__next__
 
     def create_invalidation(self, distribution_id: str, paths: list[str]) -> str:
-        reference = f"georg-{self._counter()}"
+        import time
+
+        reference = f"georg-{int(time.time() * 1000)}-{self._counter()}"
         response = self._client.create_invalidation(
             DistributionId=distribution_id,
             InvalidationBatch={
