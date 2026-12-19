@@ -4,6 +4,7 @@
 import hmac
 import json
 import os
+import threading
 import time
 from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass
@@ -227,8 +228,25 @@ def create_app(
     templates.env.filters["tenths"] = format_tenths
 
     current_fingerprint: str | None = None
+    config_reload_lock = threading.Lock()
     csp_cache: tuple[bool, str | None] | None = None
     csp_headers: dict[str, str] = {}
+
+    def reload_runtime_config(*, force: bool = False) -> None:
+        nonlocal current_fingerprint
+        with config_reload_lock:
+            refreshed = load_effective_config_if_changed(
+                file_config,
+                readers,
+                current_fingerprint=None if force else current_fingerprint,
+                seed=force or current_fingerprint is None,
+            )
+            if refreshed is not None:
+                effective, current_fingerprint = refreshed
+                replace_config(config, effective)
+
+    def force_reload_runtime_config() -> None:
+        reload_runtime_config(force=True)
 
     def current_security_headers() -> dict[str, str]:
         nonlocal csp_cache, csp_headers
@@ -248,16 +266,7 @@ def create_app(
     async def security_headers(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
-        nonlocal current_fingerprint
-        refreshed = load_effective_config_if_changed(
-            file_config,
-            readers,
-            current_fingerprint=current_fingerprint,
-            seed=current_fingerprint is None,
-        )
-        if refreshed is not None:
-            effective, current_fingerprint = refreshed
-            replace_config(config, effective)
+        reload_runtime_config()
         if (
             activity is not None
             and (explicit_activity or config.idle_shutdown_minutes is not None)
@@ -1516,7 +1525,17 @@ def create_app(
 
     admin.register(
         app,
-        admin.AdminDeps(config, file_config, sessions, readers, queue, render, _redirect, _flash),
+        admin.AdminDeps(
+            config,
+            file_config,
+            sessions,
+            readers,
+            queue,
+            render,
+            _redirect,
+            _flash,
+            force_reload_runtime_config,
+        ),
         current_user,
     )
     return app
