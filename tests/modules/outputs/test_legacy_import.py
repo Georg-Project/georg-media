@@ -377,3 +377,22 @@ def test_imported_legacy_sermons_excludes_native_and_withdrawn() -> None:
     pub_key = output.import_publication_key("audio/2015/first.mp3")
     output.unpublish(pub_key)
     assert output.imported_legacy_sermons() == []
+
+
+def test_legacy_public_url_encodes_spaces_and_delimiters() -> None:
+    url = legacy_public_url("https://podcast-files.example.org", "audio/2015/Easter Sunday?.mp3")
+    assert url == "https://podcast-files.example.org/audio/2015/Easter%20Sunday%3F.mp3"
+    assert " " not in url
+    assert "?" not in url
+
+
+def test_imported_legacy_id_survives_church_rename() -> None:
+    """A church rename must not corrupt ids of sermons imported under the old name."""
+    store = FakeS3()
+    output = make_output(store, church_name="Old Church Name")
+    output.import_external_sermons([import_item(key="audio/2015/first.mp3")])
+    # The same bucket, later read by an instance configured with the new church name.
+    renamed = make_output(store, church_name="New Church Name")
+    rows = renamed.imported_legacy_sermons()
+    assert len(rows) == 1
+    assert rows[0]["legacy_id"] == "audio/2015/first.mp3"

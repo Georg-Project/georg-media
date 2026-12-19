@@ -105,8 +105,12 @@ def is_audio_key(key: str) -> bool:
 
 
 def legacy_public_url(legacy_base_url: str, key: str) -> str:
-    """Public URL of one legacy object: the configured base joined to the key."""
-    return legacy_base_url.rstrip("/") + "/" + key.lstrip("/")
+    """Public URL of one legacy object: the configured base joined to the key,
+    with each key byte URL-encoded so filenames with spaces or delimiters resolve
+    to the same object the bucket serves."""
+    from urllib.parse import quote
+
+    return legacy_base_url.rstrip("/") + "/" + quote(key.lstrip("/"), safe="/")
 
 
 def parse_duration_ms(text: str) -> int | None:
