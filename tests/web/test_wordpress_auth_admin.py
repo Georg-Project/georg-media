@@ -785,3 +785,44 @@ def test_save_enabled_passes_when_wp_admin_is_unknown_local(
         "/admin/sign-in/save", data=_save_form(token, enabled="true"), follow_redirects=False
     )
     assert response.status_code == 303
+
+
+def test_save_malformed_url_shows_form_error(env: Any) -> None:
+    client, _ = env
+    _login(client)
+    token = _csrf(client)
+    response = client.post(
+        "/admin/sign-in/save", data=_save_form(token, site_url="https://[unmatched")
+    )
+    assert response.status_code == 400
+    assert "website address" in response.text
+
+
+def test_wp_admin_disabled_by_id_not_rescued_by_email(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An active unlinked account sharing the email does not help when the callback
+    matches the disabled account by external id first."""
+    client, engine = env
+    with session_factory(engine).begin() as s:
+        users = UserRepository(s)
+        root = users.by_username("root")
+        assert root is not None
+        root.external_id = "1"
+        root.disabled_at = utcnow()
+        users.add("root2", hash_password(PASSWORD), "admin")
+        other = users.by_username("root2")
+        assert other is not None
+        users.set_email(other.id, "wp-admin@example.org")
+    _login(client, "root2")
+    body = {"users": [{"id": 1, "georg_role": "admin", "email": "wp-admin@example.org"}]}
+    _patch_bridge(monkeypatch, bridge_handler(users_body=body))
+    token = _csrf(client)
+    response = client.post(
+        "/admin/sign-in/save", data=_save_form(token, enabled="true"), follow_redirects=False
+    )
+    assert response.status_code == 400
+    assert "disabled" in response.text
+    with session_factory(engine).begin() as s:
+        current = WordPressAuthRepository(s).current_version()
+        assert current is None or not current.enabled

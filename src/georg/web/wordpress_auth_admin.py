@@ -306,7 +306,10 @@ class SignInFormProblem(Exception):
 
 def _strip_userinfo(url: str) -> str:
     """Drop any `user:password@` credentials from a website address before storing it."""
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url
     if parts.username is None and parts.password is None:
         return url
     host = parts.hostname or ""
@@ -324,25 +327,32 @@ def _strip_userinfo(url: str) -> str:
 def _wp_admins_all_disabled(session: Session, wp_admins: tuple[dict[str, Any], ...]) -> bool:
     """True when every WordPress admin maps to a disabled Georg account.
 
-    Matching follows the login callback: by external id, or by email for an
-    unlinked account. An unmatched WordPress admin is fine — the callback creates
+    Matching mirrors the login callback: external id first, email only when no id
+    matches, and an unmatched WordPress admin is fine because the callback creates
     their account on first sign-in.
     """
     users = UserRepository(session)
     for entry in wp_admins:
-        matched = []
         wp_id = entry.get("id")
-        if wp_id is not None:
-            local = users.by_external_id(str(wp_id))
-            if local is not None:
-                matched.append(local)
+        local = users.by_external_id(str(wp_id)) if wp_id is not None else None
+        if local is not None:
+            # The callback signs in by external id first and never falls through to
+            # email when it matches, so a disabled id match cannot sign in at all.
+            if local.disabled_at is None:
+                return False
+            continue
         email = entry.get("email")
-        if isinstance(email, str) and email:
-            candidate = users.by_email(email)
-            if candidate is not None and candidate.external_id is None and candidate not in matched:
-                matched.append(candidate)
-        if not matched or any(m.disabled_at is None for m in matched):
-            return False
+        candidate = users.by_email(email) if isinstance(email, str) and email else None
+        if (
+            candidate is not None
+            and candidate.external_id is None
+            and candidate.disabled_at is not None
+        ):
+            # The callback would link this account by email, but it is disabled.
+            continue
+        # An active email match signs in; anything else (no match, or an email
+        # already linked elsewhere) makes the callback create a fresh account.
+        return False
     return bool(wp_admins)
 
 
@@ -677,8 +687,13 @@ def register_signin_routes(
         try:
             # Validate the shape even for a disabled draft: an invalid value that
             # reaches the runtime configuration breaks every web request.
-            parsed = urlsplit(site_url)
-            if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            try:
+                parsed = urlsplit(site_url)
+                host = parsed.netloc
+            except ValueError:
+                host = ""
+                parsed = None
+            if parsed is None or parsed.scheme not in ("http", "https") or not host:
                 raise SignInFormProblem(
                     "Enter the full website address, e.g. https://www.example.org."
                 )
@@ -696,6 +711,7 @@ def register_signin_routes(
             with readers() as session:
                 repo = WordPressAuthRepository(session)
                 current = repo.current_version()
+                current_version_id = current.id if current is not None else None
                 key_ref, new_secret, plaintext, source_label = resolve_form_key(
                     key.strip(), reuse_output.strip(), current, repo
                 )
@@ -727,6 +743,13 @@ def register_signin_routes(
                 warning = result.warning
             with sessions.begin() as session:
                 repo = WordPressAuthRepository(session)
+                # Inside the write lock the current version must still be the one whose
+                # key passed the handshake; a concurrent save starts verification over.
+                if repo.row().current_version_id != current_version_id:
+                    raise SignInFormProblem(
+                        "The sign-in configuration changed while it was being verified. "
+                        "Review the new settings and save again."
+                    )
                 version = repo.save(
                     enabled=enabled,
                     site_url=site_url,
