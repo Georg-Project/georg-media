@@ -52,6 +52,7 @@ SOURCE_LABELS = {
 # lightweight rebuild job (ADR 0006 §7).
 BRANDING_FIELDS: frozenset[str] = frozenset(
     {
+        "base_url",
         "accent",
         "background",
         "surface",
@@ -85,8 +86,7 @@ async def _extract_asset_files(module_type: str, form: Any) -> dict[str, bytes]:
         if upload is None or not getattr(upload, "filename", ""):
             continue
         data = await upload.read(limits.get(spec.name, MAX_LOGO_BYTES) + 1)
-        if data:
-            files[spec.name] = data
+        files[spec.name] = data
     return files
 
 
@@ -252,7 +252,7 @@ def register_module_routes(
         asset_fields = [
             {
                 "spec": spec,
-                "current": opts.get(f"{spec.name}_asset"),
+                "current": opts.get(f"{spec.name}_asset") or opts.get(f"{spec.name}_path"),
             }
             for spec in ASSET_FIELDS.get(module_type, ())
         ]
@@ -471,6 +471,8 @@ def register_module_routes(
         options, new_secrets, clear_secrets, err = parse_form_options(
             module_type, form, existing_options=prev_options
         )
+        if not err and kind == "output":
+            err = _validate_output_invariants(name, module_type, options, renditions, transcript)
         if not err:
             asset_files = await _extract_asset_files(module_type, form)
             err = apply_asset_uploads(
@@ -481,8 +483,6 @@ def register_module_routes(
                 existing_options=prev_options,
                 data_dir=config.data_dir,
             )
-        if not err and kind == "output":
-            err = _validate_output_invariants(name, module_type, options, renditions, transcript)
         if err:
             return _render_form(
                 request,
@@ -631,6 +631,9 @@ def register_module_routes(
                 return PlainTextResponse("module not found", status_code=404)
             if mod.module_type != "static_archive" or mod.kind != "output":
                 return PlainTextResponse("not a static archive output", status_code=400)
+            if not mod.enabled:
+                flash(request, f"Enable {mod.name} before rebuilding the archive.")
+                return redirect("/admin/inputs-outputs")
             name = mod.name
         job_id = _enqueue_rebuild(queue, name)
         with sessions.begin() as session:
