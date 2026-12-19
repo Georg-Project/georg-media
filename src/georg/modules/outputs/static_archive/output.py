@@ -1,0 +1,671 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""`OutputTarget` of type "static_archive": a static sermon archive on S3 (ADR 0006).
+
+The module publishes approved sermons as a deterministic static website in an
+S3-compatible bucket. S3 is both the publication destination and the module's own
+public-state store: per-sermon publication representations live under
+`_meta/publications/`, so the module never touches Georg's database and can rebuild
+the whole site after local retention cleanup. Immutable assets (audio, branding,
+theme CSS, search chunks, search JS) are content-addressed; discovery files are
+mutable and replaced in place; CloudFront invalidations cover only changed short-TTL
+viewer paths, never immutable media. `rebuild()` and `unpublish()` are additive
+capabilities beyond the base `OutputTarget` contract.
+"""
+
+import hashlib
+import json
+import logging
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+from pydantic import ValidationError
+
+from georg.core.config import OutputConfig, resolve_secret
+from georg.core.errors import ConfigError, ModuleError
+from georg.core.types import ArtifactRef, ExternalRef, PublicationRequest
+from georg.modules.outputs.static_archive import render, search
+from georg.modules.outputs.static_archive.options import StaticArchiveOptions
+from georg.modules.outputs.static_archive.storage import (
+    Invalidator,
+    ObjectStore,
+    default_invalidator,
+    default_store,
+)
+from georg.modules.outputs.static_archive.theme import theme_css
+
+TYPE_NAME = "static_archive"
+STATE_SCHEMA = 1
+IMMUTABLE_CACHE = "public, max-age=31536000, immutable"
+MUTABLE_CACHE = "public, max-age=60"
+META_CACHE = "no-store"
+INVALIDATION_BATCH_SIZE = 3000
+_SLUG_COLLISION = re.compile(r"^\d{4}-\d{2}-\d{2}-")
+
+log = logging.getLogger(__name__)
+
+CONTENT_TYPES = {
+    ".html": "text/html; charset=utf-8",
+    ".xml": "application/xml; charset=utf-8",
+    ".json": "application/json",
+    ".txt": "text/plain; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".mp3": "audio/mpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".ico": "image/x-icon",
+}
+
+
+@dataclass(frozen=True)
+class Generated:
+    """One object in the proposed site generation, keyed prefix-relative."""
+
+    data: bytes
+    content_type: str
+    immutable: bool
+
+    @property
+    def cache_control(self) -> str:
+        return IMMUTABLE_CACHE if self.immutable else MUTABLE_CACHE
+
+    @property
+    def sha256(self) -> str:
+        return hashlib.sha256(self.data).hexdigest()
+
+
+def _json_bytes(payload: object) -> bytes:
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+
+
+def _mime_ext(mime: str) -> str:
+    return {
+        "audio/mpeg": "mp3",
+        "image/png": "png",
+        "image/webp": "webp",
+        "image/x-icon": "ico",
+        "image/vnd.microsoft.icon": "ico",
+    }.get(mime, "bin")
+
+
+class StaticArchiveOutput:
+    """`OutputTarget` of type "static_archive"."""
+
+    def __init__(
+        self,
+        config: OutputConfig,
+        *,
+        store: ObjectStore | None = None,
+        invalidator: Invalidator | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        try:
+            self.options = StaticArchiveOptions.model_validate(config.options)
+        except ValidationError as exc:
+            raise ConfigError(f"output {config.name!r}: {exc}") from exc
+        opts = self.options
+        if config.renditions and set(config.renditions) != {opts.rendition}:
+            raise ConfigError(
+                f"output {config.name!r} publishes rendition {opts.rendition!r} "
+                f"but lists {list(config.renditions)}"
+            )
+        self.name = config.name
+        self.renditions = frozenset({opts.rendition})
+        self.wants_transcript = config.transcript
+        self._clock = clock
+        if store is None:
+            store = default_store(
+                bucket=opts.bucket,
+                region=opts.region,
+                endpoint_url=opts.endpoint_url,
+                addressing_style=opts.addressing_style,
+                auth_mode=opts.auth_mode,
+                access_key_id=(resolve_secret(opts.access_key_id) if opts.access_key_id else None),
+                secret_access_key=(
+                    resolve_secret(opts.secret_access_key) if opts.secret_access_key else None
+                ),
+            )
+        self._store = store
+        if invalidator is None and opts.cloudfront_distribution_id:
+            invalidator = default_invalidator(opts.region)
+        self._invalidator = invalidator
+
+    # ----- key helpers -------------------------------------------------
+
+    def _key(self, rel: str) -> str:
+        return f"{self.options.prefix}{rel}"
+
+    def _rel(self, key: str) -> str | None:
+        if key.startswith(self.options.prefix):
+            return key[len(self.options.prefix) :]
+        return None
+
+    def _state_key(self, publication_key: str) -> str:
+        return self._key(f"_meta/publications/{render.state_key_encoded(publication_key)}.json")
+
+    # ----- state ---------------------------------------------------------
+
+    def _read_state(self, publication_key: str) -> dict[str, Any] | None:
+        raw = self._store.get(self._state_key(publication_key))
+        if raw is None:
+            return None
+        try:
+            state = json.loads(raw)
+        except ValueError as exc:
+            raise ModuleError(f"{self.name}: corrupt publication state: {exc}") from exc
+        if not isinstance(state, dict) or state.get("schema") != STATE_SCHEMA:
+            raise ModuleError(f"{self.name}: unsupported publication state schema")
+        return state
+
+    def _write_state(self, publication_key: str, state: dict[str, Any]) -> None:
+        self._store.put(
+            self._state_key(publication_key),
+            _json_bytes(state),
+            content_type="application/json",
+            cache_control=META_CACHE,
+        )
+
+    def _scan_states(self) -> list[dict[str, Any]]:
+        """All publication states under this output's prefix; replaces any DB access."""
+        prefix = self._key("_meta/publications/")
+        states: list[dict[str, Any]] = []
+        for key in sorted(self._store.list_keys(prefix)):
+            if not key.endswith(".json"):
+                continue
+            raw = self._store.get(key)
+            if raw is None:
+                continue
+            try:
+                state = json.loads(raw)
+            except ValueError:
+                log.warning("%s: skipping corrupt state object %r", self.name, key)
+                continue
+            if isinstance(state, dict) and state.get("schema") == STATE_SCHEMA:
+                states.append(state)
+        return states
+
+    def find_existing(self, publication_key: str) -> ExternalRef | None:
+        state = self._read_state(publication_key)
+        if state is None:
+            return None
+        url = None
+        if state.get("canonical_path"):
+            url = render.sermon_url(self.options, state["canonical_path"])
+        return ExternalRef(
+            target=self.name,
+            external_id=self._state_key(publication_key),
+            url=url,
+        )
+
+    # ----- publish -------------------------------------------------------
+
+    def _verify_artifact(self, artifact: ArtifactRef) -> bytes:
+        try:
+            data = artifact.path.read_bytes()
+        except OSError as exc:
+            raise ModuleError(f"{self.name}: cannot read {artifact.path}: {exc}") from exc
+        if len(data) != artifact.size:
+            raise ModuleError(
+                f"{self.name}: {artifact.path} is {len(data)} bytes, expected {artifact.size}"
+            )
+        digest = hashlib.sha256(data).hexdigest()
+        if digest != artifact.sha256:
+            raise ModuleError(f"{self.name}: {artifact.path} sha256 mismatch")
+        return data
+
+    def _allocate_slug(self, request: PublicationRequest, states: list[dict[str, Any]]) -> str:
+        title = request.metadata.title or "sermon"
+        base = f"{request.service_date.isoformat()}-{render.slugify(title, max_length=40)}"
+        taken = {
+            s.get("slug") for s in states if s.get("publication_key") != request.publication_key
+        }
+        if base not in taken:
+            return base
+        return f"{base}-{render.short_hash(request.publication_key, 6)}"
+
+    def publish(self, request: PublicationRequest) -> ExternalRef:
+        artifact = request.files.get(self.options.rendition)
+        if artifact is None:
+            raise ModuleError(
+                f"{self.name}: publication lacks rendition {self.options.rendition!r}"
+            )
+        audio_data = self._verify_artifact(artifact)
+        now = self._clock().astimezone(UTC).isoformat()
+
+        prior = self._read_state(request.publication_key)
+        states = self._scan_states()
+        if prior is not None and prior.get("slug"):
+            slug = str(prior["slug"])
+        else:
+            slug = self._allocate_slug(request, states)
+        year = request.service_date.isoformat()[:4]
+        canonical_path = f"sermons/{year}/{slug}/"
+
+        # Upload immutable audio when absent; content-addressed, so retries are harmless.
+        ext = _mime_ext(artifact.mime)
+        audio_rel = f"assets/media/{artifact.sha256}.{ext}"
+        head = self._store.head(self._key(audio_rel))
+        if head is None or head.size != artifact.size:
+            self._store.put(
+                self._key(audio_rel),
+                audio_data,
+                content_type=artifact.mime,
+                cache_control=IMMUTABLE_CACHE,
+            )
+
+        meta = request.metadata
+        merged = self._merge_skip(request, prior)
+        state: dict[str, Any] = {
+            "schema": STATE_SCHEMA,
+            "state": "published",
+            "publication_key": request.publication_key,
+            "slug": slug,
+            "canonical_path": canonical_path,
+            "service_date": (meta.service_date or request.service_date).isoformat(),
+            "metadata": {
+                "title": merged.get("title"),
+                "preacher": merged.get("preacher"),
+                "series": merged.get("series"),
+                "occasion": merged.get("occasion"),
+                "scripture": list(merged.get("scripture") or ()),
+            },
+            "summary": merged.get("summary"),
+            "transcript_markdown": merged.get("transcript_markdown"),
+            "audio": {
+                "key": audio_rel,
+                "sha256": artifact.sha256,
+                "size": artifact.size,
+                "mime": artifact.mime,
+                "duration_ms": artifact.duration_ms,
+            },
+            "first_published_at": ((prior or {}).get("first_published_at") or now),
+            "updated_at": now,
+        }
+        state["content_hash"] = hashlib.sha256(
+            _json_bytes({k: v for k, v in state.items() if k not in ("content_hash", "updated_at")})
+        ).hexdigest()
+        self._write_state(request.publication_key, state)
+
+        states = [s for s in states if s.get("publication_key") != request.publication_key]
+        states.append(state)
+        self._build_site(states)
+        return ExternalRef(
+            target=self.name,
+            external_id=self._state_key(request.publication_key),
+            url=render.sermon_url(self.options, canonical_path),
+            written_at=self._clock().astimezone(UTC),
+        )
+
+    def _merge_skip(
+        self, request: PublicationRequest, prior: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        """Current public fields, with reviewer-skipped fields kept from the prior state."""
+        meta = request.metadata
+        current: dict[str, Any] = {
+            "title": meta.title,
+            "preacher": meta.preacher,
+            "series": meta.series,
+            "occasion": meta.occasion,
+            "scripture": tuple(meta.scripture),
+            "summary": meta.summary,
+            "transcript_markdown": request.transcript_markdown,
+        }
+        if not prior or prior.get("state") != "published" or not request.skip:
+            return current
+        old_meta = prior.get("metadata") or {}
+        old = {
+            "title": old_meta.get("title"),
+            "preacher": old_meta.get("preacher"),
+            "series": old_meta.get("series"),
+            "occasion": old_meta.get("occasion"),
+            "scripture": tuple(old_meta.get("scripture") or ()),
+            "summary": prior.get("summary"),
+            "transcript_markdown": prior.get("transcript_markdown"),
+        }
+        for field in request.skip:
+            if field in current:
+                current[field] = old.get(field)
+        return current
+
+    # ----- site generation -------------------------------------------------
+
+    def _branding(self) -> tuple[render.Branding, dict[str, Generated]]:
+        """Immutable branding/theme/search-js objects and the keys pages reference."""
+        assets: dict[str, Generated] = {}
+        css = theme_css(self.options).encode()
+        css_rel = f"assets/theme/theme-{hashlib.sha256(css).hexdigest()[:16]}.css"
+        assets[css_rel] = Generated(css, CONTENT_TYPES[".css"], immutable=True)
+
+        js = search.search_js()
+        js_rel = f"assets/search/search-{hashlib.sha256(js).hexdigest()[:16]}.js"
+        assets[js_rel] = Generated(js, CONTENT_TYPES[".js"], immutable=True)
+
+        logo_rel = None
+        logo_mime = "image/png"
+        logo_bytes = self.options.logo_bytes()
+        if logo_bytes:
+            logo_mime = "image/webp" if logo_bytes[:4] == b"RIFF" else "image/png"
+            ext = "webp" if logo_mime == "image/webp" else "png"
+            logo_rel = f"assets/branding/logo-{hashlib.sha256(logo_bytes).hexdigest()[:16]}.{ext}"
+            assets[logo_rel] = Generated(logo_bytes, logo_mime, immutable=True)
+
+        favicon_rel = None
+        favicon_mime = "image/png"
+        favicon_bytes = self.options.favicon_bytes()
+        if favicon_bytes:
+            favicon_mime = (
+                "image/x-icon" if favicon_bytes[:4] == b"\x00\x00\x01\x00" else "image/png"
+            )
+            ext = "ico" if favicon_mime == "image/x-icon" else "png"
+            favicon_rel = (
+                f"assets/branding/favicon-{hashlib.sha256(favicon_bytes).hexdigest()[:16]}.{ext}"
+            )
+            assets[favicon_rel] = Generated(favicon_bytes, favicon_mime, immutable=True)
+        elif logo_bytes and logo_mime == "image/png" and logo_rel:
+            favicon_rel, favicon_mime = logo_rel, logo_mime
+
+        branding = render.Branding(
+            theme_css_key=css_rel,
+            search_js_key=js_rel,
+            logo_key=logo_rel,
+            logo_mime=logo_mime,
+            favicon_key=favicon_rel,
+            favicon_mime=favicon_mime,
+        )
+        return branding, assets
+
+    def _generation(self, states: list[dict[str, Any]]) -> dict[str, Generated]:
+        """The complete proposed object set, prefix-relative, minus audio."""
+        branding, objects = self._branding()
+        published = [s for s in states if s.get("state") == "published"]
+        withdrawn = [s for s in states if s.get("state") == "withdrawn"]
+
+        for state in sorted(published, key=lambda s: s.get("slug") or ""):
+            path = state["canonical_path"] + "index.html"
+            objects[path] = Generated(
+                render.sermon_page(self.options, branding, state),
+                CONTENT_TYPES[".html"],
+                immutable=False,
+            )
+        for state in sorted(withdrawn, key=lambda s: s.get("slug") or ""):
+            path = state["canonical_path"] + "index.html"
+            objects[path] = Generated(
+                render.tombstone_page(self.options, branding, state),
+                CONTENT_TYPES[".html"],
+                immutable=False,
+            )
+
+        objects["index.html"] = Generated(
+            render.home_page(self.options, branding, published),
+            CONTENT_TYPES[".html"],
+            immutable=False,
+        )
+
+        # Browse pages: preachers, series, years, scripture.
+        for kind, field in (("preachers", "preacher"), ("series", "series")):
+            groups: dict[str, list[dict[str, Any]]] = {}
+            labels: dict[str, str] = {}
+            for state in published:
+                value = (state.get("metadata") or {}).get(field)
+                if not value:
+                    continue
+                key = render.slugify(str(value))
+                groups.setdefault(key, []).append(state)
+                labels.setdefault(key, str(value))
+            objects[f"{kind}/index.html"] = Generated(
+                render.browse_index_page(
+                    self.options, branding, kind=kind, groups=groups, labels=labels, depth=1
+                ),
+                CONTENT_TYPES[".html"],
+                immutable=False,
+            )
+            for key in sorted(groups):
+                objects[f"{kind}/{key}/index.html"] = Generated(
+                    render.browse_group_page(
+                        self.options, branding, title=labels[key], states=groups[key]
+                    ),
+                    CONTENT_TYPES[".html"],
+                    immutable=False,
+                )
+
+        year_groups: dict[str, list[dict[str, Any]]] = {}
+        for state in published:
+            day = state.get("service_date") or ""
+            if len(day) >= 4:
+                year_groups.setdefault(day[:4], []).append(state)
+        year_labels = {year: year for year in year_groups}
+        objects["years/index.html"] = Generated(
+            render.browse_index_page(
+                self.options,
+                branding,
+                kind="years",
+                groups=year_groups,
+                labels=year_labels,
+                depth=1,
+            ),
+            CONTENT_TYPES[".html"],
+            immutable=False,
+        )
+        for year in sorted(year_groups):
+            objects[f"years/{year}/index.html"] = Generated(
+                render.year_page(self.options, branding, year=year, states=year_groups[year]),
+                CONTENT_TYPES[".html"],
+                immutable=False,
+            )
+
+        scripture_groups: dict[str, list[dict[str, Any]]] = {}
+        scripture_labels: dict[str, str] = {}
+        for state in published:
+            for ref in (state.get("metadata") or {}).get("scripture") or ():
+                key = render.scripture_key(str(ref))
+                scripture_groups.setdefault(key, []).append(state)
+                scripture_labels.setdefault(key, render.normalize_scripture(str(ref)))
+        objects["scripture/index.html"] = Generated(
+            render.browse_index_page(
+                self.options,
+                branding,
+                kind="scripture",
+                groups=scripture_groups,
+                labels=scripture_labels,
+                depth=1,
+            ),
+            CONTENT_TYPES[".html"],
+            immutable=False,
+        )
+        for key in sorted(scripture_groups):
+            objects[f"scripture/{key}/index.html"] = Generated(
+                render.browse_group_page(
+                    self.options,
+                    branding,
+                    title=scripture_labels[key],
+                    states=scripture_groups[key],
+                ),
+                CONTENT_TYPES[".html"],
+                immutable=False,
+            )
+
+        # Search: immutable chunks + mutable manifest and page.
+        chunks, vocabulary = search.build_chunks(published)
+        for raw, digest in sorted(v for v in chunks.values()):
+            objects[f"assets/search/{digest}.json"] = Generated(
+                raw, CONTENT_TYPES[".json"], immutable=True
+            )
+        objects["search/index.json"] = Generated(
+            search.manifest_json(chunks, vocabulary, len(published)),
+            CONTENT_TYPES[".json"],
+            immutable=False,
+        )
+        objects["search/index.html"] = Generated(
+            render.search_page(self.options, branding),
+            CONTENT_TYPES[".html"],
+            immutable=False,
+        )
+
+        objects["catalog.json"] = Generated(
+            render.catalog_json(self.options, published),
+            CONTENT_TYPES[".json"],
+            immutable=False,
+        )
+        objects["latest.json"] = Generated(
+            render.latest_json(self.options, published),
+            "application/json; charset=utf-8",
+            immutable=False,
+        )
+        objects["feed.xml"] = Generated(
+            render.feed_xml(self.options, published),
+            CONTENT_TYPES[".xml"],
+            immutable=False,
+        )
+        urls = [self.options.base + "/"]
+        for state in published:
+            urls.append(render.sermon_url(self.options, state["canonical_path"]))
+        objects["sitemap.xml"] = Generated(
+            render.sitemap_xml(self.options, urls),
+            CONTENT_TYPES[".xml"],
+            immutable=False,
+        )
+        objects["robots.txt"] = Generated(
+            render.robots_txt(), CONTENT_TYPES[".txt"], immutable=False
+        )
+        return objects
+
+    def _read_build_manifest(self) -> dict[str, Any]:
+        raw = self._store.get(self._key("_meta/build.json"))
+        if raw is None:
+            return {}
+        try:
+            manifest = json.loads(raw)
+        except ValueError:
+            return {}
+        return manifest if isinstance(manifest, dict) else {}
+
+    @staticmethod
+    def _viewer_paths(rel_key: str, prefix: str) -> list[str]:
+        """Both cache forms of a mutable object: directory URL and explicit index."""
+        if rel_key.endswith("/index.html"):
+            directory = "/" + rel_key[: -len("index.html")]
+            return [directory, "/" + rel_key]
+        if rel_key == "index.html":
+            return ["/", "/index.html"]
+        return ["/" + rel_key]
+
+    def _build_site(self, states: list[dict[str, Any]]) -> None:
+        """Converge the bucket on the proposed generation; the build manifest is the
+        completion record written last, so a crash mid-build simply retries."""
+        proposed = self._generation(states)
+        prior_manifest = self._read_build_manifest()
+        prior_objects: dict[str, str] = prior_manifest.get("objects") or {}
+
+        changed: list[str] = []
+
+        # Mutable writes first in dependency order: sermon pages, browse pages, then
+        # home/catalog/feed/sitemap/search manifest.
+        def order(rel: str) -> int:
+            if rel.startswith("sermons/"):
+                return 0
+            if rel.startswith(("preachers/", "series/", "years/", "scripture/")):
+                return 1
+            return 2
+
+        for rel in sorted(proposed, key=lambda r: (order(r), r)):
+            obj = proposed[rel]
+            if obj.immutable:
+                head = self._store.head(self._key(rel))
+                if head is not None and head.size == len(obj.data):
+                    continue  # content-addressed: same key means same bytes
+            elif prior_objects.get(rel) == obj.sha256:
+                head = self._store.head(self._key(rel))
+                if head is not None and head.size == len(obj.data):
+                    continue  # unchanged mutable object already written
+            self._store.put(
+                self._key(rel),
+                obj.data,
+                content_type=obj.content_type,
+                cache_control=obj.cache_control,
+            )
+            if not obj.immutable:
+                changed.append(rel)
+
+        # Mutable objects removed from the generation (e.g. an emptied year page).
+        for rel in sorted(set(prior_objects) - set(proposed)):
+            if rel.startswith(("assets/", "_meta/")):
+                continue  # immutable/meta objects are retained, never garbage-collected here
+            self._store.delete(self._key(rel))
+            changed.append(rel)
+
+        distribution = self.options.cloudfront_distribution_id
+        invalidation_id = None
+        if distribution and self._invalidator and changed:
+            paths: list[str] = []
+            for rel in sorted(set(changed)):
+                paths.extend(self._viewer_paths(rel, self.options.prefix))
+            for start in range(0, len(paths), INVALIDATION_BATCH_SIZE):
+                batch = paths[start : start + INVALIDATION_BATCH_SIZE]
+                invalidation_id = self._invalidator.create_invalidation(distribution, batch)
+
+        manifest = {
+            "schema": 1,
+            "built_at": self._clock().astimezone(UTC).isoformat(),
+            "objects": {rel: obj.sha256 for rel, obj in sorted(proposed.items())},
+            "invalidation": invalidation_id,
+        }
+        self._store.put(
+            self._key("_meta/build.json"),
+            _json_bytes(manifest),
+            content_type="application/json",
+            cache_control=META_CACHE,
+        )
+
+    # ----- additive capabilities --------------------------------------------
+
+    def rebuild(self) -> None:
+        """Regenerate HTML/CSS/assets/catalog/search/feed from S3 state alone.
+
+        Audio is never re-uploaded: immutable keys already present are skipped, and
+        no local files are read, so rebuild works after retention cleanup.
+        """
+        states = self._scan_states()
+        self._build_site(states)
+
+    def unpublish(self, publication_key: str) -> None:
+        """Withdraw one sermon: tombstone its page, drop it from all discovery files,
+        and delete its audio when no other published sermon uses the same content."""
+        state = self._read_state(publication_key)
+        if state is None:
+            raise ModuleError(f"{self.name}: nothing published under {publication_key!r}")
+        if state.get("state") == "withdrawn":
+            return  # idempotent retry
+
+        states = self._scan_states()
+        audio = state.get("audio") or {}
+        digest = audio.get("sha256")
+        if digest:
+            still_used = any(
+                s.get("state") == "published"
+                and s.get("publication_key") != publication_key
+                and (s.get("audio") or {}).get("sha256") == digest
+                for s in states
+            )
+            if not still_used and audio.get("key"):
+                self._store.delete(self._key(str(audio["key"])))
+
+        now = self._clock().astimezone(UTC).isoformat()
+        meta = state.get("metadata") or {}
+        tombstone = {
+            "schema": STATE_SCHEMA,
+            "state": "withdrawn",
+            "publication_key": publication_key,
+            "slug": state.get("slug"),
+            "canonical_path": state.get("canonical_path"),
+            "service_date": state.get("service_date"),
+            "metadata": {"title": meta.get("title")},
+            "first_published_at": state.get("first_published_at"),
+            "withdrawn_at": now,
+        }
+        self._write_state(publication_key, tombstone)
+
+        states = [s if s.get("publication_key") != publication_key else tombstone for s in states]
+        self._build_site(states)
