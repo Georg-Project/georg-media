@@ -733,3 +733,23 @@ def test_legacy_base_url_rejects_insecure(env: tuple[TestClient, Engine, GeorgCo
     assert resp.status_code != 303 or b"https" in resp.content
     with session_factory(engine)() as s:
         assert ModuleConfigRepository(s).by_name("output", "archive") is None
+
+
+def test_feed_migration_save_enqueues_rebuild(env: tuple[TestClient, Engine, GeorgConfig]) -> None:
+    """Toggling feed migration mode on an enabled archive rewrites feed.xml via rebuild."""
+    client, engine, _ = env
+    _login(client, "root")
+    _create_archive(client)
+    mod = _module(engine)
+
+    page = client.get(f"/admin/inputs-outputs/{mod.id}/edit")
+    token = _csrf(page.text)
+    resp = client.post(
+        f"/admin/inputs-outputs/{mod.id}/edit",
+        data=_archive_form(token, opt_feed_migration_mode="true"),
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    jobs = [j for j in JobQueue(engine).list() if j.kind == REBUILD_OUTPUT]
+    assert len(jobs) == 1
+    assert jobs[0].payload["output"] == "archive"
