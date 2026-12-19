@@ -667,6 +667,8 @@ def _seeded_sessions(config: "GeorgConfig", engine: "Engine") -> "sessionmaker[S
 
 def _auth_disable_wordpress(args: argparse.Namespace) -> int:
     """Break-glass CLI: disable WordPress sign-in in the database, live for web."""
+    from georg.core.errors import ConfigError
+    from georg.db.models import WordPressAuthVersion
     from georg.db.repositories import AuditRepository, UserRepository
     from georg.db.wordpress_auth_store import WordPressAuthRepository
 
@@ -676,15 +678,28 @@ def _auth_disable_wordpress(args: argparse.Namespace) -> int:
         auth_repo = WordPressAuthRepository(session)
         current = auth_repo.current_version()
         local_admins = UserRepository(session).active_local_admin_count()
-        version = auth_repo.save(
-            enabled=False,
-            site_url=current.site_url if current else None,
-            key_id=current.key_id if current else None,
-            key_ref=current.key_ref if current else None,
-            allow_insecure_http=current.allow_insecure_http if current else False,
-            source="cli",
-            created_by=None,
-        )
+
+        def copy_current(*, preserve_secrets: bool = True) -> WordPressAuthVersion:
+            return auth_repo.save(
+                enabled=False,
+                site_url=current.site_url if current else None,
+                key_id=current.key_id if current else None,
+                key_ref=current.key_ref if current else None,
+                allow_insecure_http=current.allow_insecure_http if current else False,
+                source="cli",
+                created_by=None,
+                preserve_secrets=preserve_secrets,
+            )
+
+        try:
+            version = copy_current()
+        except ConfigError:
+            print(
+                "warning: stored WordPress signing key could not be decrypted; "
+                "disabling anyway without carrying it forward",
+                file=sys.stderr,
+            )
+            version = copy_current(preserve_secrets=False)
         AuditRepository(session).add(
             None,
             "wordpress_auth.disable",
