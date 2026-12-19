@@ -648,7 +648,9 @@ class StaticArchiveOutput:
         """Read-only connection check for `/admin/inputs-outputs`: bucket access and
         prefix writability are inferred from metadata reads; nothing is uploaded.
         The message never contains credentials."""
-        bucket = resolve_secret(self.options.bucket)
+        # The display name is the raw configured value: an `env:NAME` reference reveals
+        # nothing, while the resolved value could itself be sensitive.
+        bucket = self.options.bucket
         where = f"bucket {bucket!r}" + (
             f" prefix {self.options.prefix!r}" if self.options.prefix else ""
         )
