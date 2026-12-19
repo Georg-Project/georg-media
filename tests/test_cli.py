@@ -181,7 +181,8 @@ def test_user_add_stores_an_argon2_hash(
     from georg.web.auth import verify_password
 
     config = _config_file(tmp_path)
-    argv = ["user", "add", "alice", "--role", "reviewer", "--config", str(config)]
+    argv = ["user", "add", "alice", "--role", "reviewer"]
+    monkeypatch.setenv("GEORG_CONFIG", str(config))
     monkeypatch.setattr("sys.stdin", io.StringIO("long enough password\n"))
     assert main([*argv, "--password-stdin"]) == 0
     assert "added reviewer 'alice'" in capsys.readouterr().out

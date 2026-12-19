@@ -891,7 +891,7 @@ def build_parser() -> argparse.ArgumentParser:
     user_add = user_commands.add_parser("add", help="add a user (prompts for the password)")
     user_add.add_argument("username")
     user_add.add_argument("--role", choices=USER_ROLES, required=True)
-    user_add.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    user_add.add_argument("--config", type=Path, default=None)
     user_add.add_argument(
         "--password-stdin", action="store_true", help="read the password from standard input"
     )
