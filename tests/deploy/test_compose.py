@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
+import os
 import re
+import stat
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -77,3 +80,84 @@ def test_aws_config_sftp_output_options_validate() -> None:
     options = SftpOptions.model_validate(dict(phone.options))
     assert str(options.key_path) == "/run/secrets/sftp-key"
     assert str(options.known_hosts) == "/run/secrets/sftp-known-hosts"
+
+
+def test_dockerfile_disables_uv_cache() -> None:
+    dockerfile = (DEPLOY / "Dockerfile").read_text()
+    assert "UV_NO_CACHE=1" in dockerfile
+
+
+def test_upgrade_prunes_older_tagged_georg_images_but_keeps_running(tmp_path: Path) -> None:
+    upgrade_script = DEPLOY / "upgrade.sh"
+    subprocess.run(["sh", "-n", str(upgrade_script)], check=True)
+
+    log_file = tmp_path / "docker.log"
+    fake_docker = tmp_path / "docker"
+    fake_docker.write_text(
+        f"""#!/bin/sh
+echo "$*" >> "{log_file}"
+case "$1" in
+  compose)
+    shift
+    while [ "$1" = "--env-file" ]; do shift 2; done
+    case "$1" in
+      ps)
+        if [ "$3" = "georg-web" ]; then echo "cid-web"; fi
+        if [ "$3" = "georg-worker" ]; then echo "cid-worker"; fi
+        ;;
+      run|up) exit 0 ;;
+    esac
+    ;;
+  inspect)
+    case "$*" in
+      *RepoDigests*) echo "ghcr.io/georg-project/georg-media@sha256:running" ;;
+      *Health.Status*) echo "healthy" ;;
+      *cid-web*|*cid-worker*) echo "sha256:id-running" ;;
+    esac
+    ;;
+  images)
+    case "$*" in
+      *ghcr.io/georg-project/georg-media*)
+        echo "sha256:id-running ghcr.io/georg-project/georg-media:0.1.10"
+        echo "sha256:id-old-new ghcr.io/georg-project/georg-media:0.1.8"
+        echo "sha256:id-stale-major ghcr.io/georg-project/georg-media:0"
+        echo "sha256:id-dangling ghcr.io/georg-project/georg-media:<none>"
+        ;;
+      *ghcr.io/xanc/georg*)
+        echo "sha256:id-legacy ghcr.io/xanc/georg:0.1.9"
+        ;;
+    esac
+    ;;
+  rmi|image|pull) exit 0 ;;
+esac
+"""
+    )
+    fake_docker.chmod(fake_docker.stat().st_mode | stat.S_IXUSR)
+
+    env = dict(os.environ)
+    env["PATH"] = f"{tmp_path}:{env['PATH']}"
+    env["GEORG_ENV_FILE"] = str(tmp_path / "host.env")
+    (tmp_path / "host.env").write_text("")
+
+    result = subprocess.run(
+        ["sh", str(upgrade_script), "0"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "Georg is healthy on ghcr.io/georg-project/georg-media:0" in result.stdout
+
+    calls = log_file.read_text().splitlines()
+    assert "rmi ghcr.io/georg-project/georg-media:0.1.8" in calls
+    assert "rmi ghcr.io/georg-project/georg-media:0" in calls
+    assert "rmi ghcr.io/xanc/georg:0.1.9" in calls
+    assert not any("0.1.10" in c and c.startswith("rmi ") for c in calls)
+    assert not any("<none>" in c and c.startswith("rmi ") for c in calls)
+    assert "image prune -f" in calls
+    assert calls.index("rmi ghcr.io/georg-project/georg-media:0") < calls.index(
+        "pull ghcr.io/georg-project/georg-media:0"
+    )
+    assert calls.index("rmi ghcr.io/xanc/georg:0.1.9") < calls.index(
+        "pull ghcr.io/georg-project/georg-media:0"
+    )
