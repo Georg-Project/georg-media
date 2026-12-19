@@ -21,6 +21,7 @@ AUTH_USED = "wordpress_auth_used"
 AUTH_ROLE = "wordpress_role"
 AUTH_WP_USER = "wordpress_user_id"
 AUTH_CHECKED = "wordpress_role_checked"
+AUTH_SITE = "wordpress_auth_site"
 AUTH_DISPLAY_NAME = "wordpress_display_name"
 
 

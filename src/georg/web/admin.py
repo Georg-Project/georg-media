@@ -851,3 +851,17 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
         run_check=run_check,
         has_check=has_check,
     )
+
+    from georg.web.wordpress_auth_admin import register_signin_routes
+
+    register_signin_routes(
+        app,
+        config=config,
+        sessions=sessions,
+        readers=readers,
+        admin_user=admin_user,
+        render=render,
+        redirect=redirect,
+        flash=flash,
+        apply_database_settings=apply_database_settings,
+    )
