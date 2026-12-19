@@ -371,17 +371,17 @@ def test_output_assets_roundtrip(tmp_path: Path) -> None:
 def test_resume_requeues_archive_rebuilds(exported) -> None:
     """Branding edits made while paused die in the worker; resume re-enqueues
     a convergent rebuild for each enabled static_archive output."""
-    from georg.core.config import OutputConfig
+    from georg.db.repositories import ModuleConfigRepository
+
+    with exported.sessions.begin() as s:
+        repo = ModuleConfigRepository(s)
+        repo.create("output", "archive", "static_archive", options={}, source="ui")
+        repo.create("output", "retired", "static_archive", options={}, source="ui", enabled=False)
 
     bundle = exported.tmp_path / "reexported.georg"
     export_bundle(exported.config, exported.engine, database_path(exported.config.data_dir), bundle)
     dst = exported.tmp_path / "moved" / "georg-data"
     new_config = make_config(dst, exported.tmp_path / "new" / "recordings")
-    new_config = new_config.model_copy(
-        update={
-            "outputs": (*new_config.outputs, OutputConfig(name="archive", type="static_archive"))
-        }
-    )
     import_bundle(new_config, bundle)
 
     engine = create_engine(database_path(dst))

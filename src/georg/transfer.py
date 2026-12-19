@@ -560,7 +560,7 @@ def _rederive_jobs(session: Session, queue: JobQueue) -> int:
     return len(pending) + len(unprocessed)
 
 
-def _requeue_archive_rebuilds(session: Session, queue: JobQueue, config: GeorgConfig) -> int:
+def _requeue_archive_rebuilds(session: Session, queue: JobQueue) -> int:
     """Re-enqueue a convergent rebuild for every enabled static_archive output.
 
     Branding edits made while the instance was paused produced rebuild jobs the
@@ -568,8 +568,9 @@ def _requeue_archive_rebuilds(session: Session, queue: JobQueue, config: GeorgCo
     alone cannot be trusted to carry them across `georg resume`. The rebuild is
     additive and re-uploads no audio, so running it once per activation is cheap.
     """
-    names = {c.name for c in config.outputs if c.type == "static_archive"}
-    names |= set(
+    # The database is the effective configuration: TOML outputs are mirrored into
+    # it, and an admin's disable or delete there must win over the file.
+    names = set(
         session.scalars(
             select(ModuleConfig.name).where(
                 ModuleConfig.kind == "output",
@@ -654,7 +655,7 @@ def resume(
         IdentityRepository(session).set_state("active")
         if queue is not None:
             enqueued = _rederive_jobs(session, queue)
-            enqueued += _requeue_archive_rebuilds(session, queue, config)
+            enqueued += _requeue_archive_rebuilds(session, queue)
     if enqueued:
         log.info("re-derived %d pending job(s)", enqueued)
     report.resumed = True
