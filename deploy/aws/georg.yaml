@@ -768,13 +768,13 @@ Resources:
           var query = [];
           for (var name in request.querystring) {
             var parameter = request.querystring[name];
-            var encodedName = encodeURIComponent(name);
             if (parameter.multiValue) {
               for (var i = 0; i < parameter.multiValue.length; i++) {
-                query.push(encodedName + "=" + encodeURIComponent(parameter.multiValue[i].value || ""));
+                var value = parameter.multiValue[i].value;
+                query.push(value ? name + "=" + value : name);
               }
             } else {
-              query.push(encodedName + "=" + encodeURIComponent(parameter.value || ""));
+              query.push(parameter.value ? name + "=" + parameter.value : name);
             }
           }
           var queryString = query.length ? "?" + query.join("&") : "";

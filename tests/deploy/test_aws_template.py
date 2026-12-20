@@ -297,9 +297,9 @@ def test_redirect_function_redirects_matching_host_case_insensitively(
         "OLD.EXAMPLE.ORG",
         "/sermons/a%20great%20sermon/",
         {
-            "single": {"value": "one two"},
+            "single": {"value": "one%20two"},
             "empty": {"value": ""},
-            "multi": {"multiValue": [{"value": "a"}, {"value": "b+c"}]},
+            "multi": {"multiValue": [{"value": "a"}, {"value": "b%2Bc"}]},
         },
     )
     result = _run_cloudfront_function(code, event)
@@ -309,9 +309,12 @@ def test_redirect_function_redirects_matching_host_case_insensitively(
     location = result["headers"]["location"]["value"]
     assert location.startswith("https://new.example.org/sermons/a%20great%20sermon/?")
     assert "single=one%20two" in location
-    assert "empty=" in location
+    assert "single=one%2520two" not in location
+    assert "empty" in location
+    assert "empty=" not in location
     assert "multi=a" in location
     assert "multi=b%2Bc" in location
+    assert "multi=b%252Bc" not in location
 
 
 def test_redirect_function_passes_other_requests_through(template: dict[str, Any]) -> None:
