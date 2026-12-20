@@ -191,7 +191,7 @@ class UserRepository:
         ).one_or_none()
 
     def by_email(self, email: str) -> User | None:
-        """Some account with this address, preferring one not yet linked to WordPress.
+        """Some account with this address, preferring one not yet externally linked.
 
         Local accounts may share an email (the admin UI allows it), so this never
         raises on duplicates.
@@ -222,12 +222,14 @@ class UserRepository:
         preserve_password: bool = False,
         link_by_email: bool = True,
     ) -> User:
-        """Create or update an assertion-backed user; password login remains unusable.
+        """Create or update an assertion-backed user.
 
-        An existing account is linked by its external id, else by email — but only when
-        it is not linked to a different WordPress user already, so one WordPress user
-        inheriting another's email cannot take their account over. A linked account
-        keeps its username and its disabled state.
+        An existing account is linked by its external id, else by email when
+        `link_by_email` is true — but only when it is not linked to a different
+        external identity already, so one external user inheriting another's email
+        cannot take their account over. A linked account keeps its username and its
+        disabled state. Password login is cleared unless `preserve_password` is true
+        (used by OIDC, where local passwords are the permanent break-glass fallback).
         """
         _check_role(role)
         user = self.by_external_id(external_id)
