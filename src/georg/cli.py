@@ -668,6 +668,21 @@ def _seeded_sessions(config: "GeorgConfig", engine: "Engine") -> "sessionmaker[S
     return sessions
 
 
+def _breakglass_oidc_sessions(config: "GeorgConfig", engine: "Engine") -> "sessionmaker[Session]":
+    """Seed OIDC auth even when the active saved config cannot assemble cleanly."""
+    from georg.core.errors import ConfigError
+    from georg.db.engine import session_factory
+    from georg.db.oidc_auth_store import seed_oidc_auth_from_toml
+
+    try:
+        return _seeded_sessions(config, engine)
+    except ConfigError:
+        sessions = session_factory(engine)
+        with sessions.begin() as session:
+            seed_oidc_auth_from_toml(config, session)
+        return sessions
+
+
 def _auth_disable_wordpress(args: argparse.Namespace) -> int:
     """Break-glass CLI: disable WordPress sign-in in the database, live for web."""
     from georg.core.errors import ConfigError
@@ -729,7 +744,7 @@ def _auth_disable_oidc(args: argparse.Namespace) -> int:
     from georg.db.wordpress_auth_store import WordPressAuthRepository
 
     config, engine = _open(args)
-    sessions = _seeded_sessions(config, engine)
+    sessions = _breakglass_oidc_sessions(config, engine)
     with sessions.begin() as session:
         auth_repo = OidcAuthRepository(session)
         current = auth_repo.current_version()

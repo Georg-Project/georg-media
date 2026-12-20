@@ -833,3 +833,43 @@ def test_single_entry_audience_array_accepted(fake: FakeIdP) -> None:
             nonce=fake.nonce,
             org_id="org-1",
         )
+
+
+def test_cli_disable_oidc_works_when_saved_georg_config_is_invalid(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from georg.cli import main
+    from georg.core.config import load_config
+    from georg.db import create_engine, upgrade
+    from georg.db.engine import database_path
+
+    monkeypatch.setenv("OIDC_TEST_SECRET", CLIENT_SECRET)
+    config_path = _oidc_toml(tmp_path)
+    monkeypatch.setenv("GEORG_CONFIG", str(config_path))
+    config = load_config(config_path)
+    db_path = database_path(config.data_dir)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    upgrade(db_path)
+    engine = create_engine(db_path)
+    try:
+        assert main(["auth", "status"]) == 0
+        capsys.readouterr()
+        with session_factory(engine).begin() as session:
+            repo = OidcAuthRepository(session)
+            current = repo.current_version()
+            assert current is not None
+            repo.save(
+                enabled=True,
+                provider="georg",
+                issuer_url=GEORG_PLATFORM_OIDC_ISSUER,
+                client_id=CLIENT_ID,
+                client_secret_ref=current.client_secret_ref,
+                org_id=None,
+                source="ui",
+            )
+        assert main(["auth", "disable-oidc"]) == 0
+        with session_factory(engine).begin() as session:
+            current = OidcAuthRepository(session).current_version()
+            assert current is not None and not current.enabled
+    finally:
+        engine.dispose()
