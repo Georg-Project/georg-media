@@ -807,3 +807,29 @@ def test_unverified_oidc_email_does_not_link_local_account(
         linked = repo.by_external_id(f"oidc:{ISSUER}:subject-1")
         assert local is not None and local.external_id is None
         assert linked is not None and linked.id != local.id
+
+
+def test_single_entry_audience_array_accepted(fake: FakeIdP) -> None:
+    protocol = OidcProtocol(fake.transport)
+    document = protocol.discovery(ISSUER)
+    token = fake.id_token(aud=[CLIENT_ID])
+    identity = protocol.validate_id_token(
+        document,
+        token,
+        issuer_url=ISSUER,
+        client_id=CLIENT_ID,
+        nonce=fake.nonce,
+        org_id="org-1",
+    )
+    assert identity.subject == "subject-1"
+
+    multi = fake.id_token(aud=[CLIENT_ID, "other-client"])
+    with pytest.raises(OidcError, match="audience does not exactly match"):
+        protocol.validate_id_token(
+            document,
+            multi,
+            issuer_url=ISSUER,
+            client_id=CLIENT_ID,
+            nonce=fake.nonce,
+            org_id="org-1",
+        )

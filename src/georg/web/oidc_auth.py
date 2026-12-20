@@ -322,7 +322,11 @@ class OidcProtocol:
             )
         except jwt.InvalidTokenError as exc:
             raise OidcError(f"OIDC ID token is invalid: {exc}") from exc
-        if claims.get("aud") != client_id:
+        audience = claims.get("aud")
+        exact_audience = audience == client_id or (
+            isinstance(audience, list) and len(audience) == 1 and audience[0] == client_id
+        )
+        if not exact_audience:
             raise OidcError("OIDC ID token audience does not exactly match this client")
         if claims.get("iss") != issuer_url:
             raise OidcError("OIDC ID token issuer does not exactly match the configured issuer")
