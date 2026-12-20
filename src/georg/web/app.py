@@ -87,6 +87,7 @@ from georg.web.oidc_auth import (
     OIDC_SESSION_EXPIRES_AT,
     OIDC_SESSION_ISSUER,
     OIDC_SESSION_METHOD,
+    OIDC_SESSION_ORG,
     OIDC_SESSION_SUBJECT,
     OIDC_SESSION_TTL_SECONDS,
     OIDC_STATE_COOKIE,
@@ -452,7 +453,17 @@ def create_app(
                 and oidc.enabled
                 and request.session.get(OIDC_SESSION_ISSUER) == oidc.issuer_url
             )
-            if not isinstance(expires_at, int) or expires_at <= int(time.time()) or not same_issuer:
+            # Pinning the organization in the session means changing org_id (or
+            # adding one) ends sessions established under the old organization.
+            same_org = oidc is not None and (
+                oidc.org_id is None or request.session.get(OIDC_SESSION_ORG) == oidc.org_id
+            )
+            if (
+                not isinstance(expires_at, int)
+                or expires_at <= int(time.time())
+                or not same_issuer
+                or not same_org
+            ):
                 request.session.clear()
                 raise LoginRequired
         checked_role = (
@@ -820,6 +831,7 @@ def create_app(
         request.session[OIDC_SESSION_DISPLAY_NAME] = identity.display_name
         request.session[OIDC_SESSION_ISSUER] = issuer_url
         request.session[OIDC_SESSION_SUBJECT] = identity.subject
+        request.session[OIDC_SESSION_ORG] = identity.org_id or ""
         response = _redirect(safe_next(attempt.next))
         response.delete_cookie(OIDC_STATE_COOKIE, path="/")
         return response

@@ -20,6 +20,7 @@ OIDC_SESSION_METHOD: Final = "oidc"
 OIDC_SESSION_EXPIRES_AT: Final = "oidc_expires_at"
 OIDC_SESSION_DISPLAY_NAME: Final = "oidc_display_name"
 OIDC_SESSION_ISSUER: Final = "oidc_issuer"
+OIDC_SESSION_ORG: Final = "oidc_org"
 OIDC_SESSION_SUBJECT: Final = "oidc_subject"
 OIDC_SESSION_TTL_SECONDS: Final = 12 * 60 * 60
 OIDC_STATE_TTL_SECONDS: Final = 10 * 60
