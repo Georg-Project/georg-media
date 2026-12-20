@@ -16,6 +16,7 @@ from georg.core.errors import ConfigError
 from georg.core.secrets import (
     DB_SECRET_PLACEHOLDER,
     MODULE_SECRET_FIELDS,
+    OIDC_AUTH_DB_SECRET_PREFIX,
     SECRETS_KEY_ENV,
     WP_AUTH_DB_SECRET_PREFIX,
     SecretBox,
@@ -30,6 +31,12 @@ from georg.core.settings import (
 )
 from georg.db.engine import writer
 from georg.db.models import ModuleConfig, ModuleConfigVersion
+from georg.db.oidc_auth_store import (
+    OidcAuthRepository,
+    oidc_auth_snapshot,
+    seed_oidc_auth_from_toml,
+    warn_if_oidc_auth_toml_differs,
+)
 from georg.db.repositories import IdentityRepository, ModuleConfigRepository, SettingsRepository
 from georg.db.wordpress_auth_store import (
     WordPressAuthRepository,
@@ -235,6 +242,9 @@ def config_fingerprint(session: Session) -> str:
             "UNION ALL "
             "SELECT 'w', 'seeded', COALESCE(seeded_at, ''), "
             "COALESCE(CAST(current_version_id AS TEXT), ''), '' FROM wordpress_auth_config "
+            "UNION ALL "
+            "SELECT 'o', 'seeded', COALESCE(seeded_at, ''), "
+            "COALESCE(CAST(current_version_id AS TEXT), ''), '' FROM oidc_auth_config "
             "ORDER BY 1, 2"
         )
     ).all()
@@ -250,11 +260,22 @@ def _wordpress_auth_seeded(session: Session) -> bool:
     return WordPressAuthRepository(session).seeded_at() is not None
 
 
+def _oidc_auth_seeded(session: Session) -> bool:
+    return OidcAuthRepository(session).seeded_at() is not None
+
+
+def _all_seeded(session: Session) -> bool:
+    return (
+        _modules_seeded(session) and _wordpress_auth_seeded(session) and _oidc_auth_seeded(session)
+    )
+
+
 def _ensure_seeded(file_config: GeorgConfig, sessions: sessionmaker[Session]) -> None:
     """Run one-time TOML seeding safely even when multiple processes start together."""
     with sessions() as session:
-        if _modules_seeded(session) and _wordpress_auth_seeded(session):
+        if _all_seeded(session):
             warn_if_wordpress_auth_toml_differs(file_config, session)
+            warn_if_oidc_auth_toml_differs(file_config, session)
             return
     bind = sessions.kw.get("bind")
     immediate_sessions = (
@@ -270,9 +291,13 @@ def _ensure_seeded(file_config: GeorgConfig, sessions: sessionmaker[Session]) ->
                 seed_wordpress_auth_from_toml(file_config, session)
             else:
                 warn_if_wordpress_auth_toml_differs(file_config, session)
+            if not _oidc_auth_seeded(session):
+                seed_oidc_auth_from_toml(file_config, session)
+            else:
+                warn_if_oidc_auth_toml_differs(file_config, session)
     except (IntegrityError, OperationalError):
         with sessions() as session:
-            if _modules_seeded(session) and _wordpress_auth_seeded(session):
+            if _all_seeded(session):
                 return
         raise
 
@@ -295,10 +320,14 @@ def load_effective_config_if_changed(
         overrides = SettingsRepository(session).values()
         seeded = IdentityRepository(session).modules_seeded_at() is not None
         wordpress_auth = wordpress_auth_snapshot(session)
+        oidc_auth = oidc_auth_snapshot(session)
         if seeded:
             snapshots = active_module_snapshots(session)
-            return assemble_config(file_config, overrides, snapshots, wordpress_auth), fp
-        return assemble_config(file_config, overrides, wordpress_auth=wordpress_auth), fp
+            return assemble_config(file_config, overrides, snapshots, wordpress_auth, oidc_auth), fp
+        assembled = assemble_config(
+            file_config, overrides, wordpress_auth=wordpress_auth, oidc_auth=oidc_auth
+        )
+        return assembled, fp
 
 
 def load_effective_config(
@@ -324,6 +353,7 @@ def make_secret_resolver(
 
     def resolve(value: str) -> str:
         wordpress_auth_ref = value.startswith(WP_AUTH_DB_SECRET_PREFIX)
+        oidc_auth_ref = value.startswith(OIDC_AUTH_DB_SECRET_PREFIX)
         parsed = parse_db_secret_ref(value)
         if parsed is None:
             return resolve_secret(value)
@@ -347,6 +377,28 @@ def make_secret_resolver(
             if field not in secrets:
                 raise ConfigError(
                     f"stored secret {field!r} not found in WordPress sign-in version {version_id}"
+                )
+            return secrets[field]
+
+        if oidc_auth_ref:
+            with sessions() as session:
+                oidc_ver = OidcAuthRepository(session).get_version(version_id)
+                ciphertext = oidc_ver.secrets_ciphertext
+                number = oidc_ver.number
+            if ciphertext is None:
+                raise ConfigError(
+                    f"stored secret {field!r} for OIDC sign-in version {version_id} "
+                    "is missing (re-enter it in Sign-in settings)"
+                )
+            active_box = box if box is not None else load_secret_box()
+            if active_box is None:
+                raise ConfigError(
+                    f"cannot decrypt stored secret {field!r}: {SECRETS_KEY_ENV} is not set"
+                )
+            secrets = active_box.decrypt_oidc_auth(ciphertext, version_number=number)
+            if field not in secrets:
+                raise ConfigError(
+                    f"stored secret {field!r} not found in OIDC sign-in version {version_id}"
                 )
             return secrets[field]
 
