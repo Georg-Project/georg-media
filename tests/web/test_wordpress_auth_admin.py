@@ -406,10 +406,12 @@ def test_save_and_enable_with_passing_handshake(env: Any, monkeypatch: pytest.Mo
         entries = [e for e in AuditRepository(s).recent() if e.action == "wordpress_auth.save"]
         assert entries
         assert SECRET not in str(entries[0].detail)
-    # the next request sees the mode flip live: the local password session dies
+    # the next request sees the mode flip live; local password sign-in remains as fallback
     response = client.get("/login", follow_redirects=False)
-    assert response.status_code == 303
-    assert "georg_sign_in" in response.headers["location"]
+    assert response.status_code == 200
+    assert 'href="/login/wordpress' in response.text
+    assert "Use a local password" in response.text
+    assert client.get("/", follow_redirects=False).status_code == 200
 
 
 def test_audit_log_never_contains_plaintext_key(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:

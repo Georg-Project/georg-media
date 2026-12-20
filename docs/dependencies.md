@@ -11,7 +11,8 @@
 | Jinja2 | Server-rendered HTML templates | BSD-3-Clause | Pulls in MarkupSafe (BSD-3-Clause). |
 | uvicorn | ASGI server for `georg web` | BSD-3-Clause | Pulls in click (BSD-3-Clause). |
 | python-multipart | Form parsing for FastAPI | Apache-2.0 | |
-| itsdangerous | Signs the session cookie (Starlette `SessionMiddleware`) | BSD-3-Clause | |
+| itsdangerous | Signs the session cookie (Starlette `SessionMiddleware`) and the one-time OIDC state cookie | BSD-3-Clause | |
+| PyJWT | OIDC ID-token signature, claims, and JWKS verification (`georg.web.oidc_auth`) | MIT | Small JWT/JWKS verifier layered on the existing `cryptography` dependency; chosen over a larger OAuth framework for the narrow validation surface. |
 | argon2-cffi | Argon2id password hashing for review UI users | MIT | Pulls in argon2-cffi-bindings (MIT, bundles the CC0/Apache-2.0 Argon2 reference implementation) and cffi (MIT). |
 | htmx 2.0.4 | Small client-side polling (render status, jobs table) | 0BSD (Zero-Clause BSD) | Vendored unmodified as `src/georg/web/static/htmx.min.js` from <https://unpkg.com/htmx.org@2.0.4/dist/htmx.min.js>, so nothing is loaded from a CDN at runtime. 0BSD needs no notice; source: <https://github.com/bigskysoftware/htmx>. |
 | httpx | HTTP client for the transcription and chat APIs (`georg.llm`) | BSD-3-Clause | Pulls in httpcore (BSD), h11 (MIT), anyio (MIT), idna (BSD), certifi (MPL-2.0, unmodified). |

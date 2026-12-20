@@ -26,11 +26,10 @@
 
 <section aria-labelledby="s-impact">
   <h2 id="s-impact">What changing this does</h2>
-  <p><strong>When WordPress sign-in is enabled:</strong> <code>/login</code> sends everyone to the
-    WordPress website to sign in; the Users page is hidden from the navigation and becomes
-    read-only because roles are managed in WordPress; the Account page is hidden (404) because
-    passwords and email addresses come from WordPress. Enabling signs out every local password
-    session, including yours — you sign back in through WordPress.</p>
+  <p><strong>When WordPress sign-in is enabled:</strong> <code>/login</code> offers WordPress
+    sign-in above the local-password fallback; the Users page is hidden from the navigation and
+    becomes read-only because roles are managed in WordPress; the Account page is hidden (404)
+    because passwords and email addresses come from WordPress.</p>
   <p><strong>When it is disabled:</strong> <code>/login</code> uses Georg usernames and passwords;
     the Users and Account pages return to local management. Accounts that only ever signed in
     through WordPress have no local password until an admin sets one.</p>
@@ -105,8 +104,8 @@
               {% if form.enabled %} checked{% endif %}>
               Sign everyone in through the WordPress website</label>
             {% if not mode_wordpress %}
-            <br><span class="hint">Enabling signs you out of your local password session; you sign
-              back in through WordPress. The live connection must pass before saving.</span>
+            <br><span class="hint">Local passwords remain available as fallback. The live
+              connection must pass before saving.</span>
             {% endif %}
           </td>
         </tr>
