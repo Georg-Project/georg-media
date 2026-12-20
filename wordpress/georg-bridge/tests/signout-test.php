@@ -79,6 +79,10 @@ georg_check( false === georg_bridge_sign_out_verify( $bad_return, $georg_keys, $
 $bad_return = georg_bridge_auth_sign( georg_signout_payload( array( 'return' => 'https://georg.example.org.evil/logged-out' ) ), 'test-key', $georg_keys );
 georg_check( false === georg_bridge_sign_out_verify( $bad_return, $georg_keys, $georg_now )['ok'], 'lookalike return host rejected' );
 
+georg_check( 'https://georg.example.org' === georg_bridge_normalize_georg_url( 'HTTPS://GEORG.EXAMPLE.ORG:443/' ), 'Georg URL normalization canonicalizes case, default port, and trailing slash' );
+georg_check( true === georg_bridge_valid_return( 'HTTPS://GEORG.EXAMPLE.ORG:443/logged-out' ), 'canonical-equivalent return URL accepted' );
+georg_check( georg_bridge_normalize_georg_url( 'https://georg.example.org/georg' ) !== georg_bridge_normalize_georg_url( 'https://georg.example.org' ), 'Georg URL path is significant' );
+
 georg_check( true === georg_bridge_sign_out_user_matches( $valid_result['payload'], 7 ), 'matching WordPress user accepted' );
 georg_check( false === georg_bridge_sign_out_user_matches( $valid_result['payload'], 8 ), 'different WordPress user rejected' );
 

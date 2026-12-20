@@ -4,7 +4,7 @@ Tags: sermons, church, rest-api
 Requires at least: 5.6
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 0.7.0
+Stable tag: 0.8.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -44,7 +44,8 @@ sermons. This plugin is its WordPress side. It adds the REST namespace `georg/v1
 
 * `GET /wp-json/georg/v1/users` and `GET /wp-json/georg/v1/users/<id>/role` - each user's
   effective Georg role (the "Georg access" profile field, or the default from their
-  WordPress capabilities) for the optional WordPress sign-in mode.
+  WordPress capabilities) for the optional WordPress sign-in mode. Since 0.8.0 the users
+  response also carries the bridge `version` and normalized `georg_url` readiness metadata.
 
 The plugin also provides the browser side of Georg's optional WordPress sign-in:
 `wp-admin/admin-post.php?action=georg_sign_in` sends a logged-in WordPress user back to
@@ -95,6 +96,13 @@ than five minutes are refused). PHP's `upload_max_filesize` and `post_max_size` 
 exceed the largest sermon MP3.
 
 == Changelog ==
+
+= 0.8.0 =
+* Signed readiness responses now expose additive metadata: the bridge `version` and the
+  normalized `georg_url` from `GEORG_BRIDGE_GEORG_URL` (`null` when unset). Georg uses
+  this before enabling WordPress sign-in to catch a mismatched Georg address.
+* Georg return URLs are compared after canonicalizing scheme, host, port and trailing
+  slash, with the path still significant.
 
 = 0.7.0 =
 * Georg now writes as a plugin-managed, no-role WordPress user named Georg. It is

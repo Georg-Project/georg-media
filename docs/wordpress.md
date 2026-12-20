@@ -254,6 +254,14 @@ and no "Sign in with WordPress" button.
    ```
 
    The browser is only ever sent back under this URL; the bridge refuses anything else.
+   With georg-bridge 0.8.0, the signed `GET /georg/v1/users` readiness response also
+   carries additive `version` and `georg_url` fields (`georg_url` is the normalized
+   configured value, or `null` when unset). Before enabling WordPress sign-in, Georg
+   compares `georg_url` with its own public address using the scheme, host, optional
+   non-default port, and path (which is significant), with no trailing slash. A missing
+   field means an older bridge and is accepted for backward compatibility, but an empty
+   or mismatched value fails the check with both URLs; correct `GEORG_BRIDGE_GEORG_URL`
+   in `wp-config.php` and test again.
 
 2. In `georg.toml`:
 
