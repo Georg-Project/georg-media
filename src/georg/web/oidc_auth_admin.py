@@ -84,6 +84,7 @@ def verify_oidc_connection(
     client_id: str,
     client_secret: str | None,
     *,
+    redirect_uri: str = "",
     client_factory: ClientFactory = default_oidc_client_factory,
     redact_values: list[str] | None = None,
 ) -> OidcCheckResult:
@@ -174,6 +175,10 @@ def verify_oidc_connection(
             )
         )
     missing = _https_endpoints(document, ("authorization_endpoint", "token_endpoint", "jwks_uri"))
+    # Runtime discovery (georg.web.oidc_auth) rejects non-https end_session_endpoint
+    # too, so verification must apply the same check when it is advertised.
+    if isinstance(document.get("end_session_endpoint"), str):
+        missing += _https_endpoints(document, ("end_session_endpoint",))
     if missing:
         return finish(
             OidcCheckResult(
@@ -249,6 +254,8 @@ def verify_oidc_connection(
         key
         for key in keys
         if isinstance(key, dict)
+        and isinstance(key.get("kid"), str)
+        and key.get("kid")
         and (
             key.get("alg") in ("RS256", "ES256")
             or ("alg" not in key and key.get("kty") in ("RSA", "EC"))
@@ -270,7 +277,7 @@ def verify_oidc_connection(
     form = {
         "grant_type": "authorization_code",
         "client_id": client_id,
-        "redirect_uri": "",
+        "redirect_uri": redirect_uri,
         "code": PROBE_CODE,
         "code_verifier": PROBE_VERIFIER,
     }
@@ -562,9 +569,14 @@ def register_oidc_signin_routes(
         current: Any,
         repo: OidcAuthRepository,
         *,
+        issuer_url: str = "",
         require_storage: bool = True,
     ) -> tuple[str | None, str | None, str | None, str]:
-        """(secret_ref for save, new plaintext or None, plaintext for testing, source label)."""
+        """(secret_ref for save, new plaintext or None, plaintext for testing, source label).
+
+        The stored secret is only reused when the issuer is unchanged: reusing it
+        for a different provider would send one provider's secret to another.
+        """
         if clear_secret:
             return None, None, None, "public"
         if secret_input:
@@ -580,8 +592,18 @@ def register_oidc_signin_routes(
             return None, None, None, "public"
         if current.client_secret_ref in (None, ""):
             return None, None, None, "public"
+        if issuer_url and current.issuer_url != issuer_url:
+            raise SignInFormProblem(
+                "The stored client secret belongs to the previous issuer and is never "
+                "sent to a different provider. Enter the new provider's client secret, "
+                "an env:NAME reference, or tick the public-client option."
+            )
         plaintext = plaintext_secret(repo, current.client_secret_ref, current.id)
         return current.client_secret_ref, None, plaintext, "kept"
+
+    def callback_url(request: Request) -> str:
+        base_url = (config.review.base_url or str(request.base_url)).rstrip("/")
+        return base_url + "/login/oidc/callback"
 
     def run_check(
         request: Request,
@@ -595,6 +617,7 @@ def register_oidc_signin_routes(
             issuer_url,
             client_id,
             plaintext,
+            redirect_uri=callback_url(request),
             client_factory=active_client_factory(),
             redact_values=redaction_values(plaintext),
         )
@@ -628,10 +651,19 @@ def register_oidc_signin_routes(
         )
 
     def merge_form_secret_for_check(
-        secret_input: str, clear_secret: bool, repo: OidcAuthRepository, current: Any
+        secret_input: str,
+        clear_secret: bool,
+        repo: OidcAuthRepository,
+        current: Any,
+        issuer_url: str,
     ) -> str | None:
         _, _, plaintext, _ = resolve_form_secret(
-            secret_input, clear_secret, current, repo, require_storage=False
+            secret_input,
+            clear_secret,
+            current,
+            repo,
+            issuer_url=issuer_url,
+            require_storage=False,
         )
         return plaintext
 
@@ -649,12 +681,12 @@ def register_oidc_signin_routes(
             current = repo.current_version()
             try:
                 plaintext = merge_form_secret_for_check(
-                    client_secret.strip(), clear_secret, repo, current
+                    client_secret.strip(), clear_secret, repo, current, issuer_url.strip()
                 )
                 result = run_check(
                     request,
                     user,
-                    issuer_url=issuer_url.strip().rstrip("/"),
+                    issuer_url=issuer_url.strip(),
                     client_id=client_id.strip(),
                     plaintext=plaintext,
                 )
@@ -693,15 +725,16 @@ def register_oidc_signin_routes(
         attest_admin: Annotated[bool, Form()] = False,
     ) -> Response:
         mode = oidc_mode if oidc_mode in ("disabled", "georg", "custom") else "disabled"
-        issuer_url = issuer_url.strip().rstrip("/")
+        issuer_url = issuer_url.strip()
         client_id = client_id.strip()
         pinned_org = org_id.strip() or None
+        effective_enable = enabled and mode in ("georg", "custom")
         try:
             with readers() as session:
                 repo = OidcAuthRepository(session)
                 current = repo.current_version()
                 current_version_id = current.id if current is not None else None
-                if current is not None and current.enabled and not enabled:
+                if current is not None and current.enabled and not effective_enable:
                     raise SignInFormProblem(
                         "OIDC sign-in is currently enabled; use the disable panel "
                         "below so the lockout guard is checked."
@@ -742,7 +775,7 @@ def register_oidc_signin_routes(
             with readers() as session:
                 repo = OidcAuthRepository(session)
                 secret_ref, new_secret, plaintext, source_label = resolve_form_secret(
-                    client_secret.strip(), clear_secret, current, repo
+                    client_secret.strip(), clear_secret, current, repo, issuer_url=issuer_url
                 )
             check: OidcCheckResult | None = None
             if enabled:
@@ -755,6 +788,7 @@ def register_oidc_signin_routes(
                     issuer_url,
                     client_id,
                     plaintext,
+                    redirect_uri=callback_url(request),
                     client_factory=active_client_factory(),
                     redact_values=redaction_values(plaintext),
                 )
@@ -927,6 +961,7 @@ def register_oidc_signin_routes(
                     target.issuer_url or "",
                     target.client_id or "",
                     plaintext,
+                    redirect_uri=callback_url(request),
                     client_factory=active_client_factory(),
                     redact_values=redaction_values(plaintext),
                 )

@@ -571,6 +571,13 @@ def test_wordpress_disable_allowed_with_verified_oidc(
         current = repo.current_version()
         assert current is not None
         repo.stamp_worked(current.id)
+        UserRepository(s).sync_external(
+            f"oidc:{ISSUER}:admin-sub",
+            "oidcadmin",
+            "admin",
+            display_name="OIDC Admin",
+            email=None,
+        )
         WordPressAuthRepository(s).save(
             enabled=True,
             site_url="https://www.example.org",
@@ -715,3 +722,164 @@ def test_test_connection_redacts_secret(env: Any, monkeypatch: pytest.MonkeyPatc
         assert rows
         for row in rows:
             assert CLIENT_SECRET not in str(row.detail)
+
+
+def test_wordpress_disable_refused_with_reviewer_only_oidc(
+    env: Any, monkeypatch: pytest.MonkeyPatch, engine: Engine
+) -> None:
+    """A verified OIDC sign-in without any OIDC-linked admin is not an admin fallback."""
+    client, _ = env
+    _login(client)
+    assert _save_enabled(client, monkeypatch).status_code == 303
+    with session_factory(engine).begin() as s:
+        repo = OidcAuthRepository(s)
+        current = repo.current_version()
+        assert current is not None
+        repo.stamp_worked(current.id)
+        UserRepository(s).sync_external(
+            f"oidc:{ISSUER}:rev-sub",
+            "oidcrev",
+            "reviewer",
+            display_name="OIDC Reviewer",
+            email=None,
+        )
+        WordPressAuthRepository(s).save(
+            enabled=True,
+            site_url="https://www.example.org",
+            key_id="k",
+            key_ref="env:NOPE",
+            source="ui",
+        )
+    _strip_passwords(engine)
+    token = _csrf(client)
+    response = client.post(
+        "/admin/sign-in/disable", data={"csrf_token": token}, follow_redirects=False
+    )
+    assert response.status_code == 400
+
+
+def test_disabled_mode_with_enable_checkbox_is_guarded(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Selecting Disabled while the enable box stays checked must not bypass Guard 2."""
+    client, engine = env
+    _login(client)
+    assert _save_enabled(client, monkeypatch).status_code == 303
+    _strip_passwords(engine)
+    token = _csrf(client)
+    response = client.post(
+        "/admin/sign-in/oidc/save",
+        data=_oidc_form(token, oidc_mode="disabled", enabled="true", client_secret=""),
+        follow_redirects=False,
+    )
+    assert response.status_code == 400
+    assert "disable panel" in response.text
+    with session_factory(engine).begin() as s:
+        current = OidcAuthRepository(s).current_version()
+        assert current is not None and current.enabled
+
+
+def test_trailing_slash_issuer_accepted(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An issuer published with a trailing slash must pass exact-match verification."""
+    client, engine = env
+    _login(client)
+    _patch_idp(monkeypatch, oidc_handler(issuer=ISSUER + "/"))
+    token = _csrf(client)
+    response = client.post(
+        "/admin/sign-in/oidc/save",
+        data=_oidc_form(token, issuer_url=ISSUER + "/", enabled="true", attest_admin="true"),
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    with session_factory(engine).begin() as s:
+        current = OidcAuthRepository(s).current_version()
+        assert current is not None and current.issuer_url == ISSUER + "/"
+
+
+def test_blank_secret_not_sent_to_different_issuer(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Switching providers with a blank secret field refuses to reuse the old secret."""
+    client, _ = env
+    _login(client)
+    assert _save_enabled(client, monkeypatch).status_code == 303
+    token = _csrf(client)
+    response = client.post(
+        "/admin/sign-in/oidc/save",
+        data=_oidc_form(
+            token,
+            issuer_url="https://other-idp.example.org",
+            client_secret="",
+            enabled="true",
+            attest_admin="true",
+        ),
+        follow_redirects=False,
+    )
+    assert response.status_code == 400
+    assert "never sent to a different provider" in response.text
+    # The Test connection endpoint applies the same rule.
+    token = _csrf(client)
+    response = client.post(
+        "/admin/sign-in/oidc/test",
+        data=_oidc_form(token, issuer_url="https://other-idp.example.org", client_secret=""),
+    )
+    assert "never sent to a different provider" in response.text
+
+
+def test_verify_requires_https_end_session() -> None:
+    endpoints = {
+        "authorization_endpoint": ISSUER + "/authorize",
+        "token_endpoint": ISSUER + "/token",
+        "jwks_uri": ISSUER + "/jwks",
+    }
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/.well-known/openid-configuration"):
+            return httpx.Response(
+                200,
+                json={
+                    "issuer": ISSUER,
+                    **endpoints,
+                    "end_session_endpoint": "http://insecure.example.org/logout",
+                    "code_challenge_methods_supported": ["S256"],
+                },
+            )
+        if path.endswith("/jwks"):
+            return httpx.Response(200, json={"keys": [{"kid": "k1", "alg": "RS256", "kty": "RSA"}]})
+        if path.endswith("/token"):
+            return httpx.Response(400, json={"error": "invalid_grant"})
+        return httpx.Response(404)
+
+    result = check(handle)
+    assert not result.ok
+    assert "end_session_endpoint is not https" in result.message
+
+
+def test_verify_requires_key_ids() -> None:
+    result = check(oidc_handler(jwks_keys=[{"alg": "RS256", "kty": "RSA", "use": "sig"}]))
+    assert not result.ok
+
+
+def test_probe_sends_registered_redirect_uri() -> None:
+    seen: list[str] = []
+
+    base_handler = oidc_handler()
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/token"):
+            from urllib.parse import parse_qs
+
+            form = {k: v[0] for k, v in parse_qs(request.read().decode()).items()}
+            seen.append(form.get("redirect_uri", ""))
+        return base_handler(request)
+
+    result = verify_oidc_connection(
+        ISSUER,
+        CLIENT_ID,
+        CLIENT_SECRET,
+        redirect_uri="https://georg.example.org/login/oidc/callback",
+        client_factory=factory_for(handle),
+    )
+    assert result.ok
+    assert seen == ["https://georg.example.org/login/oidc/callback"]
