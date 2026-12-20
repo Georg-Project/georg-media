@@ -391,7 +391,22 @@ def oidc_verified_signin_path(session: Session) -> bool:
     path in the generalized Guard 2, alongside a local-password admin.
     """
     oidc_current = OidcAuthRepository(session).current_version()
-    return bool(oidc_current and oidc_current.enabled and oidc_current.last_worked_at is not None)
+    if not (
+        oidc_current
+        and oidc_current.enabled
+        and oidc_current.last_worked_at is not None
+        and oidc_current.issuer_url
+    ):
+        return False
+    # A sign-in only proves an admin fallback when an active admin account is
+    # linked to this issuer; a reviewer/viewer-only deployment must not count.
+    prefix = f"oidc:{oidc_current.issuer_url}:"
+    return any(
+        user.role == "admin"
+        and user.disabled_at is None
+        and (user.external_id or "").startswith(prefix)
+        for user in UserRepository(session).all()
+    )
 
 
 def _wp_admins_all_disabled(session: Session, wp_admins: tuple[dict[str, Any], ...]) -> bool:
