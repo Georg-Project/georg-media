@@ -101,6 +101,8 @@ exceed the largest sermon MP3.
 * Signed readiness responses now expose additive metadata: the bridge `version` and the
   normalized `georg_url` from `GEORG_BRIDGE_GEORG_URL` (`null` when unset). Georg uses
   this before enabling WordPress sign-in to catch a mismatched Georg address.
+* Georg return URLs are compared after canonicalizing scheme, host, port and trailing
+  slash, with the path still significant.
 
 = 0.7.0 =
 * Georg now writes as a plugin-managed, no-role WordPress user named Georg. It is

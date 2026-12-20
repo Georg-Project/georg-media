@@ -216,6 +216,29 @@ def test_handshake_bridge_08_nondefault_port_matches() -> None:
     assert result.ok
 
 
+def test_handshake_bridge_08_path_trailing_slash_matches() -> None:
+    result = handshake(
+        bridge_handler(
+            version="0.8.0",
+            readiness={"version": "0.8.0", "georg_url": "https://georg.example.org/georg/"},
+        ),
+        georg_base_url="https://georg.example.org/georg",
+    )
+    assert result.ok
+
+
+def test_handshake_bridge_08_path_mismatch_fails() -> None:
+    result = handshake(
+        bridge_handler(
+            version="0.8.0",
+            readiness={"version": "0.8.0", "georg_url": "https://georg.example.org/georg"},
+        ),
+        georg_base_url="https://georg.example.org",
+    )
+    assert not result.ok
+    assert "does not match" in result.message
+
+
 def test_handshake_requires_https() -> None:
     result = verify_handshake(
         "http://www.example.org",

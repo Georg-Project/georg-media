@@ -67,8 +67,8 @@ def _pad(version: tuple[int, ...], length: int = 3) -> tuple[int, ...]:
     return version + (0,) * (length - len(version)) if len(version) < length else version
 
 
-def _normalized_origin(url: str) -> str:
-    """Canonical scheme://host[:port] for comparing Georg's public address."""
+def _normalized_georg_url(url: str) -> str:
+    """Canonical scheme://host[:port][/path] for comparing Georg's public address."""
     try:
         parts = urlsplit(url.strip())
         port = parts.port
@@ -83,7 +83,8 @@ def _normalized_origin(url: str) -> str:
     default_port = 443 if scheme == "https" else 80
     if port is not None and port != default_port:
         host += f":{port}"
-    return f"{scheme}://{host}"
+    path = parts.path.rstrip("/")
+    return f"{scheme}://{host}{path}"
 
 
 def verify_handshake(
@@ -288,8 +289,8 @@ def verify_handshake(
     if "georg_url" in readiness_payload:
         reported_url = readiness_payload.get("georg_url")
         reported_text = reported_url.strip() if isinstance(reported_url, str) else ""
-        expected_url = _normalized_origin(georg_base_url or "")
-        reported_normalized = _normalized_origin(reported_text)
+        expected_url = _normalized_georg_url(georg_base_url or "")
+        reported_normalized = _normalized_georg_url(reported_text)
         if not reported_text or not reported_normalized:
             return finish(
                 HandshakeResult(

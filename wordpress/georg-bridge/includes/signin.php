@@ -15,16 +15,53 @@ define( 'GEORG_BRIDGE_ACCESS_META', 'georg_access' );
 define( 'GEORG_BRIDGE_STATE_PATTERN', '/^[A-Za-z0-9_-]{16,128}$/' );
 
 /**
- * The configured Georg base URL (trailing-slash normalized), or null.
+ * Canonicalizes a Georg URL for prefix comparisons: lowercase scheme and host,
+ * no default port, and no trailing slash. The path is significant.
+ *
+ * @param mixed $url URL to normalize.
+ * @return string|null
+ */
+function georg_bridge_normalize_georg_url( $url ) {
+	if ( ! is_string( $url ) ) {
+		return null;
+	}
+	$raw = trim( $url );
+	if ( ! preg_match( '#^([A-Za-z][A-Za-z0-9+.-]*)://#', $raw, $matches ) ) {
+		return null;
+	}
+	$raw   = strtolower( $matches[1] ) . substr( $raw, strlen( $matches[1] ) );
+	$parts = parse_url( $raw );
+	if ( false === $parts || empty( $parts['scheme'] ) || empty( $parts['host'] ) ) {
+		return null;
+	}
+	$scheme = strtolower( (string) $parts['scheme'] );
+	if ( ! in_array( $scheme, array( 'http', 'https' ), true ) ) {
+		return null;
+	}
+	$host = strtolower( (string) $parts['host'] );
+	if ( false !== strpos( $host, ':' ) && '[' !== substr( $host, 0, 1 ) ) {
+		$host = '[' . $host . ']';
+	}
+	$port         = isset( $parts['port'] ) ? (int) $parts['port'] : null;
+	$default_port = 'https' === $scheme ? 443 : 80;
+	if ( null !== $port && $port !== $default_port ) {
+		$host .= ':' . $port;
+	}
+	$path = isset( $parts['path'] ) ? rtrim( (string) $parts['path'], '/' ) : '';
+	return $scheme . '://' . $host . $path;
+}
+
+/**
+ * The configured Georg base URL (normalized, with one trailing slash), or null.
  *
  * @return string|null
  */
 function georg_bridge_georg_url() {
-	if ( ! defined( 'GEORG_BRIDGE_GEORG_URL' ) || ! is_string( GEORG_BRIDGE_GEORG_URL ) ) {
+	if ( ! defined( 'GEORG_BRIDGE_GEORG_URL' ) ) {
 		return null;
 	}
-	$url = rtrim( trim( GEORG_BRIDGE_GEORG_URL ), '/' ) . '/';
-	return preg_match( '#^https?://#i', $url ) ? $url : null;
+	$url = georg_bridge_normalize_georg_url( GEORG_BRIDGE_GEORG_URL );
+	return null === $url ? null : $url . '/';
 }
 
 /**
@@ -34,8 +71,9 @@ function georg_bridge_georg_url() {
  * @return bool
  */
 function georg_bridge_valid_return( $return ) {
-	$base = georg_bridge_georg_url();
-	return null !== $base && is_string( $return ) && 0 === strpos( $return, $base );
+	$base       = georg_bridge_georg_url();
+	$normalized = georg_bridge_normalize_georg_url( $return );
+	return null !== $base && null !== $normalized && 0 === strpos( $normalized, $base );
 }
 
 /**
