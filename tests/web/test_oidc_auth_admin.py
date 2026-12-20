@@ -895,12 +895,15 @@ def test_verify_malformed_endpoint_url_rejected_not_crash() -> None:
     def handle(request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if path.endswith("/.well-known/openid-configuration"):
-            return httpx.Response(200, json={
-                "issuer": ISSUER,
-                **endpoints,
-                "end_session_endpoint": "https://[::1/logout",
-                "code_challenge_methods_supported": ["S256"],
-            })
+            return httpx.Response(
+                200,
+                json={
+                    "issuer": ISSUER,
+                    **endpoints,
+                    "end_session_endpoint": "https://[::1/logout",
+                    "code_challenge_methods_supported": ["S256"],
+                },
+            )
         return httpx.Response(404)
 
     result = check(handle)
