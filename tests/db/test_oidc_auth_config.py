@@ -66,6 +66,18 @@ def _auth(
     return OidcAuthConfig.model_validate(values)
 
 
+def test_oidc_auth_config_requires_issuer_and_client_when_enabled() -> None:
+    with pytest.raises(ValueError, match="issuer_url and client_id"):
+        OidcAuthConfig.model_validate({"enabled": True, "provider": "custom"})
+    with pytest.raises(ValueError, match="issuer_url and client_id"):
+        OidcAuthConfig.model_validate(
+            {"enabled": True, "provider": "custom", "issuer_url": "https://idp.example"}
+        )
+    # Disabled partial configurations are valid (stored-but-disabled UI state).
+    partial = OidcAuthConfig.model_validate({"enabled": False, "provider": "custom"})
+    assert partial.issuer_url is None
+
+
 def test_oidc_auth_triggers_enforce_immutability(tmp_path: Path) -> None:
     sessions = _db(tmp_path)
     with sessions.begin() as session:
@@ -446,6 +458,10 @@ def test_export_scrubs_oidc_auth_and_import_warns(
 
     conn = sqlite3.connect(exported_db)
     try:
+        # The data-dir path rewrite must not corrupt the exact issuer identifier.
+        assert {row[0] for row in conn.execute("SELECT issuer_url FROM oidc_auth_versions")} == {
+            issuer_url
+        }
         rows = {
             row[0]: (row[1], row[2])
             for row in conn.execute(
