@@ -1,6 +1,6 @@
 # 0008. UI-managed OIDC sign-in (Georg Platform & custom IdPs)
 
-**Status:** Proposed
+**Status:** Accepted
 
 ## Context
 
@@ -64,7 +64,7 @@ Stamped only on real verified OIDC sign-ins: in the `/login/oidc/callback` handl
 
 #### Token validation
 
-- **Offline JWT signature and claims validation against a cached JWKS**, mirroring Georg Platform ADR-0002 §4. Library choice: **`PyJWT` with the existing `cryptography` dependency** (`PyJWKClient` for JWKS fetch/cache). Rationale: `cryptography` is already a runtime dependency (used by `SecretBox`), `PyJWT` is small, mature, permissively licensed (MIT — AGPL-3.0-compatible), and `PyJWKClient` provides exactly the `kid` lookup, key rotation, and cache semantics needed. `authlib` was considered and rejected for V1: it is a much larger framework (full OAuth client/server/provider stack) where Georg Media needs only JWKS-backed ID-token verification; the token-exchange HTTP calls are two simple `httpx` requests (already a dependency).
+- **Offline JWT signature and claims validation against a cached JWKS**, mirroring Georg Platform ADR-0002 §4. Library choice: **`PyJWT` with the existing `cryptography` dependency** (`PyJWK` key handling behind Georg's small explicit JWKS TTL cache). Rationale: `cryptography` is already a runtime dependency (used by `SecretBox`), `PyJWT` is small, mature, permissively licensed (MIT — AGPL-3.0-compatible), and its JWK primitives provide exactly the key handling needed behind the explicit cache and single-rotation-refresh policy. `authlib` was considered and rejected for V1: it is a much larger framework (full OAuth client/server/provider stack) where Georg Media needs only JWKS-backed ID-token verification; the token-exchange HTTP calls are two simple `httpx` requests (already a dependency).
 - Verification requirements: RS256/ES256 only (reject `none` and HS* algorithms), `kid` present in the header, exact `iss` equality with the configured `issuer_url` (character-for-character — mis-slashed issuers are the most common OIDC deployment failure), `aud` equality with `client_id`, `exp`/`iat`/`nbf` enforced with ≤ 60 s clock-skew leeway (self-hosted clocks drift).
 - **JWKS cache:** fetched from the discovered `jwks_uri`, cached in-process with a 15-minute TTL, with a single forced refresh on unknown `kid` (key rotation) before failing. Never fetch JWKS per-token without cache.
 
@@ -73,23 +73,22 @@ Stamped only on real verified OIDC sign-ins: in the `/login/oidc/callback` handl
 - **Immutable `sub`** (the IdP's stable subject identifier, UUID or opaque string) is the actor identity. It is stored on the Georg `users` row (`external_id`, namespaced by issuer so the same `sub` from a different IdP cannot collide — reuse the existing `external_id` linkage pattern from WordPress SSO, keyed as `oidc:<issuer_url>:<sub>`).
 - **`name` and `email` claims** are used for display attribution (`display_name`, matching `CurrentUser.actor_name`) and notifications only — never for identity matching across issuers.
 - **Single-`org_id` pinning:** when `org_id` is configured (mandatory for the `Georg` preset and for Georg-hosted Media instances), every sign-in must present a token whose `org_id` claim (flat or namespaced `https://georg.org/claims/org_id`, both emitted per DEC-003) exactly equals the configured value. A cryptographically valid token from any other org is rejected with a plain "this account belongs to a different organization" error. When `org_id` is unset (custom IdP without org claims), this check is skipped — that is the church's own IdP and per-user access is the IdP's concern.
-- **Fail-closed role mapping:** the Georg Media role comes from the token's role claim (`org_role` / `https://georg.org/claims/org_role` for the Georg preset; a configurable-but-UI-simple claim name is out of scope for V1 — custom IdPs use a documented `georg_role` user attribute or the claim mapping below):
-  - `admin` → Georg `admin`; `reviewer`/`editor` → Georg `reviewer`; `viewer`/`member` → Georg `viewer`.
-  - A user whose token carries **no recognizable role is rejected at sign-in** — never defaulted upward, never silently granted `viewer` unless the IdP explicitly says so. Rejection message tells the user to ask their IdP administrator to assign a Georg role.
+- **Fail-closed role mapping:** the Georg Media role comes from the token's role claim (`org_role` / `https://georg.org/claims/org_role` for the Georg preset; custom IdPs use the documented fixed `georg_role` user attribute). V1 accepts only the exact values `admin`, `reviewer`, and `viewer`; aliases and configurable claim names are out of scope.
+  - A user whose token carries **no recognized role is rejected at sign-in** — never defaulted upward, never silently granted `viewer` unless the IdP explicitly says so. Rejection message tells the user to ask their IdP administrator to assign a Georg role.
   - Role changes at the IdP take effect on next sign-in; existing sessions keep their role for the bounded session TTL (below), matching the hourly role re-check philosophy of WordPress SSO without requiring a per-request IdP round-trip.
 - **At-least-one-admin safety:** sign-in rejection is per-user, but Guard 1 (§4) requires proof that at least one `admin`-roled account can sign in before OIDC can be enabled.
 
 #### Session, logout, and CSP
 
 - **Bounded session TTL:** OIDC-established sessions expire after **12 hours** (recorded in the session at login), after which the user signs in again. Local-password and break-glass sessions keep their existing semantics.
-- **RP-Initiated Logout:** when the IdP discovery document advertises `end_session_endpoint`, Georg sign-out redirects the browser there with `post_logout_redirect_uri` = Georg's `/login` and `id_token_hint` when available, ending the IdP session too (users expect "sign out" to mean something on shared machines). When the endpoint is absent, Georg sign-out is local-only and the UI says so on the sign-in management page.
+- **RP-Initiated Logout:** when the IdP discovery document advertises `end_session_endpoint`, Georg sign-out redirects the browser there with `post_logout_redirect_uri` = Georg's `/login` and `client_id`; `id_token_hint` is omitted in V1 because ID tokens are never persisted after validation, ending the IdP session too (users expect "sign out" to mean something on shared machines). When the endpoint is absent, Georg sign-out is local-only and the UI says so on the sign-in management page.
 - **Dynamic CSP `form-action` and redirects:** extend ADR 0005's dynamic-CSP middleware (memoized by the active auth configuration) so that when OIDC is enabled, `form-action` includes the IdP's authorization/logout **origin** derived from the cached discovery document, in addition to the WordPress origin when WordPress SSO is also enabled. When both are disabled, `form-action 'self'`.
 - **Exact redirect URI allowlisting:** the callback path is fixed at `/login/oidc/callback` and the post-logout path at `/login`; the UI displays both exact URLs for the operator to register at the IdP (the Georg `register_oidc_client.sh` tooling already enforces exact-URI allowlisting per `DEC-003` v2).
 
 #### Discovery
 
 - **Standard `.well-known/openid-configuration` discovery** for `Custom OIDC URL`: the operator pastes an issuer URL; Georg fetches `<issuer>/.well-known/openid-configuration` server-side and verifies the returned `issuer` matches character-for-character.
-- **`Georg` preset:** pre-fills the Georg Platform issuer URL pattern (`https://id.<georg-domain>` — the concrete hosted issuer is a deployment constant in `georg.toml`'s `[georg_platform]` section with a UI-overridable default; see Open Questions) and validates that discovery succeeds, `org_id` is configured, and the token endpoint requires PKCE S256. The preset is standalone-optional: a church can use any custom IdP or no OIDC at all; nothing in Georg Media requires the Georg Platform to function.
+- **`Georg` preset:** pre-fills the Georg Platform issuer URL pattern (`https://id.georg.church` — the concrete hosted issuer is the `GEORG_PLATFORM_OIDC_ISSUER` constant with a UI-overridable default) and validates that discovery succeeds, `org_id` is configured, and the token endpoint requires PKCE S256. The preset is standalone-optional: a church can use any custom IdP or no OIDC at all; nothing in Georg Media requires the Georg Platform to function.
 
 ### 3. Coexistence and precedence with WordPress SSO and local passwords
 
@@ -97,7 +96,7 @@ Georg Media has exactly one active configuration per sign-in *method*, and metho
 
 - **Local passwords** are the permanent foundation (`DEC-002` standalone-first): they are never removed, and break-glass (`georg auth local-admin-link`) always works regardless of SSO state.
 - **OIDC and WordPress SSO may both be enabled simultaneously.** Rationale: they serve different populations (e.g. staff in Google Workspace plus a legacy WordPress-linked volunteer base), and forbidding coexistence creates a migration cliff. When either or both are enabled:
-  - `/login` presents the enabled federated options as clearly labeled buttons ("Sign in with \<church/org name\>" for OIDC, "Sign in with WordPress" for WordPress) above a collapsed local username/password form. When both SSO methods are disabled, `/login` is the plain local form as today.
+  - `/login` presents the enabled federated options as clearly labeled buttons ("Sign in with Georg" for the Georg preset or "Sign in with SSO" for a custom IdP, and "Sign in with WordPress" for WordPress) above a collapsed local username/password form. When both SSO methods are disabled, `/login` is the plain local form as today.
   - `/admin/users` and `/account` rules follow the *union*: hidden/read-only only when an SSO method is enabled that manages those users (unchanged from ADR 0005 for WordPress; OIDC-linked accounts likewise have no local password unless one is set).
   - The hourly/adaptive WordPress role re-check (ADR 0005) applies only to WordPress-authenticated sessions; OIDC sessions rely on the 12-hour TTL.
 - **No implicit precedence or silent fallback:** a user is whoever the method they used says they are; account linkage is by the existing email-matching rules of `UserRepository.sync_external()` on first sign-in, exactly as with WordPress SSO.
@@ -115,7 +114,7 @@ Saving a version with `enabled = true` (via **Save** or **Restore**) requires pa
 4. **Client credential smoke check:** a token-endpoint probe with a deliberately-invalid authorization code must return `invalid_grant` (proving the `client_id`/`client_secret` and redirect URI are registered) rather than `invalid_client` (bad credentials — reject) or `unauthorized_client` (client not authorized for the code flow — reject). The distinction is exact because these IdP error codes are standardized.
 5. **Admin-presence attestation:** the saving admin must confirm — and the UI requires ticking — that at least one Georg-`admin`-roled account exists at the IdP, informed by the org's IdP directory. For the Georg preset with `org_id` set, when a Platform directory API token is available this becomes a real check against `GET /v1/orgs/{org_id}/members` (optional integration; otherwise attestation-only). This is necessarily weaker than ADR 0005's live admin enumeration because OIDC itself exposes no directory; the escape hatch is that Guard 1 step 4 plus the break-glass CLI (Guard 3) bound the risk.
 
-Because enabling OIDC signs out non-break-glass local sessions in favor of the federated flow only when the admin so chooses (see §3 — local login remains reachable), the blast radius of a misconfigured OIDC setup is far smaller than in ADR 0005; nevertheless the UI warns before enabling and names what will change.
+Because OIDC composes with local sign-in rather than replacing it (see §3 — local login remains reachable), the blast radius of a misconfigured OIDC setup is far smaller than in ADR 0005; nevertheless the UI warns before enabling and names what will change.
 
 #### Guard 2: Disabling requires another working sign-in path
 
@@ -184,13 +183,13 @@ Three small, independently deployable PRs:
 - Migrating WordPress SSO users to OIDC; both methods coexist indefinitely.
 - Changing `GEORG_SECRET_KEY` / `GEORG_SECRETS_KEY` management.
 
-## Open questions for Xan
+## Resolved decisions
 
-1. **Georg preset issuer configuration:** should the hosted Georg Platform issuer URL be a compile-time constant, a `[georg_platform]` TOML key, or fully entered by the operator even in "Georg" mode (making the preset just a validation profile)? The DEC-002 standalone-first posture suggests no hard-coded hosted dependency anywhere.
-2. **Custom-IdP role claim:** for non-Georg IdPs, is a documented fixed claim name (`georg_role`) acceptable, or does V1 need a UI-configurable claim-name field (more flexibility, more UI complexity and misconfiguration surface)?
-3. **Unified sign-in admin page:** merge `/admin/sign-in` into one "Sign-in methods" page covering WordPress SSO + OIDC + local state, or keep two separate sections/pages linked from `/admin/settings`?
-4. **WordPress+OIDC simultaneous enable:** confirmed desirable, or should enabling one offer to disable the other as a guided migration path?
-5. **Session TTL:** is 12 hours the right fixed bound for OIDC sessions, or should it be configurable per instance within a capped range?
+1. **Georg preset issuer configuration:** the Georg preset default is the compile-time constant `https://id.georg.church` (`GEORG_PLATFORM_OIDC_ISSUER`). It remains entirely optional and operator-overridable; a standalone deployment that disables OIDC has no runtime coupling to Georg Platform (`DEC-002`).
+2. **Custom-IdP role claim:** V1 uses the fixed `georg_role` claim (with Georg's standard role claim accepted for the Georg preset). Only the exact values `admin`, `reviewer`, and `viewer` are accepted; missing or unrecognized roles fail closed.
+3. **Unified sign-in admin page:** deferred to PR 3's UI design; PR 2 implements only the protocol/runtime and CLI surfaces.
+4. **WordPress+OIDC simultaneous enable:** confirmed. Both methods may be enabled at once, and local passwords remain the permanent break-glass/fallback foundation.
+5. **Session TTL:** fixed at 12 hours for V1, with no per-instance configurability.
 
 ## Consequences
 

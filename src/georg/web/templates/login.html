@@ -3,11 +3,26 @@
 {% block content %}
 <h1>Log in</h1>
 {% if error %}<p class="flash error" role="alert">{{ error }}</p>{% endif %}
-<form method="post" action="/login" class="stack narrow">
-  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-  <input type="hidden" name="next" value="{{ next }}">
-  <label>Username <input name="username" autocomplete="username" required autofocus></label>
-  <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
-  <button type="submit">Log in</button>
-</form>
+{% if oidc_enabled or wordpress_enabled %}
+<div class="stack narrow">
+  {% if oidc_enabled %}
+  <p><a class="button" href="/login/oidc{% if next %}?next={{ next|urlencode }}{% endif %}">{{ oidc_label }}</a></p>
+  {% endif %}
+  {% if wordpress_enabled %}
+  <p><a class="button" href="/login/wordpress{% if next %}?next={{ next|urlencode }}{% endif %}">Sign in with WordPress</a></p>
+  {% endif %}
+  <details>
+    <summary>Use a local password</summary>
+    {% endif %}
+    <form method="post" action="/login" class="stack narrow">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="next" value="{{ next }}">
+      <label>Username <input name="username" autocomplete="username" required autofocus></label>
+      <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+      <button type="submit">Log in</button>
+    </form>
+    {% if oidc_enabled or wordpress_enabled %}
+  </details>
+</div>
+{% endif %}
 {% endblock %}

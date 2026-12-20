@@ -720,24 +720,90 @@ def _auth_disable_wordpress(args: argparse.Namespace) -> int:
     return 0
 
 
+def _auth_disable_oidc(args: argparse.Namespace) -> int:
+    """Break-glass CLI: disable OIDC sign-in in the database, live for web."""
+    from georg.core.errors import ConfigError
+    from georg.db.models import OidcAuthVersion
+    from georg.db.oidc_auth_store import OidcAuthRepository
+    from georg.db.repositories import AuditRepository, UserRepository
+    from georg.db.wordpress_auth_store import WordPressAuthRepository
+
+    config, engine = _open(args)
+    sessions = _seeded_sessions(config, engine)
+    with sessions.begin() as session:
+        auth_repo = OidcAuthRepository(session)
+        current = auth_repo.current_version()
+        local_admins = UserRepository(session).active_local_admin_count()
+        wordpress = WordPressAuthRepository(session).current_version()
+        wordpress_working = bool(wordpress and wordpress.enabled and wordpress.last_worked_at)
+
+        def copy_current(*, preserve_secrets: bool = True) -> OidcAuthVersion:
+            return auth_repo.save(
+                enabled=False,
+                provider=current.provider if current else None,
+                issuer_url=current.issuer_url if current else None,
+                client_id=current.client_id if current else None,
+                client_secret_ref=current.client_secret_ref if current else None,
+                org_id=current.org_id if current else None,
+                source="cli",
+                created_by=None,
+                preserve_secrets=preserve_secrets,
+            )
+
+        try:
+            version = copy_current()
+        except ConfigError:
+            print(
+                "warning: stored OIDC client secret could not be decrypted; "
+                "disabling anyway without carrying it forward",
+                file=sys.stderr,
+            )
+            version = copy_current(preserve_secrets=False)
+        AuditRepository(session).add(
+            None,
+            "oidc_auth.disable",
+            version.issuer_url,
+            {"version": version.number, "via": "cli"},
+        )
+    print(f"OIDC sign-in disabled (version {version.number})")
+    if local_admins == 0 and not wordpress_working:
+        print(
+            "warning: no other working sign-in path is configured; run "
+            "`georg user add <username> --role admin` or "
+            "`georg auth local-admin-link <username>` before signing in",
+            file=sys.stderr,
+        )
+    return 0
+
+
 def _auth_status(args: argparse.Namespace) -> int:
-    """Print the DB-backed WordPress sign-in state without exposing secrets."""
+    """Print DB-backed sign-in states without exposing secrets."""
+    from georg.db.oidc_auth_store import OidcAuthRepository
     from georg.db.repositories import UserRepository
     from georg.db.wordpress_auth_store import WordPressAuthRepository
 
     config, engine = _open(args)
     sessions = _seeded_sessions(config, engine)
     with sessions() as session:
-        repo = WordPressAuthRepository(session)
-        current = repo.current_version()
+        wp_repo = WordPressAuthRepository(session)
+        wp = wp_repo.current_version()
+        oidc_repo = OidcAuthRepository(session)
+        oidc = oidc_repo.current_version()
         local_admins = UserRepository(session).active_local_admin_count()
-    enabled = bool(current and current.enabled)
-    print(f"wordpress sign-in: {'enabled' if enabled else 'disabled'}")
-    print(f"site_url: {current.site_url if current and current.site_url else '-'}")
-    print(f"key_id: {current.key_id if current and current.key_id else '-'}")
-    print(f"version: {current.number if current else '-'}")
-    last = current.last_worked_at.isoformat() if current and current.last_worked_at else "never"
-    print(f"last_worked_at: {last}")
+    print(f"wordpress sign-in: {'enabled' if wp and wp.enabled else 'disabled'}")
+    print(f"site_url: {wp.site_url if wp and wp.site_url else '-'}")
+    print(f"key_id: {wp.key_id if wp and wp.key_id else '-'}")
+    print(f"version: {wp.number if wp else '-'}")
+    wp_last = wp.last_worked_at.isoformat() if wp and wp.last_worked_at else "never"
+    print(f"last_worked_at: {wp_last}")
+    print(f"oidc sign-in: {'enabled' if oidc and oidc.enabled else 'disabled'}")
+    print(f"provider: {oidc.provider if oidc and oidc.provider else '-'}")
+    print(f"issuer: {oidc.issuer_url if oidc and oidc.issuer_url else '-'}")
+    print(f"client_id: {oidc.client_id if oidc and oidc.client_id else '-'}")
+    print(f"org_id: {oidc.org_id if oidc and oidc.org_id else '-'}")
+    print(f"oidc version: {oidc.number if oidc else '-'}")
+    oidc_last = oidc.last_worked_at.isoformat() if oidc and oidc.last_worked_at else "never"
+    print(f"oidc last_worked_at: {oidc_last}")
     print(f"local password-capable admins: {local_admins}")
     return 0
 
@@ -918,8 +984,15 @@ def build_parser() -> argparse.ArgumentParser:
     disable.add_argument("--config", type=Path, default=None)
     disable.set_defaults(handler=_auth_disable_wordpress)
 
+    disable_oidc = auth_commands.add_parser(
+        "disable-oidc",
+        help="disable OIDC sign-in immediately (break-glass recovery)",
+    )
+    disable_oidc.add_argument("--config", type=Path, default=None)
+    disable_oidc.set_defaults(handler=_auth_disable_oidc)
+
     status = auth_commands.add_parser(
-        "status", help="print WordPress sign-in state without exposing secrets"
+        "status", help="print WordPress and OIDC sign-in state without exposing secrets"
     )
     status.add_argument("--config", type=Path, default=None)
     status.set_defaults(handler=_auth_status)

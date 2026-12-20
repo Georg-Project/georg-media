@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from georg.core.errors import ConfigError
 
 SECRET_PREFIX = "env:"
+GEORG_PLATFORM_OIDC_ISSUER: Final = "https://id.georg.church"
 MP3_SAMPLE_RATES: Final = frozenset({8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000})
 
 
@@ -184,6 +185,8 @@ class OidcAuthConfig(_Section):
             scheme = self.issuer_url.split(":", 1)[0].lower()
             if scheme != "https":
                 raise ValueError("issuer_url must be https://")
+        if self.provider == "georg" and not self.org_id:
+            raise ValueError("Georg Platform OIDC sign-in requires org_id")
         return self
 
 

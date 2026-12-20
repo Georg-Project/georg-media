@@ -14,6 +14,7 @@ from typing import Annotated, Any, Final
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import httpx
 import idna
 from fastapi import Depends, FastAPI, Form, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, RedirectResponse
@@ -29,11 +30,13 @@ from starlette.responses import Response
 from georg import __version__
 from georg.core.config import GeorgConfig, OutputConfig
 from georg.core.errors import ConfigError
+from georg.core.secrets import DB_SECRET_PLACEHOLDER, oidc_auth_db_secret_ref
 from georg.core.settings import replace_config
 from georg.core.types import ServiceBoundaries
 from georg.db.engine import session_factory
 from georg.db.models import USER_ROLES, Artifact, Publication, SermonRevision, Service
 from georg.db.module_store import load_effective_config_if_changed, make_secret_resolver
+from georg.db.oidc_auth_store import OidcAuthRepository
 from georg.db.repositories import (
     ActivityRepository,
     ArtifactRepository,
@@ -77,6 +80,23 @@ from georg.web.forms import (
     format_hms,
     format_tenths,
     parse_edit,
+)
+from georg.web.oidc_auth import (
+    OIDC_AUTH_METHOD_KEY,
+    OIDC_SESSION_DISPLAY_NAME,
+    OIDC_SESSION_EXPIRES_AT,
+    OIDC_SESSION_ISSUER,
+    OIDC_SESSION_METHOD,
+    OIDC_SESSION_SUBJECT,
+    OIDC_SESSION_TTL_SECONDS,
+    OIDC_STATE_COOKIE,
+    OidcError,
+    OidcProtocol,
+    OidcState,
+    end_session_url,
+    new_pkce_verifier,
+    pack_state,
+    unpack_state,
 )
 from georg.web.wordpress_auth import (
     AUTH_CHECKED,
@@ -190,6 +210,7 @@ def create_app(
     queue: JobQueue | None = None,
     source_url: str | None = None,
     activity: ActivityMarker | None = None,
+    oidc_transport: httpx.BaseTransport | None = None,
 ) -> FastAPI:
     """Build the review UI. The session secret defaults to `$GEORG_SECRET_KEY`."""
     secret_key = secret_key or os.environ.get(SECRET_ENV)
@@ -230,7 +251,8 @@ def create_app(
 
     current_fingerprint: str | None = None
     config_reload_lock = threading.Lock()
-    csp_cache: tuple[bool, str | None] | None = None
+    oidc_protocol = OidcProtocol(oidc_transport)
+    csp_cache: tuple[bool, str | None, bool, str | None, str | None, int | None] | None = None
     csp_headers: dict[str, str] = {}
 
     def reload_runtime_config(*, force: bool = False) -> None:
@@ -252,12 +274,43 @@ def create_app(
     def current_security_headers() -> dict[str, str]:
         nonlocal csp_cache, csp_headers
         auth = config.wordpress_auth
-        state = (bool(auth and auth.enabled), auth.site_url if auth else None)
+        oidc = config.oidc_auth
+        state = (
+            bool(auth and auth.enabled),
+            auth.site_url if auth else None,
+            bool(oidc and oidc.enabled),
+            oidc.issuer_url if oidc else None,
+            oidc.client_id if oidc else None,
+            oidc.version_id if oidc else None,
+        )
         if state != csp_cache:
             csp_cache = state
             csp_headers = dict(_SECURITY_HEADERS)
-            origin = _csp_origin(state[1]) if state[0] and state[1] is not None else None
-            form_action = "form-action 'self'" + (f" {origin}" if origin else "")
+            origins: list[str] = []
+            if state[0] and state[1] is not None:
+                wordpress_origin = _csp_origin(state[1])
+                if wordpress_origin:
+                    origins.append(wordpress_origin)
+            if state[2] and state[3] is not None:
+                oidc_origins: list[str] = []
+                try:
+                    document = oidc_protocol.discovery(state[3])
+                    for endpoint in (
+                        document.authorization_endpoint,
+                        document.end_session_endpoint,
+                    ):
+                        if endpoint is not None:
+                            origin = _csp_origin(endpoint)
+                            if origin and origin not in oidc_origins:
+                                oidc_origins.append(origin)
+                except OidcError:
+                    issuer_origin = _csp_origin(state[3])
+                    if issuer_origin:
+                        oidc_origins.append(issuer_origin)
+                for origin in oidc_origins:
+                    if origin not in origins:
+                        origins.append(origin)
+            form_action = "form-action 'self'" + "".join(f" {origin}" for origin in origins)
             csp_headers["Content-Security-Policy"] = csp_headers["Content-Security-Policy"].replace(
                 "form-action 'self'", form_action
             )
@@ -378,25 +431,45 @@ def create_app(
         if user.disabled_at is not None:
             request.session.clear()
             raise LoginRequired
-        # In WordPress mode only assertion-linked accounts (and break-glass
-        # sessions) authorize anything: a password session from before the mode
-        # was enabled does not.
         wordpress_enabled = config.wordpress_auth is not None and config.wordpress_auth.enabled
-        if wordpress_enabled and not request.session.get(SESSION_BREAK_GLASS):
-            assert config.wordpress_auth is not None
-            wordpress_session = isinstance(request.session.get(AUTH_WP_USER), int)
-            same_site = request.session.get(AUTH_SITE) == config.wordpress_auth.site_url
-            if user.external_id is None or not wordpress_session or not same_site:
+        wordpress_session = isinstance(request.session.get(AUTH_WP_USER), int)
+        if wordpress_session:
+            same_site = (
+                wordpress_enabled
+                and config.wordpress_auth is not None
+                and request.session.get(AUTH_SITE) == config.wordpress_auth.site_url
+                and user.external_id is not None
+            )
+            if not same_site:
                 request.session.clear()
                 raise LoginRequired
-        if not wordpress_enabled and isinstance(request.session.get(AUTH_WP_USER), int):
-            request.session.clear()
-            raise LoginRequired
-        checked_role = refresh_wordpress_role(request, session, user_id)
+        oidc_session = request.session.get(OIDC_AUTH_METHOD_KEY) == OIDC_SESSION_METHOD
+        if oidc_session:
+            oidc = config.oidc_auth
+            expires_at = request.session.get(OIDC_SESSION_EXPIRES_AT)
+            same_issuer = (
+                oidc is not None
+                and oidc.enabled
+                and request.session.get(OIDC_SESSION_ISSUER) == oidc.issuer_url
+            )
+            if not isinstance(expires_at, int) or expires_at <= int(time.time()) or not same_issuer:
+                request.session.clear()
+                raise LoginRequired
+        checked_role = (
+            refresh_wordpress_role(request, session, user_id) if wordpress_session else None
+        )
         if checked_role == "none":
             raise LoginRequired
         role = checked_role or user.role
+        if oidc_session:
+            session_role = request.session.get(AUTH_ROLE)
+            if not isinstance(session_role, str) or session_role not in USER_ROLES:
+                request.session.clear()
+                raise LoginRequired
+            role = session_role
         display_name = request.session.get(AUTH_DISPLAY_NAME)
+        if not isinstance(display_name, str):
+            display_name = request.session.get(OIDC_SESSION_DISPLAY_NAME)
         return CurrentUser(
             user.id,
             user.username,
@@ -489,11 +562,29 @@ def create_app(
             sign_in_url(auth.site_url, state=state, return_url=return_url, key_id=auth.key_id)
         )
 
+    def login_context(next: str | None, error: str | None = None) -> dict[str, Any]:
+        oidc = config.oidc_auth
+        oidc_enabled = oidc is not None and oidc.enabled
+        return {
+            "next": safe_next(next),
+            "error": error,
+            "wordpress_enabled": config.wordpress_auth is not None
+            and config.wordpress_auth.enabled,
+            "oidc_enabled": oidc_enabled,
+            "oidc_label": "Sign in with Georg"
+            if oidc_enabled and oidc is not None and oidc.provider == "georg"
+            else "Sign in with SSO",
+        }
+
     @app.get("/login", response_class=HTMLResponse)
     def login_form(request: Request, next: str | None = None) -> Response:
-        if config.wordpress_auth is not None and config.wordpress_auth.enabled:
-            return wordpress_login_redirect(request, next)
-        return render(request, "login.html", {"next": safe_next(next), "error": None})
+        return render(request, "login.html", login_context(next))
+
+    @app.get("/login/wordpress")
+    def wordpress_login_start(request: Request, next: str | None = None) -> Response:
+        if config.wordpress_auth is None or not config.wordpress_auth.enabled:
+            return PlainTextResponse("WordPress sign-in is not configured.", status_code=400)
+        return wordpress_login_redirect(request, next)
 
     @app.get("/login/callback", response_class=HTMLResponse)
     def wordpress_login_callback(request: Request, assertion: str | None = None) -> Response:
@@ -573,6 +664,164 @@ def create_app(
         except ValueError as exc:
             return PlainTextResponse(str(exc), status_code=400)
 
+    def _oidc_failure(message: str, status_code: int = 400) -> PlainTextResponse:
+        response = PlainTextResponse(message, status_code=status_code)
+        response.delete_cookie(OIDC_STATE_COOKIE, path="/")
+        return response
+
+    @app.get("/login/oidc")
+    def oidc_login_start(request: Request, next: str | None = None) -> Response:
+        auth = config.oidc_auth
+        if auth is None or not auth.enabled or auth.issuer_url is None or auth.client_id is None:
+            return PlainTextResponse("OIDC sign-in is not configured.", status_code=400)
+        try:
+            document = oidc_protocol.discovery(auth.issuer_url)
+        except OidcError as exc:
+            return PlainTextResponse(str(exc), status_code=502)
+        base = config.review.base_url or str(request.base_url).rstrip("/")
+        redirect_uri = base.rstrip("/") + "/login/oidc/callback"
+        value = OidcState(
+            state=new_state(),
+            nonce=new_state(),
+            code_verifier=new_pkce_verifier(),
+            version_id=auth.version_id,
+            next=safe_next(next),
+        )
+        location = oidc_protocol.authorization_url(
+            document,
+            client_id=auth.client_id,
+            redirect_uri=redirect_uri,
+            state=value.state,
+            nonce=value.nonce,
+            verifier=value.code_verifier,
+        )
+        response = _redirect(location)
+        response.set_cookie(
+            OIDC_STATE_COOKIE,
+            pack_state(secret_key, value),
+            max_age=600,
+            httponly=True,
+            secure=https_only,
+            samesite="lax",
+            path="/",
+        )
+        return response
+
+    @app.get("/login/oidc/callback", response_class=HTMLResponse)
+    def oidc_login_callback(
+        request: Request,
+        code: str | None = None,
+        state: str | None = None,
+        error: str | None = None,
+    ) -> Response:
+        auth = config.oidc_auth
+        if auth is None or not auth.enabled or auth.issuer_url is None or auth.client_id is None:
+            return _oidc_failure("OIDC sign-in is not configured.")
+        packed = request.cookies.get(OIDC_STATE_COOKIE)
+        if packed is None:
+            return _oidc_failure("Sign-in attempt is invalid or has already been used; try again.")
+        try:
+            attempt = unpack_state(secret_key, packed)
+            if error is not None:
+                raise OidcError("The identity provider refused sign-in")
+            if (
+                not isinstance(state, str)
+                or not hmac.compare_digest(state, attempt.state)
+                or not code
+            ):
+                raise OidcError("Sign-in state does not match this browser; try again.")
+            if attempt.version_id is None:
+                raise OidcError("Sign-in attempt is invalid; try again.")
+            with readers() as pinned_session:
+                pinned = OidcAuthRepository(pinned_session).get_version(attempt.version_id)
+            if pinned.issuer_url is None or pinned.client_id is None:
+                raise OidcError("The OIDC configuration that started sign-in is incomplete")
+            issuer_url = pinned.issuer_url
+            client_id = pinned.client_id
+            client_secret_ref = (
+                oidc_auth_db_secret_ref(pinned.id)
+                if pinned.client_secret_ref == DB_SECRET_PLACEHOLDER
+                else pinned.client_secret_ref
+            )
+            org_id = pinned.org_id
+            provider: str | None = pinned.provider
+            if provider == "georg" and org_id is None:
+                raise OidcError("Georg Platform sign-in requires a pinned organization")
+            document = oidc_protocol.discovery(issuer_url)
+            base = config.review.base_url or str(request.base_url).rstrip("/")
+            redirect_uri = base.rstrip("/") + "/login/oidc/callback"
+            secret = (
+                make_secret_resolver(readers)(client_secret_ref)
+                if client_secret_ref is not None
+                else None
+            )
+            tokens = oidc_protocol.exchange_code(
+                document,
+                client_id=client_id,
+                client_secret=secret,
+                redirect_uri=redirect_uri,
+                code=code,
+                verifier=attempt.code_verifier,
+            )
+            id_token = tokens.get("id_token")
+            if not isinstance(id_token, str) or not id_token:
+                raise OidcError("OIDC token response did not include an ID token")
+            identity = oidc_protocol.validate_id_token(
+                document,
+                id_token,
+                issuer_url=issuer_url,
+                client_id=client_id,
+                nonce=attempt.nonce,
+                org_id=org_id,
+                provider=provider,
+            )
+            with sessions.begin() as writer:
+                repo = UserRepository(writer)
+                existing = repo.by_external_id(identity.external_id)
+                if existing is None and identity.email:
+                    candidate = repo.by_email(identity.email)
+                    if candidate is not None and candidate.external_id is None:
+                        existing = candidate
+                if existing is not None and existing.disabled_at is not None:
+                    raise _AccountDisabled
+                local = repo.sync_external(
+                    identity.external_id,
+                    identity.username,
+                    identity.role,
+                    display_name=identity.display_name,
+                    email=identity.email,
+                )
+                OidcAuthRepository(writer).stamp_worked(attempt.version_id)
+                AuditRepository(writer).add(
+                    local.id,
+                    "auth.oidc_sign_in",
+                    issuer_url,
+                    {
+                        "sub": identity.subject,
+                        "version_id": attempt.version_id,
+                        "org_id": identity.org_id,
+                    },
+                )
+                user_id = local.id
+        except _AccountDisabled:
+            return _oidc_failure("This Georg account is disabled.", status_code=403)
+        except (OidcError, ConfigError) as exc:
+            message = str(exc)
+            status = 403 if "role" in message or "organization" in message else 400
+            return _oidc_failure(message, status_code=status)
+        except Exception:
+            return _oidc_failure("OIDC sign-in failed; try again.")
+        log_in(request, user_id)
+        request.session[OIDC_AUTH_METHOD_KEY] = OIDC_SESSION_METHOD
+        request.session[AUTH_ROLE] = identity.role
+        request.session[OIDC_SESSION_EXPIRES_AT] = int(time.time()) + OIDC_SESSION_TTL_SECONDS
+        request.session[OIDC_SESSION_DISPLAY_NAME] = identity.display_name
+        request.session[OIDC_SESSION_ISSUER] = issuer_url
+        request.session[OIDC_SESSION_SUBJECT] = identity.subject
+        response = _redirect(safe_next(attempt.next))
+        response.delete_cookie(OIDC_STATE_COOKIE, path="/")
+        return response
+
     @app.post("/login", response_class=HTMLResponse)
     def login(
         request: Request,
@@ -581,14 +830,12 @@ def create_app(
         password: Annotated[str, Form()],
         next: Annotated[str, Form()] = "/",
     ) -> Response:
-        if config.wordpress_auth is not None and config.wordpress_auth.enabled:
-            return wordpress_login_redirect(request, next)
         user = UserRepository(session).by_username(username.strip())
         if not verify_password(user.password_hash if user else None, password) or user is None:
-            context = {"next": safe_next(next), "error": "Wrong username or password."}
+            context = login_context(next, "Wrong username or password.")
             return render(request, "login.html", context, status_code=401)
         if user.disabled_at is not None:
-            context = {"next": safe_next(next), "error": "This account is disabled."}
+            context = login_context(next, "This account is disabled.")
             return render(request, "login.html", context, status_code=403)
         user_id = user.id
         with sessions.begin() as writer:
@@ -627,10 +874,11 @@ def create_app(
     def logout(request: Request) -> Response:
         auth = config.wordpress_auth
         wp_user_id = request.session.get(AUTH_WP_USER)
+        was_oidc = request.session.get(OIDC_AUTH_METHOD_KEY) == OIDC_SESSION_METHOD
         break_glass = bool(request.session.get(SESSION_BREAK_GLASS))
+        base = config.review.base_url or str(request.base_url).rstrip("/")
         request.session.clear()
         if auth is not None and auth.enabled and isinstance(wp_user_id, int) and not break_glass:
-            base = config.review.base_url or str(request.base_url).rstrip("/")
             return _redirect(
                 sign_out_url(
                     auth.site_url,
@@ -640,10 +888,30 @@ def create_app(
                     wp_user_id=wp_user_id,
                 )
             )
+        oidc = config.oidc_auth
+        if (
+            was_oidc
+            and not break_glass
+            and oidc is not None
+            and oidc.enabled
+            and oidc.issuer_url is not None
+            and oidc.client_id is not None
+        ):
+            try:
+                document = oidc_protocol.discovery(oidc.issuer_url)
+                target = end_session_url(
+                    document,
+                    client_id=oidc.client_id,
+                    post_logout_redirect_uri=base.rstrip("/") + "/login",
+                )
+            except OidcError:
+                target = None
+            if target is not None:
+                return _redirect(target)
         return render(
             request,
             "logout.html",
-            {"website_url": auth.site_url if auth else None, "combined": False},
+            {"website_url": auth.site_url if auth and not was_oidc else None, "combined": False},
         )
 
     @app.get("/logged-out", response_class=HTMLResponse)

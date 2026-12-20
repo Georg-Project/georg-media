@@ -185,7 +185,7 @@ def client(engine: Engine, tmp_path: Path) -> Iterator[TestClient]:
 
 
 def _state(client: TestClient) -> str:
-    response = client.get("/login", follow_redirects=False)
+    response = client.get("/login/wordpress", follow_redirects=False)
     assert response.status_code == 303
     location = response.headers["location"]
     assert location.startswith("https://www.example.org/wp-admin/admin-post.php")
@@ -201,20 +201,33 @@ def _callback(client: TestClient, state: str, **changes: object) -> object:
     return client.get(f"/login/callback?assertion={assertion}", follow_redirects=False)
 
 
-def test_login_redirects_to_wordpress(client: TestClient) -> None:
+def test_login_offers_wordpress_and_local_password(client: TestClient) -> None:
     response = client.get("/login", follow_redirects=False)
-    assert response.status_code == 303
-    assert "georg_sign_in" in response.headers["location"]
+    assert response.status_code == 200
+    assert 'href="/login/wordpress' in response.text
+    assert "Use a local password" in response.text
+    redirect = client.get("/login/wordpress", follow_redirects=False)
+    assert redirect.status_code == 303
+    assert "georg_sign_in" in redirect.headers["location"]
 
 
-def test_password_login_is_disabled(client: TestClient) -> None:
+def test_password_login_remains_break_glass_fallback(client: TestClient) -> None:
+    page = client.get("/login")
+    token = re.search(r'name="csrf_token" value="([^"]+)"', page.text)
+    assert token
     response = client.post(
-        "/login", data={"username": "legacy", "password": PASSWORD}, follow_redirects=False
+        "/login",
+        data={
+            "csrf_token": token.group(1),
+            "username": "legacy",
+            "password": PASSWORD,
+            "next": "/",
+        },
+        follow_redirects=False,
     )
-    assert response.status_code in {303, 403}
-    if response.status_code == 303:
-        assert "georg_sign_in" in response.headers["location"]
-    assert client.get("/", follow_redirects=False).status_code == 303
+    assert response.status_code == 303
+    assert response.headers["location"] == "/"
+    assert client.get("/", follow_redirects=False).status_code == 200
 
 
 def test_callback_logs_in_and_links_by_email(client: TestClient, engine: Engine) -> None:
@@ -714,7 +727,7 @@ def test_cli_disable_wordpress_takes_effect_live_and_status_hides_keys(
     try:
         app = create_app(config, engine, secret_key="test-secret")
         with TestClient(app) as test_client:
-            response = test_client.get("/login", follow_redirects=False)
+            response = test_client.get("/login/wordpress", follow_redirects=False)
             assert response.status_code == 303
             assert (
                 "form-action 'self' https://www.example.org"

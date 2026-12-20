@@ -516,3 +516,17 @@ def test_export_scrubs_oidc_auth_and_import_warns(
     assert any("client secret was scrubbed" in message for message in messages)
     assert any("georg auth local-admin-link" in message for message in messages)
     assert any("georg auth disable-oidc" in message for message in messages)
+
+
+def test_georg_provider_requires_pinned_org_id() -> None:
+    import pydantic
+
+    with pytest.raises(pydantic.ValidationError, match="requires org_id"):
+        OidcAuthConfig.model_validate(
+            {
+                "enabled": True,
+                "provider": "georg",
+                "issuer_url": "https://id.georg.church",
+                "client_id": "georg-media",
+            }
+        )
