@@ -883,3 +883,26 @@ def test_probe_sends_registered_redirect_uri() -> None:
     )
     assert result.ok
     assert seen == ["https://georg.example.org/login/oidc/callback"]
+
+
+def test_verify_malformed_endpoint_url_rejected_not_crash() -> None:
+    endpoints = {
+        "authorization_endpoint": ISSUER + "/authorize",
+        "token_endpoint": ISSUER + "/token",
+        "jwks_uri": ISSUER + "/jwks",
+    }
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/.well-known/openid-configuration"):
+            return httpx.Response(200, json={
+                "issuer": ISSUER,
+                **endpoints,
+                "end_session_endpoint": "https://[::1/logout",
+                "code_challenge_methods_supported": ["S256"],
+            })
+        return httpx.Response(404)
+
+    result = check(handle)
+    assert not result.ok
+    assert "end_session_endpoint is not a valid URL" in result.message

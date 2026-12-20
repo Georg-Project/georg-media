@@ -74,7 +74,13 @@ def _https_endpoints(document: dict[str, Any], names: tuple[str, ...]) -> list[s
         value = document.get(name)
         if not isinstance(value, str) or not value:
             missing.append(f"{name} is missing")
-        elif urlsplit(value).scheme != "https":
+            continue
+        try:
+            scheme = urlsplit(value).scheme
+        except ValueError:
+            missing.append(f"{name} is not a valid URL")
+            continue
+        if scheme != "https":
             missing.append(f"{name} is not https")
     return missing
 
