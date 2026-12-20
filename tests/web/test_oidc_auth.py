@@ -867,6 +867,7 @@ def test_cli_disable_oidc_works_when_saved_georg_config_is_invalid(
                 org_id=None,
                 source="ui",
             )
+        assert main(["auth", "status"]) == 0
         assert main(["auth", "disable-oidc"]) == 0
         with session_factory(engine).begin() as session:
             current = OidcAuthRepository(session).current_version()

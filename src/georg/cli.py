@@ -798,7 +798,7 @@ def _auth_status(args: argparse.Namespace) -> int:
     from georg.db.wordpress_auth_store import WordPressAuthRepository
 
     config, engine = _open(args)
-    sessions = _seeded_sessions(config, engine)
+    sessions = _breakglass_oidc_sessions(config, engine)
     with sessions() as session:
         wp_repo = WordPressAuthRepository(session)
         wp = wp_repo.current_version()
