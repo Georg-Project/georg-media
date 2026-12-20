@@ -271,7 +271,11 @@ def test_redirect_resources_when_set(template: dict[str, Any]) -> None:
     assert properties["FunctionConfig"]["Runtime"] == "cloudfront-js-2.0"
     assert "302" in properties["FunctionConfig"]["Comment"]
     assert properties["AutoPublish"] is True
-    assert properties["Name"] == {"Fn::Sub": "${AWS::StackName}-redirect-from-hostname"}
+    name = properties["Name"]["Fn::Join"]
+    assert name[0] == ""
+    assert name[1][0] == "georg-redirect-"
+    assert len(name[1][0]) + 36 <= 64
+    assert name[1][1] == {"Fn::Select": [2, {"Fn::Split": ["/", {"Ref": "AWS::StackId"}]}]}
 
     aliases = template["Resources"]["Distribution"]["Properties"]["DistributionConfig"]["Aliases"][
         "Fn::If"

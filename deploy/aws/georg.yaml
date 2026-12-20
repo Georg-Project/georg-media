@@ -751,7 +751,13 @@ Resources:
     Type: AWS::CloudFront::Function
     Condition: HasRedirectFromHostname
     Properties:
-      Name: !Sub ${AWS::StackName}-redirect-from-hostname
+      # 51 characters: fixed prefix plus the stack id's persistent UUID. The
+      # 64-character CloudFront Function name limit rules out using the full
+      # stack name (valid stack names can be much longer).
+      Name: !Join
+        - ""
+        - - "georg-redirect-"
+          - !Select [2, !Split ["/", !Ref AWS::StackId]]
       AutoPublish: true
       FunctionConfig:
         Runtime: cloudfront-js-2.0
