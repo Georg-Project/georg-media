@@ -530,3 +530,15 @@ def test_georg_provider_requires_pinned_org_id() -> None:
                 "client_id": "georg-media",
             }
         )
+
+
+def test_disabled_georg_provider_may_save_org_id_later() -> None:
+    config = OidcAuthConfig.model_validate(
+        {
+            "enabled": False,
+            "provider": "georg",
+            "issuer_url": "https://id.georg.church",
+            "client_id": "georg-media",
+        }
+    )
+    assert config.org_id is None

@@ -185,7 +185,7 @@ class OidcAuthConfig(_Section):
             scheme = self.issuer_url.split(":", 1)[0].lower()
             if scheme != "https":
                 raise ValueError("issuer_url must be https://")
-        if self.provider == "georg" and not self.org_id:
+        if self.enabled and self.provider == "georg" and not self.org_id:
             raise ValueError("Georg Platform OIDC sign-in requires org_id")
         return self
 
