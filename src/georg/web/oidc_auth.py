@@ -26,9 +26,9 @@ OIDC_STATE_TTL_SECONDS: Final = 10 * 60
 JWKS_TTL_SECONDS: Final = 15 * 60
 DISCOVERY_TTL_SECONDS: Final = 15 * 60
 ALLOWED_ALGORITHMS: Final = ("RS256", "ES256")
-GEORG_ROLE_CLAIMS: Final = ("org_role", "https://georg.org/claims/org_role", "georg_role")
+GEORG_ROLE_CLAIMS: Final = ("org_role", "https://georg.church/claims/org_role", "georg_role")
 CUSTOM_ROLE_CLAIMS: Final = ("georg_role",)
-ORG_CLAIMS: Final = ("org_id", "https://georg.org/claims/org_id")
+ORG_CLAIMS: Final = ("org_id", "https://georg.church/claims/org_id")
 ACCEPTED_ROLES: Final = frozenset({"admin", "reviewer", "viewer"})
 
 

@@ -874,3 +874,27 @@ def test_cli_disable_oidc_works_when_saved_georg_config_is_invalid(
             assert current is not None and not current.enabled
     finally:
         engine.dispose()
+
+
+def test_georg_namespaced_claims_use_canonical_domain(fake: FakeIdP) -> None:
+    protocol = OidcProtocol(fake.transport)
+    document = protocol.discovery(ISSUER)
+    token = fake.id_token(
+        georg_role=None,
+        org_id=None,
+        **{
+            "https://georg.church/claims/org_role": "reviewer",
+            "https://georg.church/claims/org_id": "org-1",
+        },
+    )
+    identity = protocol.validate_id_token(
+        document,
+        token,
+        issuer_url=ISSUER,
+        client_id=CLIENT_ID,
+        nonce=fake.nonce,
+        org_id="org-1",
+        provider="georg",
+    )
+    assert identity.role == "reviewer"
+    assert identity.org_id == "org-1"
