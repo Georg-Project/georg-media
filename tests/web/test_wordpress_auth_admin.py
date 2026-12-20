@@ -37,6 +37,7 @@ def bridge_handler(
     users_body: Any = None,
     signin_status: int = 302,
     version: str | None = "0.7.0",
+    readiness: dict[str, Any] | None = None,
     timeout: bool = False,
 ) -> Any:
     if users_body is None:
@@ -47,7 +48,10 @@ def bridge_handler(
         if path.endswith("/wp-json/georg/v1/users"):
             if timeout:
                 raise httpx.ConnectTimeout("timed out", request=request)
-            return httpx.Response(users_status, json=users_body)
+            body = dict(users_body) if isinstance(users_body, dict) else users_body
+            if readiness and isinstance(body, dict):
+                body.update(readiness)
+            return httpx.Response(users_status, json=body)
         if "/wp-json/georg/v1/sermons/" in path:
             body: dict[str, Any] = {"code": "georg_not_found"}
             if version is not None:
@@ -71,6 +75,7 @@ def factory_for(handler: Any) -> Any:
 
 
 def handshake(handler: Any, **kwargs: Any) -> Any:
+    kwargs.setdefault("georg_base_url", "https://georg.example.org")
     return verify_handshake(
         SITE,
         "test-key",
@@ -141,6 +146,74 @@ def test_handshake_version_advisory() -> None:
     assert result.ok
     assert result.warning is not None and "0.6.0" in result.warning
     assert result.bridge_version == "0.5.2"
+
+
+def test_handshake_bridge_07_without_georg_url_passes() -> None:
+    result = handshake(bridge_handler(version="0.7.0"))
+    assert result.ok
+    assert result.bridge_version == "0.7.0"
+
+
+@pytest.mark.parametrize(
+    "georg_url",
+    [
+        "https://georg.example.org",
+        "https://georg.example.org/",
+        "HTTPS://GEORG.EXAMPLE.ORG/",
+    ],
+)
+def test_handshake_bridge_08_matching_georg_url_passes(georg_url: str) -> None:
+    result = handshake(
+        bridge_handler(version="0.8.0", readiness={"version": "0.8.0", "georg_url": georg_url})
+    )
+    assert result.ok
+    assert result.bridge_version == "0.8.0"
+
+
+def test_handshake_bridge_08_mismatched_georg_url_fails() -> None:
+    result = handshake(
+        bridge_handler(
+            version="0.8.0",
+            readiness={"version": "0.8.0", "georg_url": "https://other.example.org"},
+        )
+    )
+    assert not result.ok
+    assert "https://other.example.org" in result.message
+    assert "https://georg.example.org" in result.message
+    assert "GEORG_BRIDGE_GEORG_URL" in result.message
+    assert "wp-config.php" in result.message
+
+
+@pytest.mark.parametrize("georg_url", ["", None])
+def test_handshake_bridge_08_empty_georg_url_fails(georg_url: str | None) -> None:
+    result = handshake(
+        bridge_handler(version="0.8.0", readiness={"version": "0.8.0", "georg_url": georg_url})
+    )
+    assert not result.ok
+    assert "empty or invalid" in result.message
+    assert "GEORG_BRIDGE_GEORG_URL" in result.message
+    assert "wp-config.php" in result.message
+
+
+def test_handshake_bridge_08_default_port_matches() -> None:
+    result = handshake(
+        bridge_handler(
+            version="0.8.0",
+            readiness={"version": "0.8.0", "georg_url": "https://georg.example.org:443/"},
+        )
+    )
+    assert result.ok
+
+
+def test_handshake_bridge_08_nondefault_port_matches() -> None:
+    result = handshake(
+        bridge_handler(
+            version="0.8.0",
+            readiness={"version": "0.8.0", "georg_url": "https://georg.example.org:8443/"},
+        ),
+        georg_base_url="https://georg.example.org:8443/",
+    )
+    assert result.ok
 
 
 def test_handshake_requires_https() -> None:

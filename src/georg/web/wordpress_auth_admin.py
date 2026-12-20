@@ -67,12 +67,32 @@ def _pad(version: tuple[int, ...], length: int = 3) -> tuple[int, ...]:
     return version + (0,) * (length - len(version)) if len(version) < length else version
 
 
+def _normalized_origin(url: str) -> str:
+    """Canonical scheme://host[:port] for comparing Georg's public address."""
+    try:
+        parts = urlsplit(url.strip())
+        port = parts.port
+    except ValueError:
+        return ""
+    scheme = parts.scheme.lower()
+    host = parts.hostname.lower() if parts.hostname else ""
+    if scheme not in ("http", "https") or not host:
+        return ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    default_port = 443 if scheme == "https" else 80
+    if port is not None and port != default_port:
+        host += f":{port}"
+    return f"{scheme}://{host}"
+
+
 def verify_handshake(
     site_url: str,
     key_id: str,
     secret_key: str,
     *,
     allow_insecure_http: bool = False,
+    georg_base_url: str | None = None,
     client_factory: ClientFactory = default_client_factory,
     redact_values: list[str] | None = None,
 ) -> HandshakeResult:
@@ -80,9 +100,10 @@ def verify_handshake(
 
     Step 1 is a signed `GET /wp-json/georg/v1/users` (plugin presence, key
     validity, at least one WordPress admin); step 2 is the browser sign-in
-    endpoint's 302-vs-503 readiness probe; step 3 is an optional non-blocking
-    bridge version advisory. `secret_key` is the base64url plaintext key; it is
-    never included in any message.
+    endpoint's 302-vs-503 readiness probe. georg-bridge 0.8.0 readiness metadata
+    is then checked when present (a missing field means an older bridge), and the
+    optional bridge version advisory is non-blocking. `secret_key` is the
+    base64url plaintext key; it is never included in any message.
     """
     secrets = [secret_key, *(redact_values or [])]
 
@@ -193,7 +214,8 @@ def verify_handshake(
                 "georg-bridge users endpoint.",
             )
         )
-    raw_users = _json_dict(users_response).get("users", [])
+    users_payload = _json_dict(users_response)
+    raw_users = users_payload.get("users", [])
     users = raw_users if isinstance(raw_users, list) else []
     wp_admins = tuple(u for u in users if isinstance(u, dict) and u.get("georg_role") == "admin")
     if not wp_admins:
@@ -239,22 +261,55 @@ def verify_handshake(
         )
 
     bridge_version: str | None = None
+    users_version = users_payload.get("version")
+    if isinstance(users_version, str):
+        bridge_version = users_version
     warning: str | None = None
+    probe_payload: dict[str, Any] = {}
     try:
         with client_factory(timeout=CHECK_TIMEOUT_S, auth=signer) as client:
             probe = client.get(base + f"/wp-json/georg/v1/sermons/{PROBE_KEY}/status")
-        version = _json_dict(probe).get("version")
-        if isinstance(version, str):
+        probe_payload = _json_dict(probe)
+        version = probe_payload.get("version")
+        if isinstance(version, str) and bridge_version is None:
             bridge_version = version
-            parsed = _version_tuple(version)
+        if bridge_version is not None:
+            parsed = _version_tuple(bridge_version)
             if parsed is not None and _pad(parsed) < (0, 6, 0):
                 warning = (
-                    f"georg-bridge {version} is installed, but combined sign-out "
+                    f"georg-bridge {bridge_version} is installed, but combined sign-out "
                     "(signing out of the website when signing out of Georg) requires "
                     "georg-bridge 0.6.0 or newer."
                 )
     except httpx.HTTPError:
         pass
+
+    readiness_payload = users_payload if "georg_url" in users_payload else probe_payload
+    if "georg_url" in readiness_payload:
+        reported_url = readiness_payload.get("georg_url")
+        reported_text = reported_url.strip() if isinstance(reported_url, str) else ""
+        expected_url = _normalized_origin(georg_base_url or "")
+        reported_normalized = _normalized_origin(reported_text)
+        if not reported_text or not reported_normalized:
+            return finish(
+                HandshakeResult(
+                    False,
+                    "The site's georg-bridge reports an empty or invalid "
+                    f"GEORG_BRIDGE_GEORG_URL; Georg's public address is "
+                    f"{georg_base_url or 'not configured'}. Update GEORG_BRIDGE_GEORG_URL "
+                    "in wp-config.php to Georg's public address before enabling WordPress SSO.",
+                )
+            )
+        if not expected_url or reported_normalized != expected_url:
+            return finish(
+                HandshakeResult(
+                    False,
+                    "The site's GEORG_BRIDGE_GEORG_URL "
+                    f"({reported_text}) does not match Georg's public address "
+                    f"({georg_base_url or 'not configured'}). Update GEORG_BRIDGE_GEORG_URL "
+                    "in wp-config.php to Georg's public address before enabling WordPress SSO.",
+                )
+            )
 
     return finish(
         HandshakeResult(
@@ -379,6 +434,9 @@ def register_signin_routes(
         return client_factory or default_client_factory
 
     Admin = Annotated[CurrentUser, Depends(admin_user)]
+
+    def effective_georg_base_url(request: Request) -> str:
+        return (config.review.base_url or str(request.base_url)).rstrip("/")
 
     def audit(
         session: Session, actor: CurrentUser, action: str, target: str | None, **detail: Any
@@ -617,6 +675,7 @@ def register_signin_routes(
             key_id,
             plaintext,
             allow_insecure_http=allow_insecure_http,
+            georg_base_url=effective_georg_base_url(request),
             client_factory=active_client_factory(),
             redact_values=redaction_values(plaintext),
         )
@@ -741,6 +800,7 @@ def register_signin_routes(
                     key_id,
                     plaintext,
                     allow_insecure_http=allow_insecure_http,
+                    georg_base_url=effective_georg_base_url(request),
                     client_factory=active_client_factory(),
                     redact_values=redaction_values(plaintext),
                 )
@@ -923,6 +983,7 @@ def register_signin_routes(
                     target.key_id or "",
                     plaintext,
                     allow_insecure_http=target.allow_insecure_http,
+                    georg_base_url=effective_georg_base_url(request),
                     client_factory=active_client_factory(),
                     redact_values=redaction_values(plaintext),
                 )

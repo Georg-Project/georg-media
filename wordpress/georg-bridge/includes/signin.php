@@ -386,7 +386,13 @@ function georg_bridge_list_users() {
 	foreach ( get_users() as $user ) {
 		$rows[] = georg_bridge_user_row( $user );
 	}
-	return rest_ensure_response( array( 'users' => $rows ) );
+	return rest_ensure_response(
+		array(
+			'users'     => $rows,
+			'version'   => GEORG_BRIDGE_VERSION,
+			'georg_url' => georg_bridge_georg_url(),
+		)
+	);
 }
 
 /**
