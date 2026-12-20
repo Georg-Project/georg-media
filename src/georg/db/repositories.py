@@ -219,6 +219,7 @@ class UserRepository:
         *,
         display_name: str,
         email: str | None,
+        preserve_password: bool = False,
     ) -> User:
         """Create or update an assertion-backed user; password login remains unusable.
 
@@ -244,7 +245,8 @@ class UserRepository:
             self.session.add(user)
         else:
             user.external_id = external_id
-            user.password_hash = ""
+            if not preserve_password:
+                user.password_hash = ""
             user.role = role
             user.email = email
         user.last_login_at = utcnow()

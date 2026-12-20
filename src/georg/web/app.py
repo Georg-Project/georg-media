@@ -790,6 +790,7 @@ def create_app(
                     identity.role,
                     display_name=identity.display_name,
                     email=identity.email,
+                    preserve_password=True,
                 )
                 OidcAuthRepository(writer).stamp_worked(attempt.version_id)
                 AuditRepository(writer).add(

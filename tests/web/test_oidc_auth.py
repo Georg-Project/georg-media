@@ -770,3 +770,20 @@ def test_custom_provider_accepts_only_fixed_georg_role_claim(fake: FakeIdP) -> N
         provider="georg",
     )
     assert identity.role == "admin"
+
+
+def test_oidc_linking_preserves_local_password_fallback(
+    client: TestClient, fake: FakeIdP, engine: Engine
+) -> None:
+    from georg.web.auth import hash_password, verify_password
+
+    with session_factory(engine).begin() as session:
+        UserRepository(session).add(
+            "ada-local", hash_password("local-password"), "admin", email="ada@example.org"
+        )
+    assert _complete(client, fake).status_code == 303
+    with session_factory(engine).begin() as session:
+        user = UserRepository(session).by_external_id(f"oidc:{ISSUER}:subject-1")
+        assert user is not None
+        assert user.username == "ada-local"
+        assert verify_password(user.password_hash, "local-password")
