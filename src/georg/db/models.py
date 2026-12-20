@@ -54,6 +54,8 @@ discovers or publishes again, so two deployments can't act on the same church.""
 MODULE_KINDS: Final = ("input", "output")
 MODULE_VERSION_SOURCES: Final = ("toml_import", "ui", "restore")
 WORDPRESS_AUTH_VERSION_SOURCES: Final = ("toml_import", "ui", "restore", "cli")
+OIDC_AUTH_VERSION_SOURCES: Final = ("toml_import", "ui", "restore", "cli")
+OIDC_AUTH_PROVIDERS: Final = ("georg", "custom")
 ARTIFACT_KINDS: Final = (
     "source_media",
     "service_audio",
@@ -254,6 +256,54 @@ class WordPressAuthVersion(Base):
     source: Mapped[str]
     restored_from_version_id: Mapped[int | None] = mapped_column(
         ForeignKey("wordpress_auth_versions.id")
+    )
+    created_at: Mapped[datetime] = mapped_column(default=utcnow)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    last_worked_at: Mapped[datetime | None]
+
+
+class OidcAuthConfigRow(Base):
+    """Singleton state for UI-managed OIDC single sign-on."""
+
+    __tablename__ = "oidc_auth_config"
+    __table_args__ = (CheckConstraint("id = 1", name="single_row"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    current_version_id: Mapped[int | None] = mapped_column(
+        ForeignKey("oidc_auth_versions.id", use_alter=True)
+    )
+    seeded_at: Mapped[datetime | None]
+    updated_at: Mapped[datetime] = mapped_column(default=utcnow, onupdate=utcnow)
+
+
+class OidcAuthVersion(Base):
+    """One immutable snapshot of the OIDC sign-in configuration.
+
+    SQLite triggers forbid DELETE and forbid UPDATE on every column except
+    advancing `last_worked_at` (and `georg export` clearing `secrets_ciphertext`).
+    """
+
+    __tablename__ = "oidc_auth_versions"
+    __table_args__ = (
+        CheckConstraint("number >= 1", name="number"),
+        CheckConstraint(
+            "provider IS NULL OR " + _in("provider", OIDC_AUTH_PROVIDERS), name="provider"
+        ),
+        CheckConstraint(_in("source", OIDC_AUTH_VERSION_SOURCES), name="source"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    number: Mapped[int] = mapped_column(unique=True)
+    enabled: Mapped[bool] = mapped_column(default=False)
+    provider: Mapped[str | None]
+    issuer_url: Mapped[str | None]
+    client_id: Mapped[str | None]
+    client_secret_ref: Mapped[str | None]
+    org_id: Mapped[str | None]
+    secrets_ciphertext: Mapped[bytes | None] = mapped_column(LargeBinary)
+    source: Mapped[str]
+    restored_from_version_id: Mapped[int | None] = mapped_column(
+        ForeignKey("oidc_auth_versions.id")
     )
     created_at: Mapped[datetime] = mapped_column(default=utcnow)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))

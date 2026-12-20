@@ -33,6 +33,7 @@ SECRETS_KEY_ENV: Final = "GEORG_SECRETS_KEY"
 SECRETS_KEY_FILE_ENV: Final = "GEORG_SECRETS_KEY_FILE"
 DB_SECRET_PREFIX: Final = "dbsecret:"
 WP_AUTH_DB_SECRET_PREFIX: Final = "dbsecret:wp_auth:"
+OIDC_AUTH_DB_SECRET_PREFIX: Final = "dbsecret:oidc_auth:"
 DB_SECRET_PLACEHOLDER: Final = "dbsecret:"
 """Placeholder stored for a secret field whose value is encrypted in `secrets_ciphertext`."""
 FORMAT_VERSION: Final = 0x01
@@ -85,6 +86,11 @@ def _aad(module_config_id: int, version_number: int) -> bytes:
 def wordpress_auth_aad(version_number: int) -> bytes:
     """AAD for one `wordpress_auth_versions` row, domain-separated from module secrets."""
     return f"georg:wordpress_auth:v{version_number}".encode()
+
+
+def oidc_auth_aad(version_number: int) -> bytes:
+    """AAD for one `oidc_auth_versions` row, domain-separated from other secret domains."""
+    return f"georg:oidc_auth:v{version_number}".encode()
 
 
 class SecretBox:
@@ -172,6 +178,14 @@ class SecretBox:
             blob, wordpress_auth_aad(version_number), subject="WordPress sign-in"
         )
 
+    def encrypt_oidc_auth(self, secrets: Mapping[str, str], *, version_number: int) -> bytes | None:
+        """Encrypt OIDC sign-in secrets bound to `version_number`."""
+        return self._encrypt_with_aad(secrets, oidc_auth_aad(version_number))
+
+    def decrypt_oidc_auth(self, blob: bytes, *, version_number: int) -> dict[str, str]:
+        """Decrypt an OIDC sign-in secret blob, trying every configured key."""
+        return self._decrypt_with_aad(blob, oidc_auth_aad(version_number), subject="OIDC sign-in")
+
 
 def load_secret_box(environ: Mapping[str, str] | None = None) -> SecretBox | None:
     """Load `SecretBox` from `$GEORG_SECRETS_KEY` or `$GEORG_SECRETS_KEY_FILE`.
@@ -202,6 +216,11 @@ def wp_auth_db_secret_ref(version_id: int) -> str:
     return f"{WP_AUTH_DB_SECRET_PREFIX}{version_id}:key"
 
 
+def oidc_auth_db_secret_ref(version_id: int) -> str:
+    """Opaque runtime token for the OIDC client secret stored on `version_id`."""
+    return f"{OIDC_AUTH_DB_SECRET_PREFIX}{version_id}:client_secret"
+
+
 def parse_db_secret_ref(value: str) -> tuple[int, str] | None:
     """Parse a `dbsecret:` reference as `(version_id, field)`, or return None.
 
@@ -215,6 +234,12 @@ def parse_db_secret_ref(value: str) -> tuple[int, str] | None:
         rest = value.removeprefix(WP_AUTH_DB_SECRET_PREFIX)
         vid_str, sep, field = rest.partition(":")
         if not sep or field != "key" or not vid_str.isdigit():
+            raise ConfigError(f"malformed stored secret reference {value!r}")
+        return int(vid_str), field
+    if value.startswith(OIDC_AUTH_DB_SECRET_PREFIX):
+        rest = value.removeprefix(OIDC_AUTH_DB_SECRET_PREFIX)
+        vid_str, sep, field = rest.partition(":")
+        if not sep or field != "client_secret" or not vid_str.isdigit():
             raise ConfigError(f"malformed stored secret reference {value!r}")
         return int(vid_str), field
     rest = value.removeprefix(DB_SECRET_PREFIX)

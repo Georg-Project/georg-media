@@ -165,6 +165,28 @@ class WordPressAuthConfig(_Section):
         return self
 
 
+class OidcAuthConfig(_Section):
+    """Optional browser sign-in through an OIDC identity provider (ADR 0008)."""
+
+    enabled: bool = False
+    provider: Literal["georg", "custom"] | None = None
+    issuer_url: str | None = None
+    client_id: str | None = None
+    client_secret: str | None = None
+    """May be an "env:NAME" reference; None for a public PKCE client."""
+    org_id: str | None = None
+    version_id: int | None = None
+    """Database `oidc_auth_versions.id` when assembled from the database; None for TOML."""
+
+    @model_validator(mode="after")
+    def _https(self) -> "OidcAuthConfig":
+        if self.issuer_url is not None:
+            scheme = self.issuer_url.split(":", 1)[0].lower()
+            if scheme != "https":
+                raise ValueError("issuer_url must be https://")
+        return self
+
+
 class GeorgConfig(_Section):
     instance: str = Field(pattern=r"^[a-z][a-z0-9-]*$")
     """Short stable name; part of every publication key, so never change it."""
@@ -177,6 +199,7 @@ class GeorgConfig(_Section):
     outputs: tuple[OutputConfig, ...] = ()
     review: ReviewConfig = ReviewConfig()
     wordpress_auth: WordPressAuthConfig | None = None
+    oidc_auth: OidcAuthConfig | None = None
     discovery: DiscoveryConfig = DiscoveryConfig()
     retention: RetentionConfig = RetentionConfig()
     calendar: CalendarConfig = CalendarConfig()

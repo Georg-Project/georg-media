@@ -138,7 +138,10 @@ def _scrub_secrets(db: Path) -> None:
         auth_table = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'wordpress_auth_versions'"
         ).fetchone()
-        if not module_table and not auth_table:
+        oidc_table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'oidc_auth_versions'"
+        ).fetchone()
+        if not module_table and not auth_table and not oidc_table:
             return
 
         module_scrubbed: list[tuple[str, int]] = []
@@ -184,6 +187,20 @@ def _scrub_secrets(db: Path) -> None:
                 ):
                     auth_scrubbed.append(ver_id)
 
+        oidc_scrubbed: list[int] = []
+        if oidc_table:
+            for ver_id, secret_ref in conn.execute(
+                "SELECT id, client_secret_ref FROM oidc_auth_versions"
+                " WHERE client_secret_ref IS NOT NULL"
+            ):
+                if (
+                    isinstance(secret_ref, str)
+                    and secret_ref
+                    and not secret_ref.startswith(SECRET_PREFIX)
+                    and not secret_ref.startswith(DB_SECRET_PREFIX)
+                ):
+                    oidc_scrubbed.append(ver_id)
+
         triggers = list(conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'trigger'"))
         changed = 0
         try:
@@ -207,6 +224,16 @@ def _scrub_secrets(db: Path) -> None:
                 for ver_id in auth_scrubbed:
                     changed += conn.execute(
                         "UPDATE wordpress_auth_versions SET key_ref = ? WHERE id = ?",
+                        (DB_SECRET_PLACEHOLDER, ver_id),
+                    ).rowcount
+            if oidc_table:
+                changed += conn.execute(
+                    "UPDATE oidc_auth_versions SET secrets_ciphertext = NULL"
+                    " WHERE secrets_ciphertext IS NOT NULL"
+                ).rowcount
+                for ver_id in oidc_scrubbed:
+                    changed += conn.execute(
+                        "UPDATE oidc_auth_versions SET client_secret_ref = ? WHERE id = ?",
                         (DB_SECRET_PLACEHOLDER, ver_id),
                     ).rowcount
             for _, sql in triggers:
@@ -391,6 +418,25 @@ def _wordpress_auth_key_scrubbed(session: Session) -> bool:
     return bool(row is not None and row[0] and row[1] == DB_SECRET_PLACEHOLDER and row[2] is None)
 
 
+def _oidc_auth_secret_scrubbed(session: Session) -> bool:
+    """Whether the active imported OIDC version needs its scrubbed client secret re-entered."""
+    from georg.core.secrets import DB_SECRET_PLACEHOLDER
+
+    table = session.execute(
+        text("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'oidc_auth_versions'")
+    ).first()
+    if table is None:
+        return False
+    row = session.execute(
+        text(
+            "SELECT v.enabled, v.client_secret_ref, v.secrets_ciphertext"
+            " FROM oidc_auth_config c"
+            " JOIN oidc_auth_versions v ON v.id = c.current_version_id"
+        )
+    ).first()
+    return bool(row is not None and row[0] and row[1] == DB_SECRET_PLACEHOLDER and row[2] is None)
+
+
 @dataclass
 class ImportReport:
     church_id: str
@@ -506,6 +552,13 @@ def import_bundle(config: GeorgConfig, bundle: Path) -> ImportReport:
                     "signing key was scrubbed from the export; use `georg auth local-admin-link` "
                     "to re-enter the key in /admin/sign-in, or run `georg auth disable-wordpress` "
                     "before signing in"
+                )
+            if _oidc_auth_secret_scrubbed(session):
+                log.warning(
+                    "imported instance has OIDC sign-in enabled, but its database-stored "
+                    "client secret was scrubbed from the export; use `georg auth local-admin-link` "
+                    "to re-enter the secret in /admin/sign-in, or run `georg auth disable-oidc` "
+                    "before users can sign in"
                 )
     finally:
         engine.dispose()
