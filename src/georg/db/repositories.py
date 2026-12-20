@@ -220,6 +220,7 @@ class UserRepository:
         display_name: str,
         email: str | None,
         preserve_password: bool = False,
+        link_by_email: bool = True,
     ) -> User:
         """Create or update an assertion-backed user; password login remains unusable.
 
@@ -230,7 +231,7 @@ class UserRepository:
         """
         _check_role(role)
         user = self.by_external_id(external_id)
-        if user is None and email:
+        if user is None and email and link_by_email:
             candidate = self.by_email(email)
             if candidate is not None and candidate.external_id is None:
                 user = candidate

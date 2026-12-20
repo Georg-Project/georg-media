@@ -52,6 +52,7 @@ class OidcIdentity:
     role: str
     display_name: str
     email: str | None
+    email_verified: bool
     username: str
     external_id: str
     org_id: str | None
@@ -360,6 +361,7 @@ class OidcProtocol:
             role=role,
             display_name=display_name,
             email=email if isinstance(email, str) and email else None,
+            email_verified=claims.get("email_verified") is True,
             username=username,
             external_id=f"oidc:{issuer_url}:{subject}",
             org_id=token_org,

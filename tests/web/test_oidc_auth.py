@@ -136,6 +136,7 @@ class FakeIdP:
             "org_id": "org-1",
             "name": "Ada Admin",
             "email": "ada@example.org",
+            "email_verified": True,
         }
         claims.update(self.claims)
         token_changes = dict(changes)
@@ -787,3 +788,22 @@ def test_oidc_linking_preserves_local_password_fallback(
         assert user is not None
         assert user.username == "ada-local"
         assert verify_password(user.password_hash, "local-password")
+
+
+def test_unverified_oidc_email_does_not_link_local_account(
+    client: TestClient, fake: FakeIdP, engine: Engine
+) -> None:
+    from georg.web.auth import hash_password
+
+    fake.claims = {"email_verified": False}
+    with session_factory(engine).begin() as session:
+        UserRepository(session).add(
+            "ada-local", hash_password("local-password"), "admin", email="ada@example.org"
+        )
+    assert _complete(client, fake).status_code == 303
+    with session_factory(engine).begin() as session:
+        repo = UserRepository(session)
+        local = repo.by_username("ada-local")
+        linked = repo.by_external_id(f"oidc:{ISSUER}:subject-1")
+        assert local is not None and local.external_id is None
+        assert linked is not None and linked.id != local.id

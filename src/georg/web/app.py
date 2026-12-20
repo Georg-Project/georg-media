@@ -778,7 +778,7 @@ def create_app(
             with sessions.begin() as writer:
                 repo = UserRepository(writer)
                 existing = repo.by_external_id(identity.external_id)
-                if existing is None and identity.email:
+                if existing is None and identity.email and identity.email_verified:
                     candidate = repo.by_email(identity.email)
                     if candidate is not None and candidate.external_id is None:
                         existing = candidate
@@ -791,6 +791,7 @@ def create_app(
                     display_name=identity.display_name,
                     email=identity.email,
                     preserve_password=True,
+                    link_by_email=identity.email_verified,
                 )
                 OidcAuthRepository(writer).stamp_worked(attempt.version_id)
                 AuditRepository(writer).add(
