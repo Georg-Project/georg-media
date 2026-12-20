@@ -66,16 +66,40 @@ def _auth(
     return OidcAuthConfig.model_validate(values)
 
 
-def test_oidc_auth_config_requires_issuer_and_client_when_enabled() -> None:
-    with pytest.raises(ValueError, match="issuer_url and client_id"):
-        OidcAuthConfig.model_validate({"enabled": True, "provider": "custom"})
-    with pytest.raises(ValueError, match="issuer_url and client_id"):
-        OidcAuthConfig.model_validate(
-            {"enabled": True, "provider": "custom", "issuer_url": "https://idp.example"}
-        )
-    # Disabled partial configurations are valid (stored-but-disabled UI state).
-    partial = OidcAuthConfig.model_validate({"enabled": False, "provider": "custom"})
-    assert partial.issuer_url is None
+def test_oidc_auth_seed_rejects_enabled_incomplete_toml(tmp_path: Path) -> None:
+    # An enabled TOML section missing issuer_url or client_id must fail the one-time
+    # import atomically instead of seeding a version config assembly would reject forever.
+    sessions = _db(tmp_path)
+    broken = _config(
+        tmp_path,
+        OidcAuthConfig.model_validate({"enabled": True, "provider": "custom"}),
+    )
+    with (
+        pytest.raises(ConfigError, match="missing issuer_url or client_id"),
+        sessions.begin() as session,
+    ):
+        seed_oidc_auth_from_toml(broken, session)
+    with sessions() as session:
+        repo = OidcAuthRepository(session)
+        assert repo.seeded_at() is None
+        assert repo.versions() == []
+
+    # Disabled partial configurations seed fine (stored-but-disabled UI state).
+    partial = _config(
+        tmp_path,
+        OidcAuthConfig.model_validate({"enabled": False, "provider": "custom"}),
+    )
+    with sessions.begin() as session:
+        assert seed_oidc_auth_from_toml(partial, session) is True
+    with sessions() as session:
+        current = OidcAuthRepository(session).current_version()
+        assert current is not None and current.enabled is False
+
+    # After seeding, the ignored TOML section can never block startup loading.
+    with sessions() as session:
+        snapshot = oidc_auth_snapshot(session)
+    assert snapshot is not None
+    assert assemble_config(broken, {}, [], oidc_auth=snapshot).oidc_auth is None
 
 
 def test_oidc_auth_triggers_enforce_immutability(tmp_path: Path) -> None:

@@ -220,6 +220,11 @@ def seed_oidc_auth_from_toml(
     active_box = box if box is not None else load_secret_box()
     auth = file_config.oidc_auth
     if auth is not None:
+        if auth.enabled and (auth.issuer_url is None or auth.client_id is None):
+            raise ConfigError(
+                "TOML [oidc_auth] is enabled but missing issuer_url or client_id; "
+                "fix or disable it before first startup completes the one-time import"
+            )
         client_secret_ref = auth.client_secret
         secret = None
         if (

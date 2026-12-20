@@ -184,8 +184,6 @@ class OidcAuthConfig(_Section):
             scheme = self.issuer_url.split(":", 1)[0].lower()
             if scheme != "https":
                 raise ValueError("issuer_url must be https://")
-        if self.enabled and (self.issuer_url is None or self.client_id is None):
-            raise ValueError("enabled OIDC sign-in requires issuer_url and client_id")
         return self
 
 
