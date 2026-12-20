@@ -58,6 +58,7 @@ DRAIN_SECONDS = 120.0
 _PATH_REWRITE_EXCLUDED_COLUMNS: frozenset[tuple[str, str]] = frozenset(
     {
         ("wordpress_auth_versions", "site_url"),
+        ("oidc_auth_versions", "issuer_url"),
     }
 )
 
