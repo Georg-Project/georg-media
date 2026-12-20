@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Offline structure checks for deploy/aws/georg.yaml (cfn-lint runs in CI too)."""
 
+import json
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -143,7 +146,13 @@ def test_cloudfront_distribution(template: dict[str, Any]) -> None:
     distribution = template["Resources"]["Distribution"]
     assert distribution["Condition"] == "HasCertificate"
     config = distribution["Properties"]["DistributionConfig"]
-    assert config["Aliases"] == [{"Ref": "Hostname"}]
+    assert config["Aliases"] == {
+        "Fn::If": [
+            "HasRedirectFromHostname",
+            [{"Ref": "Hostname"}, {"Ref": "RedirectFromHostname"}],
+            [{"Ref": "Hostname"}],
+        ]
+    }
     assert config["ViewerCertificate"]["AcmCertificateArn"] == {"Ref": "CertificateArn"}
     origins = {o["Id"]: o for o in config["Origins"]}
     assert origins["instance"]["DomainName"] == {"Ref": "OriginHostname"}
@@ -176,6 +185,147 @@ def test_cloudfront_distribution(template: dict[str, Any]) -> None:
         assert error["ResponseCode"] == "503"
         assert error["ErrorCachingMinTTL"] == 0
     assert template["Outputs"]["DistributionDomainName"]["Condition"] == "HasCertificate"
+
+
+def _redirect_function(template: dict[str, Any]) -> dict[str, Any]:
+    function = template["Resources"]["RedirectFromHostnameFunction"]
+    assert function["Type"] == "AWS::CloudFront::Function"
+    assert function["Condition"] == "HasRedirectFromHostname"
+    return function["Properties"]
+
+
+def _redirect_code(
+    template: dict[str, Any], old: str = "old.example.org", new: str = "new.example.org"
+) -> str:
+    code = _redirect_function(template)["FunctionCode"]["Fn::Sub"]
+    return code.replace("${RedirectFromHostname}", old).replace("${Hostname}", new)
+
+
+def _run_cloudfront_function(code: str, event: dict[str, Any]) -> dict[str, Any]:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is needed to execute the CloudFront Function test harness")
+    harness = (
+        code
+        + "\nconst event = "
+        + json.dumps(event)
+        + ";\nprocess.stdout.write(JSON.stringify(handler(event)));\n"
+    )
+    result = subprocess.run(
+        [node, "--input-type=commonjs", "-e", harness],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    answer: dict[str, Any] = json.loads(result.stdout)
+    return answer
+
+
+def _request(
+    host: str | None, uri: str = "/sermons/one", querystring: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    headers = {} if host is None else {"host": {"value": host}}
+    return {
+        "version": "1.0",
+        "context": {},
+        "viewer": {},
+        "request": {
+            "method": "GET",
+            "uri": uri,
+            "querystring": querystring or {},
+            "headers": headers,
+        },
+    }
+
+
+def test_redirect_from_hostname_parameter_and_condition(template: dict[str, Any]) -> None:
+    parameter = template["Parameters"]["RedirectFromHostname"]
+    assert parameter["Type"] == "String"
+    assert parameter["Default"] == ""
+    assert "ACM" in parameter["Description"]
+    assert "without waking" in parameter["Description"]
+    assert template["Conditions"]["HasRedirectFromHostname"] == {
+        "Fn::Not": [{"Fn::Equals": [{"Ref": "RedirectFromHostname"}, ""]}]
+    }
+
+
+def test_redirect_backward_compatible_when_unset(template: dict[str, Any]) -> None:
+    function = template["Resources"]["RedirectFromHostnameFunction"]
+    assert function["Condition"] == "HasRedirectFromHostname"
+
+    aliases = template["Resources"]["Distribution"]["Properties"]["DistributionConfig"]["Aliases"][
+        "Fn::If"
+    ]
+    assert aliases[0] == "HasRedirectFromHostname"
+    assert aliases[2] == [{"Ref": "Hostname"}]
+
+    associations = template["Resources"]["Distribution"]["Properties"]["DistributionConfig"][
+        "DefaultCacheBehavior"
+    ]["FunctionAssociations"]["Fn::If"]
+    assert associations[0] == "HasRedirectFromHostname"
+    assert associations[2] == {"Ref": "AWS::NoValue"}
+
+
+def test_redirect_resources_when_set(template: dict[str, Any]) -> None:
+    properties = _redirect_function(template)
+    assert properties["FunctionConfig"]["Runtime"] == "cloudfront-js-2.0"
+    assert "302" in properties["FunctionConfig"]["Comment"]
+    assert properties["AutoPublish"] is True
+    name = properties["Name"]["Fn::Join"]
+    assert name[0] == ""
+    assert name[1][0] == "georg-redirect-"
+    assert len(name[1][0]) + 36 <= 64
+    assert name[1][1] == {"Fn::Select": [2, {"Fn::Split": ["/", {"Ref": "AWS::StackId"}]}]}
+
+    aliases = template["Resources"]["Distribution"]["Properties"]["DistributionConfig"]["Aliases"][
+        "Fn::If"
+    ]
+    assert aliases[1] == [{"Ref": "Hostname"}, {"Ref": "RedirectFromHostname"}]
+
+    associations = template["Resources"]["Distribution"]["Properties"]["DistributionConfig"][
+        "DefaultCacheBehavior"
+    ]["FunctionAssociations"]["Fn::If"]
+    assert associations[1] == [
+        {
+            "EventType": "viewer-request",
+            "FunctionARN": {"Fn::GetAtt": "RedirectFromHostnameFunction.FunctionARN"},
+        }
+    ]
+
+
+def test_redirect_function_redirects_matching_host_case_insensitively(
+    template: dict[str, Any],
+) -> None:
+    code = _redirect_code(template)
+    event = _request(
+        "OLD.EXAMPLE.ORG",
+        "/sermons/a%20great%20sermon/",
+        {
+            "single": {"value": "one%20two"},
+            "empty": {"value": ""},
+            "multi": {"multiValue": [{"value": "a"}, {"value": "b%2Bc"}]},
+        },
+    )
+    result = _run_cloudfront_function(code, event)
+    assert result["statusCode"] == 302
+    assert result["statusDescription"] == "Found"
+    assert result["headers"]["cache-control"] == {"value": "no-store"}
+    location = result["headers"]["location"]["value"]
+    assert location.startswith("https://new.example.org/sermons/a%20great%20sermon/?")
+    assert "single=one%20two" in location
+    assert "single=one%2520two" not in location
+    assert "empty" in location
+    assert "empty=" not in location
+    assert "multi=a" in location
+    assert "multi=b%2Bc" in location
+    assert "multi=b%252Bc" not in location
+
+
+def test_redirect_function_passes_other_requests_through(template: dict[str, Any]) -> None:
+    code = _redirect_code(template)
+    for host in ("new.example.org", "www.old.example.org", None):
+        event = _request(host, "/admin/settings", {"x": {"value": "1"}})
+        assert _run_cloudfront_function(code, event) == event["request"]
 
 
 def test_wake_path_does_not_collide_with_georg_routes() -> None:
