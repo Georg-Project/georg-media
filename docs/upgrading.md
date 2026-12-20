@@ -23,15 +23,22 @@ sudo /opt/georg/deploy/upgrade.sh 0.2.0   # exact version
 sudo /opt/georg/deploy/upgrade.sh 0       # newest image within major 0
 ```
 
-The script pulls `ghcr.io/georg-project/georg-media:<version>` (`$GEORG_REGISTRY`
-overrides the repository for private registries, testing, or hosts whose
-`/opt/georg` checkout predates the repository rename), validates the host
-configuration against that image with `georg check-config`, waits until no job
-is running (`georg db wait-idle`, `$GEORG_UPGRADE_TIMEOUT` seconds, default
-600), recreates `georg-web` and `georg-worker`, and runs the same health check
-compose uses. A configuration failure stops before any container restarts. On a
-later failure the script switches back to the previous image and points at the
-pre-migration database backup.
+The script first reclaims root-disk space: it removes older tagged Georg images from
+both the current registry and the legacy `ghcr.io/xanc/georg` repository, then prunes
+dangling images, while retaining every image used by the running `georg-web` and
+`georg-worker` containers so rollback remains possible. It pulls
+`ghcr.io/georg-project/georg-media:<version>` (`$GEORG_REGISTRY` overrides the
+repository for private registries, testing, or hosts whose `/opt/georg` checkout
+predates the repository rename), validates the host configuration against that image
+with `georg check-config`, waits until no job is running (`georg db wait-idle`,
+`$GEORG_UPGRADE_TIMEOUT` seconds, default 600), recreates `georg-web` and
+`georg-worker`, and runs the same health check compose uses. A configuration failure
+stops before any container restarts. On a later failure the script switches back to
+the previous image and points at the pre-migration database backup.
+
+The published image itself is smaller because `deploy/Dockerfile` sets
+`UV_NO_CACHE=1` while installing dependencies: uv does not retain its package cache
+inside the image layers. That does not change runtime behavior.
 
 To make a pin survive a plain `docker compose up` (e.g. systemd restart), put
 `GEORG_IMAGE=ghcr.io/georg-project/georg-media:0` in the compose env file. On

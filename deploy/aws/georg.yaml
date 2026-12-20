@@ -13,6 +13,7 @@ Metadata:
       - Label: { default: Application }
         Parameters:
           - Hostname
+          - RedirectFromHostname
           - OriginHostname
           - HostedZoneId
           - CertificateArn
@@ -64,6 +65,14 @@ Parameters:
       Public name browsers use. With CertificateArn it is the CloudFront alias
       (point it at the distribution); otherwise it is the name you point at the
       instance, and OriginHostname should match it.
+  RedirectFromHostname:
+    Type: String
+    Default: ""
+    Description: >-
+      Optional former public hostname. When set, CloudFront also answers this
+      name and redirects it at the edge with 302 Found to Hostname, preserving
+      the path and query string, without waking the EC2 instance. The ACM
+      certificate in CertificateArn must cover both hostnames. Empty: disabled.
   OriginHostname:
     Type: String
     Default: origin.georg.stpaulaustin.org
@@ -163,6 +172,7 @@ Conditions:
     - !Not [!Equals [!Ref UploaderAccountId, ""]]
   HasExternalId: !Not [!Equals [!Ref UploaderExternalId, ""]]
   HasCertificate: !Not [!Equals [!Ref CertificateArn, ""]]
+  HasRedirectFromHostname: !Not [!Equals [!Ref RedirectFromHostname, ""]]
 
 Resources:
   BackupBucket:
@@ -735,6 +745,50 @@ Resources:
       Principal: "*"
       InvokedViaFunctionUrl: true
 
+  # Optional temporary hostname migration redirect. It is answered entirely at
+  # the edge, so requests to the old name never reach or wake the instance.
+  RedirectFromHostnameFunction:
+    Type: AWS::CloudFront::Function
+    Condition: HasRedirectFromHostname
+    Properties:
+      Name: !Sub ${AWS::StackName}-redirect-from-hostname
+      AutoPublish: true
+      FunctionConfig:
+        Runtime: cloudfront-js-2.0
+        Comment: 302 RedirectFromHostname to Hostname
+      FunctionCode: !Sub |
+        function handler(event) {
+          var request = event.request;
+          var hostHeader = request.headers.host;
+          var host = hostHeader && hostHeader.value ? hostHeader.value.toLowerCase() : "";
+          if (host !== "${RedirectFromHostname}".toLowerCase()) {
+            return request;
+          }
+
+          var query = [];
+          for (var name in request.querystring) {
+            var parameter = request.querystring[name];
+            var encodedName = encodeURIComponent(name);
+            if (parameter.multiValue) {
+              for (var i = 0; i < parameter.multiValue.length; i++) {
+                query.push(encodedName + "=" + encodeURIComponent(parameter.multiValue[i].value || ""));
+              }
+            } else {
+              query.push(encodedName + "=" + encodeURIComponent(parameter.value || ""));
+            }
+          }
+          var queryString = query.length ? "?" + query.join("&") : "";
+
+          return {
+            statusCode: 302,
+            statusDescription: "Found",
+            headers: {
+              location: { value: "https://${Hostname}" + request.uri + queryString },
+              "cache-control": { value: "no-store" }
+            }
+          };
+        }
+
   # CloudFront answers Hostname always, so the browser never sees another name:
   # the running instance is the default origin and the wake page answers
   # /_georg_wake*, which Georg never routes. CustomErrorResponses serve the wake
@@ -749,7 +803,10 @@ Resources:
     Properties:
       DistributionConfig:
         Enabled: true
-        Aliases: [!Ref Hostname]
+        Aliases: !If
+          - HasRedirectFromHostname
+          - [!Ref Hostname, !Ref RedirectFromHostname]
+          - [!Ref Hostname]
         ViewerCertificate:
           AcmCertificateArn: !Ref CertificateArn
           SslSupportMethod: sni-only
@@ -803,6 +860,11 @@ Resources:
           # (Caddy only serves OriginHostname, not the viewer's Host).
           CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
           OriginRequestPolicyId: b689b0a8-53d0-40ab-baf2-68738e2966ac
+          FunctionAssociations: !If
+            - HasRedirectFromHostname
+            - - EventType: viewer-request
+                FunctionARN: !GetAtt RedirectFromHostnameFunction.FunctionARN
+            - !Ref AWS::NoValue
         CacheBehaviors:
           # Reserved prefix Georg never routes: fetches of the custom error page
           # (and direct hits) go to the wake Lambda. CachingDisabled means every

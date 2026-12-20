@@ -1,8 +1,24 @@
-# Georg — Architecture Proposal (v0.4)
+# Georg — Architecture (v0.1.12)
 
-Status: **approved in principle; v0.4** (v0.2: Google Drive input, ChurchThemes, stop-when-idle AWS; v0.3: findings from the church web server scripts, §5.6; v0.4: findings from the church processing machine, the timing POC and the earlier `stpaul-audio` effort, §5.7). Each decision in §9 becomes an ADR under `docs/adr/` when it is settled.
+Status: **current architecture for the shipped v0.1.12 application**. This document retains the original v0.4 proposal as design history; where later ADRs or implementation diverged, this opening section is the authoritative shipped-vs-planned summary. (v0.2: Google Drive input, ChurchThemes, stop-when-idle AWS; v0.3: findings from the church web server scripts, §5.6; v0.4: findings from the church processing machine, the timing POC and the earlier `stpaul-audio` effort, §5.7.)
 
-**Summary.** Georg is one Python application (a "modular monolith") shipped as one container image. It has two process roles from the same codebase — a FastAPI **web** process (admin API + review UI) and a **worker** process (pipeline jobs + input polling) — sharing a SQLite database and an artifact store (local filesystem first, S3 later). Inputs, processors, and outputs are ordinary Python modules behind small, typed interfaces; a core orchestrator owns all persistence, caching, retries, and state. On AWS it runs on a single EC2 instance with Docker Compose, an EBS volume, and S3 for backups; the instance is **stopped when idle** and started on a schedule or on demand. No queues, brokers, Kubernetes, or separate services.
+## 0. What is shipped in v0.1.12
+
+Georg is one AGPL-licensed Python application distributed as one container image, with separate `georg-web` and `georg-worker` process roles sharing SQLite and a local artifact store. Inputs, processors, and outputs remain ordinary modules behind `georg.core.contracts`; persistence, jobs, revisions, approvals, publication state, and retries remain core concerns. The AWS reference deployment remains one stop-when-idle EC2 instance behind Caddy, with optional CloudFront, a wake Lambda, SSM secrets, Litestream backup, and EBS snapshots.
+
+Shipped and operable today:
+
+- **UI-managed modules and secrets.** Pipeline inputs and outputs are configured in the browser, versioned, testable, restorable, and able to store secrets encrypted with `GEORG_SECRETS_KEY` or as `env:` references (ADR 0004).
+- **UI-managed WordPress single sign-on.** `/admin/sign-in` manages, validates, versions, restores, disables, and recovers WordPress SSO (ADR 0005). Georg also retains local password administration and break-glass recovery commands. WordPress publishing continues through the HMAC-signed `georg-bridge` plugin.
+- **Optional static sermon archive.** The `static_archive` output publishes approved sermons as a static public archive in AWS S3 or S3-compatible object storage (Cloudflare R2, Backblaze B2, or MinIO), with provider presets, branding, search, podcast RSS, `latest.json` for embedding widgets such as the documented Framer component, and optional targeted CloudFront invalidation on AWS (ADR 0006). The archive keeps serving while Georg sleeps.
+- **Legacy sermon import.** The archive output's browser-only import wizard can reference existing public sermon audio without copying or re-uploading it, verify metadata, publish imported sermons into pages/search/RSS, correct them idempotently, and support feed migration (ADR 0007). Georg writes only inside its configured archive prefix; legacy objects are read-only references.
+- **Instance movement and upgrades.** `georg export` / `georg import` move an instance bundle, and tagged GHCR images plus `deploy/upgrade.sh` are the release path.
+
+**Standalone-first boundary (DEC-002/DEC-003).** All of the above works without Georg Platform, hosted authentication, a central control plane, or any Cognition-operated service. Future Georg-hosted Media deployments and external OIDC integration are explicitly opt-in consumers of the same self-hosted primitives: they must not become required runtime dependencies of a standalone church deployment. Those hosted control-plane and OIDC integration pieces are **planned architecture, not shipped Georg Media v0.1.12 features**.
+
+The detailed proposal below remains useful for the rationale and data model, but some examples and roadmap tables predate the shipped UI-managed configuration, static archive, and import wizard. Treat statements there as historical where this section or an ADR says a feature is implemented differently.
+
+**Original summary.** Georg is one Python application (a "modular monolith") shipped as one container image. It has two process roles from the same codebase — a FastAPI **web** process (admin API + review UI) and a **worker** process (pipeline jobs + input polling) — sharing a SQLite database and an artifact store (local filesystem first, S3 later). Inputs, processors, and outputs are ordinary Python modules behind small, typed interfaces; a core orchestrator owns all persistence, caching, retries, and state. On AWS it runs on a single EC2 instance with Docker Compose, an EBS volume, and S3 for backups; the instance is **stopped when idle** and started on a schedule or on demand. No queues, brokers, Kubernetes, or separate services.
 
 ---
 
@@ -45,9 +61,9 @@ Key structural rules:
 | `publish` | Publication records, idempotency, invoking outputs, retry | Decide *what* is approved |
 | `media` | FFmpeg/ffprobe wrapper (probe, extract, cut, fade, loudnorm, encode, tag) | — |
 | `llm` | Thin provider-neutral chat/completion client used by formatter + metadata modules | — |
-| `modules/inputs/*` | `google_drive` (first), `upload`, `local_dir`, `s3`; later `youtube` | — |
+| `modules/inputs/*` | shipped: `google_drive`, `local_folder`, `s3`; possible later `upload`, `youtube` | — |
 | `modules/processors/*` | `classify` (audio state segmentation), `detect` (sermon boundaries), `transcribe`, `format`, `metadata` | — |
-| `modules/outputs/*` | `wordpress` (first), later `s3_podcast`, `filesystem` | — |
+| `modules/outputs/*` | shipped: `wordpress`, `static_archive`, `sftp`, `google_drive_upload` | — |
 | `web` | FastAPI app: server-rendered Jinja2 + htmx pages, JSON API, auth, audio streaming | Run long work inline (enqueues jobs) |
 | `cli` | `georg serve`, `georg worker`, `georg ingest <file/url>`, `georg run-stage`, `georg check-config`, `georg user add`, `georg db upgrade` | — |
 
@@ -252,9 +268,12 @@ Verified against the Church Content 2.7 plugin source and the live site (WordPre
 
 ### 5.5 Podcast feed and audio hosting
 
-- Audio URLs `https://www.stpaulaustin.org/wp-content/uploads/sermons/…` are 302-redirected to `media.stpaulaustin.org` (Cloudflare R2). An hourly cron job, `rclone copy`, pushes new files from `uploads/sermons/` to R2.
-- `podcast.pl` builds the RSS feed straight from the WordPress database: sermon posts, series and speaker terms, `_ctc_sermon_audio`, and the attachment's `_wp_attachment_metadata`. It **stops with an error** if the audio URL doesn't match `/wp-content/uploads/sermons/*.mp3` or the attachment record is missing. That is why the bridge must create real attachments.
-- Recommendation (D12): **keep `podcast.pl` and the R2 sync as they are for the MVP.** Georg publishes into WordPress exactly as the current upload form does. A generic podcast-feed output module can come later for churches without such a setup.
+Two shipped publication shapes exist:
+
+- **WordPress output:** St. Paul's legacy arrangement redirects uploaded sermon audio to Cloudflare R2 and builds its existing podcast feed from the WordPress database. That arrangement remains supported; it is why the bridge still creates real attachments with attachment metadata.
+- **Static archive output:** `static_archive` publishes immutable public audio plus generated sermon pages, browse/search indexes, `feed.xml`, and `latest.json` directly to AWS S3 or S3-compatible storage (including R2). It is independent of WordPress, keeps serving while Georg sleeps, and is the shipped general-purpose archive/feed architecture for churches without the legacy `podcast.pl` setup.
+
+The legacy import wizard can include already-hosted historical audio in the static archive without copying it. Migration away from a legacy feed is deliberate and operator-controlled; Georg does not alter legacy DNS, redirects, or unrelated bucket objects.
 
 ### 5.6 Findings from the existing scripts
 
@@ -330,7 +349,7 @@ Runbook and implementation: [`docs/deploy-aws.md`](deploy-aws.md), `deploy/aws/`
 - **One EC2 instance** (start t3.medium / t4g.medium; size after measuring the classifier) running Docker Compose: `georg-web`, `georg-worker`, `caddy` (automatic HTTPS; certificates persist on EBS).
 - **EBS gp3 volume** (~50 GB) for SQLite (WAL mode) and the local artifact store. It persists while the instance is stopped. SQLite must *not* live on EFS/NFS, which is why Fargate/App Runner/Lambda are not recommended.
 - **Wake on schedule:** EventBridge Scheduler starts the instance after the usual service time. The worker polls the input (Google Drive) until the recording appears or a timeout passes, processes it, and emails "ready for review" (SES).
-- **Wake on demand:** the review link points to a small Lambda function URL. It starts the instance, shows a "starting, about 1 minute" page, then redirects to the admin UI.
+- **Wake on demand:** the public CloudFront name serves a small wake page when the instance is stopped. It starts the instance, shows "starting, about a minute", and reloads the original URL until Georg answers.
 - **Sleep:** an idle watchdog in Georg (`idle_shutdown_minutes`, **off by default**) powers the instance off when no jobs are queued/running and there have been no web requests for N minutes.
 - **DNS:** on boot the instance updates its Route 53 record (no Elastic IP billed while stopped).
 - **Backups:** Litestream replicates SQLite to S3 while running; artifacts sync to S3 nightly/after jobs; EBS snapshots via Data Lifecycle Manager.
@@ -351,10 +370,10 @@ Georg's own storage has a retention limit and is not an archive.
 Each instance has a permanent `church_id` UUID in `instance_identity`, generated
 once and never changed; publication keys are `georg:{church_id}:sermon-<id>:<target>`
 (the `instance` slug is display-only). Keys created before the UUID existed are
-rewritten once by `georg migrate-publication-keys`. A planned `georg export` /
-`georg import` bundle moves an instance between deployments; the planned
-release path is versioned images (GHCR) plus an on-host `georg upgrade` with a
-pre-migration backup and a refuse-on-newer-DB guard.
+rewritten once by `georg migrate-publication-keys`. `georg export` /
+`georg import` move an instance between deployments; the release path is
+versioned images (GHCR) plus on-host `deploy/upgrade.sh` with a pre-migration
+backup and a refuse-on-newer-DB guard.
 
 ## 8. Licensing implementation
 
@@ -374,13 +393,13 @@ pre-migration backup and a refuse-on-newer-DB guard.
 | D3 | Transcribe full service vs sermon only | Full service, slice by timestamps | Light (cost) |
 | D4 | Transcription provider | Local Whisper via faster-whisper (CPU, int8) by default, to drop the lemonfox subscription; OpenAI-compatible `Transcriber` (lemonfox.ai, OpenAI, self-hosted servers) kept as an option | No |
 | D5 | Audio classifier dependency | inaSpeechSegmenter (confirmed from POC), whole service once, as an optional extra; drop the unused SVM | No |
-| D6 | Media hosting for published audio | Unchanged: `uploads/sermons/` on the web server, synced to R2 by the existing cron | No |
+| D6 | Media hosting for published audio | **Superseded by implementation:** WordPress-hosted audio remains supported, and the optional `static_archive` output is the shipped general archive/feed path | No |
 | D7 | WordPress integration mechanism | `georg-bridge` plugin REST routes (meta + attachment endpoint) with HMAC-signed requests, §5.4 | Confirm plugin OK |
 | D8 | Source-media retention | Keep audio forever; keep source video N days (configurable) — video features later can re-fetch | Light |
-| D9 | Auth | Local users, argon2, session cookies; roles admin, reviewer, viewer (read-only) | Light (Q5) |
+| D9 | Auth | **Implemented broader:** local argon2 users and UI-managed WordPress SSO, with admin/reviewer/viewer roles and break-glass recovery | No |
 | D10 | Artifact store on AWS | Local EBS + S3 backup now; S3Store in a later phase | No |
 | D11 | Multiple sermons per service | Answered: one sermon per service; schema still allows N, detector proposes 1 | No |
-| D12 | Podcast feed: keep `podcast.pl` vs Georg output module | Keep `podcast.pl` + R2 sync; Georg writes data compatible with them | No |
+| D12 | Podcast feed: keep `podcast.pl` vs Georg output module | **Implemented both paths:** legacy WordPress/`podcast.pl` compatibility remains, and `static_archive` supplies a Georg-generated feed where wanted | No |
 | D13 | Google Drive auth: service account vs user OAuth | **Decided:** both supported; St. Paul (no Workspace) signs in as its own church Google account, which also stores the archive | No |
 | D14 | Hosting: stop-when-idle EC2 vs always-on | Stop-when-idle (owner agreed in principle) | No |
 | D15 | Mastering chain | **Decided:** ffmpeg-native (`acompressor` + loudness normalisation), A/B-checked by ear against the legacy Mono compressor + wavegain | No |
@@ -388,7 +407,9 @@ pre-migration backup and a refuse-on-newer-DB guard.
 | D17 | Several videos in one Drive folder | **Decided:** usually one recording that was interrupted and restarted, so treat the videos as ordered parts of one source and concatenate them; reviewer can exclude a part | No |
 | D18 | AWS account | New account intended for transfer to the church vs the existing us-east-2 project used by `stpaul-audio` | **Yes** |
 
-## 10. Phased plan to a minimal end-to-end system
+## 10. Historical phased plan to the first end-to-end system
+
+This roadmap is retained as implementation history. Phases 0–4 and several later capabilities have shipped by v0.1.12; it is not a list of current unfinished prerequisites. See §0 and the ADRs for the current shipped/planned boundary.
 
 **Phase 0 — Foundation (architect + 1 agent).** Repo, LICENSE/README/CONTRIBUTING/AGENTS.md, CI, ADRs 0001–0005, `core.contracts` and domain types, config schema, issue/PR templates, GitHub branch protection.
 *Exit:* CI green on `main`; contracts merged and reviewed.

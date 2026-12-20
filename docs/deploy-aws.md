@@ -62,6 +62,7 @@ Store, writes them to `/run/georg`, updates the Route 53 record (if configured),
    Optional parameters: `InstanceType` (default `t3.large`), `DataVolumeSize` (50),
    `Hostname` (`georg.stpaulaustin.org`), `OriginHostname` (`origin.georg.stpaulaustin.org`),
    `HostedZoneId` (empty = no DNS updates), `CertificateArn` (empty = no CloudFront),
+   `RedirectFromHostname` (empty = no edge redirect; see "Renaming the public hostname"),
    `WakeSchedule` (`cron(0 17-21 ? * SUN *)`: hourly 17:00–21:00, so a recording uploaded late is still found) and `WakeTimezone` (`America/Chicago`),
    `WakeScheduleState`, `SnapshotSchedule`, `SnapshotRetainCount`, `GitRef`, `SesIdentity`,
    `EnableS3Ingest` and `IngestRetentionDays` (see "S3 ingest").
@@ -143,6 +144,36 @@ Without `CertificateArn` the stack creates no distribution; point `Hostname` at 
 instance directly, set `OriginHostname` to that same name, and review links still
 work but nothing answers while the instance is stopped except the wake page's own
 URL (`WakeUrl` output).
+
+## Renaming the public hostname
+
+To move Georg from an old public name to `Hostname` without breaking existing review
+links, use a temporary edge redirect. The redirect is answered by CloudFront itself,
+so requests to the old name never reach or wake the EC2 instance.
+
+1. Issue or reissue the **us-east-1** ACM certificate so it covers both `Hostname` and
+   the old name (a dual-SAN certificate; the helper `cloudfront-certificate.yaml` is
+   for the single-new-name case, so use the ACM console/API or your own template for
+   the migration certificate). CloudFront requires both aliases to be covered by the
+   certificate attached to the distribution.
+2. Point both names at the distribution in DNS, then update the stack with the same
+   `Hostname`, the migration certificate in `CertificateArn`, and
+   `RedirectFromHostname=<old hostname>`. CloudFormation adds the old hostname as a
+   second distribution alias and attaches a viewer-request CloudFront Function only
+   when the parameter is non-empty.
+3. The function returns `302 Found` to `https://<Hostname><original path>[?<query>]`
+   with `Cache-Control: no-store` whenever the request's `Host` is the old name
+   (case-insensitively). It passes every other request through unchanged. Because it
+   is a 302 rather than a permanent redirect, browsers do not pin the migration while
+   DNS, certificates, or application settings are still being verified.
+4. If WordPress SSO is enabled, update the site's `wp-config.php` constant
+   `GEORG_BRIDGE_GEORG_URL` to the new Georg public base URL (for example
+   `https://georg.example.org`). Until it matches, the browser sign-in handoff can
+   fail even though ordinary review links redirect correctly.
+5. Update Georg's own canonical URL settings (`review.base_url` and any other place
+   the deployment records the public URL), test sign-in and a deep link through the old
+   hostname, then remove `RedirectFromHostname` and the extra certificate SAN only
+   after the old name is deliberately retired.
 
 ## Secrets (SSM Parameter Store)
 
