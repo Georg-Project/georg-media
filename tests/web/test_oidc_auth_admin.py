@@ -483,11 +483,71 @@ def test_clear_secret_switches_to_public(env: Any, monkeypatch: pytest.MonkeyPat
         assert current.secrets_ciphertext is None
 
 
-def test_env_ref_secret_saved_verbatim(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "typed",
+    ["env:GEORG_TEST_OIDC_SECRET", "ENV:GEORG_TEST_OIDC_SECRET", " env:GEORG_TEST_OIDC_SECRET "],
+)
+def test_env_ref_secret_rejected_on_save(
+    env: Any, monkeypatch: pytest.MonkeyPatch, typed: str
+) -> None:
+    """Web admins cannot enter new env:NAME references (server-secret exfiltration vector)."""
     client, engine = env
     monkeypatch.setenv("GEORG_TEST_OIDC_SECRET", CLIENT_SECRET)
     _login(client)
-    response = _save_enabled(client, monkeypatch, client_secret="env:GEORG_TEST_OIDC_SECRET")
+    response = _save_enabled(client, monkeypatch, client_secret=typed)
+    assert response.status_code == 400
+    assert "georg.toml" in response.text
+    with session_factory(engine).begin() as s:
+        assert OidcAuthRepository(s).current_version() is None
+
+
+@pytest.mark.parametrize("typed", ["env:GEORG_TEST_OIDC_SECRET", "ENV:X", " env:X "])
+def test_env_ref_secret_rejected_on_test_connection(
+    env: Any, monkeypatch: pytest.MonkeyPatch, typed: str
+) -> None:
+    client, _ = env
+    monkeypatch.setenv("GEORG_TEST_OIDC_SECRET", CLIENT_SECRET)
+    _login(client)
+    _patch_idp(monkeypatch, oidc_handler())
+    token = _csrf(client)
+    response = client.post(
+        "/admin/sign-in/oidc/test",
+        data={
+            "csrf_token": token,
+            "issuer_url": ISSUER,
+            "client_id": CLIENT_ID,
+            "client_secret": typed,
+        },
+    )
+    assert response.status_code == 200
+    assert "georg.toml" in response.text
+
+
+def _seed_toml_env_secret(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Simulate a georg.toml-seeded env:NAME reference in the active version."""
+    _, engine = env
+    monkeypatch.setenv("GEORG_TEST_OIDC_SECRET", CLIENT_SECRET)
+    with session_factory(engine).begin() as s:
+        repo = OidcAuthRepository(s)
+        repo.save(
+            enabled=True,
+            provider="custom",
+            issuer_url=ISSUER,
+            client_id=CLIENT_ID,
+            client_secret_ref="env:GEORG_TEST_OIDC_SECRET",
+            org_id=None,
+            source="toml_import",
+            created_by=None,
+        )
+
+
+def test_toml_env_secret_preserved_when_blank_and_issuer_unchanged(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, engine = env
+    _seed_toml_env_secret(env, monkeypatch)
+    _login(client)
+    response = _save_enabled(client, monkeypatch, client_secret="")
     assert response.status_code == 303
     with session_factory(engine).begin() as s:
         repo = OidcAuthRepository(s)
@@ -495,6 +555,79 @@ def test_env_ref_secret_saved_verbatim(env: Any, monkeypatch: pytest.MonkeyPatch
         assert current is not None
         assert current.client_secret_ref == "env:GEORG_TEST_OIDC_SECRET"
         assert current.secrets_ciphertext is None
+
+
+def test_toml_env_secret_test_connection_blank_issuer_unchanged(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _ = env
+    _seed_toml_env_secret(env, monkeypatch)
+    _login(client)
+    _patch_idp(monkeypatch, oidc_handler())
+    token = _csrf(client)
+    response = client.post(
+        "/admin/sign-in/oidc/test",
+        data={
+            "csrf_token": token,
+            "issuer_url": ISSUER,
+            "client_id": CLIENT_ID,
+            "client_secret": "",
+        },
+    )
+    assert response.status_code == 200
+    assert "verified" in response.text.lower()
+
+
+def test_toml_env_secret_issuer_change_refused_on_save(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, engine = env
+    _seed_toml_env_secret(env, monkeypatch)
+    _login(client)
+    response = _save_enabled(
+        client, monkeypatch, client_secret="", issuer_url="https://evil.example.org"
+    )
+    assert response.status_code == 400
+    assert "never" in response.text
+    with session_factory(engine).begin() as s:
+        current = OidcAuthRepository(s).current_version()
+        assert current is not None and current.issuer_url == ISSUER
+
+
+def test_toml_env_secret_issuer_change_refused_on_test_connection(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _ = env
+    _seed_toml_env_secret(env, monkeypatch)
+    _login(client)
+    _patch_idp(monkeypatch, oidc_handler())
+    token = _csrf(client)
+    response = client.post(
+        "/admin/sign-in/oidc/test",
+        data={
+            "csrf_token": token,
+            "issuer_url": "https://evil.example.org",
+            "client_id": CLIENT_ID,
+            "client_secret": "",
+        },
+    )
+    assert response.status_code == 200
+    assert "never" in response.text
+    assert "verified" not in response.text.lower()
+
+
+def test_toml_env_secret_replaced_by_literal(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    client, engine = env
+    _seed_toml_env_secret(env, monkeypatch)
+    _login(client)
+    response = _save_enabled(client, monkeypatch, client_secret="brand-new-literal-secret")
+    assert response.status_code == 303
+    with session_factory(engine).begin() as s:
+        repo = OidcAuthRepository(s)
+        current = repo.current_version()
+        assert current is not None
+        assert current.client_secret_ref == DB_SECRET_PLACEHOLDER
+        assert repo.decrypt_secrets(current.id)["client_secret"] == "brand-new-literal-secret"
 
 
 def test_disable_refused_without_other_path(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:

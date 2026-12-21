@@ -40,6 +40,7 @@ from georg.db.repositories import AuditRepository, UserRepository
 from georg.db.wordpress_auth_store import WordPressAuthRepository
 from georg.notify import redact
 from georg.web.auth import MIN_PASSWORD_LENGTH, CurrentUser, hash_password
+from georg.web.env_secret_guard import ENV_REF_FORM_ERROR, is_env_ref_input
 from georg.web.wordpress_auth_admin import SignInFormProblem
 
 CHECK_TIMEOUT_S: Final = 5.0
@@ -586,12 +587,11 @@ def register_oidc_signin_routes(
         if clear_secret:
             return None, None, None, "public"
         if secret_input:
-            if secret_input.startswith(SECRET_PREFIX):
-                return secret_input, None, resolve_secret(secret_input), "env"
+            if is_env_ref_input(secret_input):
+                raise SignInFormProblem(ENV_REF_FORM_ERROR)
             if require_storage and load_secret_box() is None:
                 raise SignInFormProblem(
-                    f"Saving a client secret in Georg requires {SECRETS_KEY_ENV} on the "
-                    "server; use an env:NAME reference instead."
+                    f"Saving a client secret in Georg requires {SECRETS_KEY_ENV} on the server."
                 )
             return DB_SECRET_PLACEHOLDER, secret_input, secret_input, "database"
         if current is None:
@@ -601,8 +601,8 @@ def register_oidc_signin_routes(
         if issuer_url and current.issuer_url != issuer_url:
             raise SignInFormProblem(
                 "The stored client secret belongs to the previous issuer and is never "
-                "sent to a different provider. Enter the new provider's client secret, "
-                "an env:NAME reference, or tick the public-client option."
+                "sent to a different provider. Enter the new provider's client secret "
+                "directly, or tick the public-client option."
             )
         plaintext = plaintext_secret(repo, current.client_secret_ref, current.id)
         return current.client_secret_ref, None, plaintext, "kept"

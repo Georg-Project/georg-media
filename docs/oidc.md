@@ -37,7 +37,10 @@ register a confidential client (client ID + secret) or a public PKCE client.
    matter), the **client ID**, and optionally the **client secret**. The secret field is
    write-only: leaving it blank keeps the stored secret, ticking "clear the secret" switches
    to a public PKCE client. Saving a literal secret in Georg requires `GEORG_SECRETS_KEY` on
-   the server (`georg secrets generate-key`); an `env:NAME` reference works without it. The
+   the server (`georg secrets generate-key`). `env:NAME` references cannot be typed into the
+   web UI — in hosted deployments they would expose server environment secrets — but a
+   reference seeded from `georg.toml` keeps working: leaving the field blank preserves it,
+   as long as the issuer URL is unchanged. The
    status badge shows where the secret lives (`Saved in Georg`, `From server (env:NAME — …)`,
    or `Not set — public PKCE client`).
 2. Use **Test connection** to run the live verification: discovery document (exact issuer

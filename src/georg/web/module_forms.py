@@ -21,6 +21,18 @@ from georg.core.secrets import (
     SecretResolver,
     db_secret_ref,
 )
+from georg.web.env_secret_guard import ENV_REF_FORM_ERROR, HOST_SWAP_ERROR, is_env_ref_input
+
+# Non-secret option fields identifying the host a module's secrets are sent to.
+# Changing one of these while keeping a TOML-seeded env:NAME secret would send the
+# server's environment variable to a different host, so the web UI requires a literal
+# secret instead. Module types absent here talk to fixed hosts (Google APIs).
+SECRET_HOST_FIELDS: Final[dict[str, tuple[str, ...]]] = {
+    "wordpress": ("base_url",),
+    "sftp": ("host", "port"),
+    "static_archive": ("provider", "endpoint_url", "region"),
+    "s3": ("endpoint_url", "region"),
+}
 
 MODULE_NAME_RE: Final = re.compile(r"^[a-z][a-z0-9_-]*$")
 
@@ -335,12 +347,10 @@ def parse_form_options(
                 elif not spec.required:
                     options[spec.name] = spec.default
                 continue
-            if raw.startswith(SECRET_PREFIX):
-                options[spec.name] = raw
-                clear_secrets.append(spec.name)
-            else:
-                new_secrets[spec.name] = raw
-                options[spec.name] = DB_SECRET_PLACEHOLDER
+            if is_env_ref_input(raw):
+                return {}, {}, [], ENV_REF_FORM_ERROR
+            new_secrets[spec.name] = raw
+            options[spec.name] = DB_SECRET_PLACEHOLDER
             continue
 
         if spec.kind == "bool":
@@ -406,6 +416,43 @@ def parse_form_options(
             validated[field] = DB_SECRET_PLACEHOLDER
         elif field in clear_secrets and field not in options:
             validated.pop(field, None)
+
+    # Host-swap guard: a TOML-seeded env:NAME secret preserved via a blank input may
+    # never be sent to a different host or endpoint than the current version targets.
+    host_fields = SECRET_HOST_FIELDS.get(module_type, ())
+    if host_fields and existing:
+
+        def normalized(opts: Mapping[str, Any]) -> Mapping[str, Any]:
+            # TOML-imported options may omit defaulted fields, and validators derive
+            # some host fields from others (region = "auto" for R2): compare only after
+            # running both sides through the same validation so an untouched host
+            # field is not misread as changed. Secret placeholders are substituted so
+            # key-format validators pass.
+            dummy = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+            cleaned = {
+                k: (dummy if isinstance(v, str) and v.startswith(("env:", "dbsecret:")) else v)
+                for k, v in opts.items()
+            }
+            if module_type == "sftp" and cleaned.get("private_key") == dummy:
+                cleaned["private_key"] = None
+                if not cleaned.get("password") and not cleaned.get("key_path"):
+                    cleaned["password"] = dummy
+            try:
+                return model.model_validate(cleaned).model_dump(mode="json")
+            except Exception:
+                return opts
+
+        existing_normalized = normalized(existing)
+        host_changed = any(validated.get(f) != existing_normalized.get(f) for f in host_fields)
+        if host_changed:
+            for field in MODULE_SECRET_FIELDS.get(module_type, ()):
+                kept = validated.get(field)
+                if (
+                    isinstance(kept, str)
+                    and kept.startswith(SECRET_PREFIX)
+                    and field not in new_secrets
+                ):
+                    return {}, {}, [], HOST_SWAP_ERROR
     return validated, new_secrets, clear_secrets, None
 
 

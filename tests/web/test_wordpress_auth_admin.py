@@ -622,7 +622,10 @@ def test_quick_fill_prefills_form(env: Any) -> None:
     assert filled.status_code == 200
     assert SITE in filled.text
     assert "2026-11" in filled.text
-    assert "env:GEORG_TEST_WP_KEY" in filled.text
+    # env:NAME references are never placed into the key input; quick-fill ticks the
+    # server-side reuse checkbox instead.
+    assert 'name="key" value="env' not in filled.text
+    assert 'name="reuse_output" value="website"' in filled.text
     assert SECRET not in filled.text
 
 
@@ -708,14 +711,75 @@ def test_history_table_shows_versions(env: Any, monkeypatch: pytest.MonkeyPatch)
     assert "Restore" in page.text or "current" in page.text
 
 
-def test_env_reference_key_save(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "typed", ["env:GEORG_TEST_WP_KEY", "ENV:GEORG_TEST_WP_KEY", " env:GEORG_TEST_WP_KEY "]
+)
+def test_env_reference_key_rejected_on_save(
+    env: Any, monkeypatch: pytest.MonkeyPatch, typed: str
+) -> None:
+    """Web admins cannot enter new env:NAME references (server-secret exfiltration vector)."""
     client, engine = env
     _login(client)
     _patch_bridge(monkeypatch, bridge_handler())
     token = _csrf(client)
     response = client.post(
         "/admin/sign-in/save",
-        data=_save_form(token, key="env:GEORG_TEST_WP_KEY", enabled="true"),
+        data=_save_form(token, key=typed, enabled="true"),
+        follow_redirects=False,
+    )
+    assert response.status_code == 400
+    assert "georg.toml" in response.text
+    with session_factory(engine).begin() as s:
+        assert WordPressAuthRepository(s).current_version() is None
+
+
+@pytest.mark.parametrize("typed", ["env:GEORG_TEST_WP_KEY", "ENV:X", " env:X "])
+def test_env_reference_key_rejected_on_test_connection(
+    env: Any, monkeypatch: pytest.MonkeyPatch, typed: str
+) -> None:
+    client, _ = env
+    _login(client)
+    _patch_bridge(monkeypatch, bridge_handler())
+    token = _csrf(client)
+    response = client.post(
+        "/admin/sign-in/test",
+        data={
+            "csrf_token": token,
+            "site_url": SITE,
+            "key_id": "test-key",
+            "key": typed,
+        },
+    )
+    assert response.status_code == 200
+    assert "georg.toml" in response.text
+    assert "verified" not in response.text.lower()
+
+
+def _seed_toml_env_key(env: Any) -> None:
+    """Simulate a georg.toml-seeded env:NAME key reference in the active version."""
+    _, engine = env
+    with session_factory(engine).begin() as s:
+        WordPressAuthRepository(s).save(
+            enabled=False,
+            site_url=SITE,
+            key_id="test-key",
+            key_ref="env:GEORG_TEST_WP_KEY",
+            source="toml_import",
+            created_by=None,
+        )
+
+
+def test_toml_env_key_preserved_when_blank_and_site_unchanged(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, engine = env
+    _seed_toml_env_key(env)
+    _login(client)
+    _patch_bridge(monkeypatch, bridge_handler())
+    token = _csrf(client)
+    response = client.post(
+        "/admin/sign-in/save",
+        data=_save_form(token, key="", enabled="true"),
         follow_redirects=False,
     )
     assert response.status_code == 303
@@ -723,6 +787,126 @@ def test_env_reference_key_save(env: Any, monkeypatch: pytest.MonkeyPatch) -> No
         current = WordPressAuthRepository(s).current_version()
         assert current is not None and current.key_ref == "env:GEORG_TEST_WP_KEY"
         assert current.secrets_ciphertext is None
+
+
+def test_toml_env_key_test_connection_blank_site_unchanged(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _ = env
+    _seed_toml_env_key(env)
+    _login(client)
+    _patch_bridge(monkeypatch, bridge_handler())
+    token = _csrf(client)
+    response = client.post(
+        "/admin/sign-in/test",
+        data={"csrf_token": token, "site_url": SITE, "key_id": "test-key", "key": ""},
+    )
+    assert response.status_code == 200
+    assert "verified" in response.text.lower()
+
+
+def test_toml_env_key_site_change_refused_on_save(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, engine = env
+    _seed_toml_env_key(env)
+    _login(client)
+    _patch_bridge(monkeypatch, bridge_handler())
+    token = _csrf(client)
+    response = client.post(
+        "/admin/sign-in/save",
+        data=_save_form(token, key="", site_url="https://evil.example.org", enabled="true"),
+        follow_redirects=False,
+    )
+    assert response.status_code == 400
+    assert "never sent" in response.text
+    with session_factory(engine).begin() as s:
+        current = WordPressAuthRepository(s).current_version()
+        assert current is not None and current.site_url == SITE
+
+
+def test_toml_env_key_site_change_refused_on_test_connection(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _ = env
+    _seed_toml_env_key(env)
+    _login(client)
+    _patch_bridge(monkeypatch, bridge_handler())
+    token = _csrf(client)
+    response = client.post(
+        "/admin/sign-in/test",
+        data={
+            "csrf_token": token,
+            "site_url": "https://evil.example.org",
+            "key_id": "test-key",
+            "key": "",
+        },
+    )
+    assert response.status_code == 200
+    assert "never sent" in response.text
+
+
+def test_toml_env_key_replaced_by_literal(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    client, engine = env
+    _seed_toml_env_key(env)
+    _login(client)
+    _patch_bridge(monkeypatch, bridge_handler())
+    replacement = base64.urlsafe_b64encode(b"n" * 32).rstrip(b"=").decode()
+    token = _csrf(client)
+    response = client.post(
+        "/admin/sign-in/save",
+        data=_save_form(token, key=replacement, enabled="true"),
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    with session_factory(engine).begin() as s:
+        repo = WordPressAuthRepository(s)
+        current = repo.current_version()
+        assert current is not None
+        assert repo.decrypt_secrets(current.id)["key"] == replacement
+
+
+def test_reuse_output_env_key_refused_for_different_host(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The TOML-seeded output env:NAME key may not be reused toward another host."""
+    client, _ = env
+    _login(client)
+    _patch_bridge(monkeypatch, bridge_handler())
+    token = _csrf(client)
+    response = client.post(
+        "/admin/sign-in/test",
+        data={
+            "csrf_token": token,
+            "site_url": "https://evil.example.org",
+            "key_id": "2026-11",
+            "key": "",
+            "reuse_output": "website",
+        },
+    )
+    assert response.status_code == 200
+    assert "never sent" in response.text
+
+
+def test_reuse_output_env_key_allowed_for_same_host(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _ = env
+    _login(client)
+    _patch_bridge(monkeypatch, bridge_handler())
+    token = _csrf(client)
+    response = client.post(
+        "/admin/sign-in/test",
+        data={
+            "csrf_token": token,
+            "site_url": SITE,
+            "key_id": "2026-11",
+            "key": "",
+            "reuse_output": "website",
+        },
+    )
+    assert response.status_code == 200
+    assert "verified" in response.text.lower()
 
 
 def test_save_disabled_without_handshake(env: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -750,15 +934,6 @@ def test_literal_key_requires_secrets_key(env: Any, monkeypatch: pytest.MonkeyPa
     response = client.post("/admin/sign-in/save", data=_save_form(token))
     assert response.status_code == 400
     assert SECRETS_KEY_ENV in response.text
-    # env references still work without the secrets key
-    _patch_bridge(monkeypatch, bridge_handler())
-    token = _csrf(client)
-    response = client.post(
-        "/admin/sign-in/save",
-        data=_save_form(token, key="env:GEORG_TEST_WP_KEY"),
-        follow_redirects=False,
-    )
-    assert response.status_code == 303
 
 
 def test_handshake_rejects_unrelated_redirect() -> None:

@@ -753,3 +753,92 @@ def test_feed_migration_save_enqueues_rebuild(env: tuple[TestClient, Engine, Geo
     jobs = [j for j in JobQueue(engine).list() if j.kind == REBUILD_OUTPUT]
     assert len(jobs) == 1
     assert jobs[0].payload["output"] == "archive"
+
+
+def _seed_r2_toml_archive(engine: Engine) -> int:
+    """Simulate a georg.toml-seeded R2 archive: env-referenced keys, no explicit region."""
+    from georg.db.module_store import create_module_with_secrets
+
+    with session_factory(engine).begin() as s:
+        mod, _ = create_module_with_secrets(
+            s,
+            kind="output",
+            name="archive",
+            module_type="static_archive",
+            options={
+                "provider": "r2",
+                "bucket": "sermons-r2-bucket",
+                "endpoint_url": "https://abc123.r2.cloudflarestorage.com",
+                "base_url": "https://sermons.example.org",
+                "auth_mode": "access_key",
+                "access_key_id": "env:GEORG_TEST_R2_AKID",
+                "secret_access_key": "env:GEORG_TEST_R2_SECRET",
+                "rendition": "sermon",
+                "church_name": "Grace Church",
+                "archive_title": "Sermon Archive",
+                "accent": "#354f8c",
+            },
+            renditions=["sermon"],
+            created_by=None,
+        )
+        return mod.id
+
+
+def test_r2_toml_env_archive_edit_without_region_change(
+    env: tuple[TestClient, Engine, GeorgConfig], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R2 derives region=auto during validation; an untouched edit must not be
+    misread as a host change when the TOML options omit region entirely."""
+    monkeypatch.setenv("GEORG_TEST_R2_AKID", "akid")
+    monkeypatch.setenv("GEORG_TEST_R2_SECRET", "r2secret")
+    client, engine, _ = env
+    mod_id = _seed_r2_toml_archive(engine)
+    _login(client, "root")
+    page = client.get(f"/admin/inputs-outputs/{mod_id}/edit")
+    assert page.status_code == 200
+    token = _csrf(page.text)
+    resp = client.post(
+        f"/admin/inputs-outputs/{mod_id}/edit",
+        data=_archive_form(
+            token,
+            opt_provider="r2",
+            opt_region="",
+            opt_endpoint_url="https://abc123.r2.cloudflarestorage.com",
+            opt_auth_mode="access_key",
+            opt_access_key_id="",
+            opt_secret_access_key="",
+            opt_church_name="Grace Church renamed",
+        ),
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303, resp.text[:2000]
+    with session_factory(engine)() as s:
+        ver = ModuleConfigRepository(s).current_version(mod_id)
+        assert ver.options["access_key_id"] == "env:GEORG_TEST_R2_AKID"
+        assert ver.options["church_name"] == "Grace Church renamed"
+
+
+def test_r2_toml_env_archive_endpoint_change_refused(
+    env: tuple[TestClient, Engine, GeorgConfig], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("GEORG_TEST_R2_AKID", "akid")
+    monkeypatch.setenv("GEORG_TEST_R2_SECRET", "r2secret")
+    client, engine, _ = env
+    mod_id = _seed_r2_toml_archive(engine)
+    _login(client, "root")
+    page = client.get(f"/admin/inputs-outputs/{mod_id}/edit")
+    token = _csrf(page.text)
+    resp = client.post(
+        f"/admin/inputs-outputs/{mod_id}/edit",
+        data=_archive_form(
+            token,
+            opt_provider="r2",
+            opt_region="",
+            opt_endpoint_url="https://evil.example.com",
+            opt_auth_mode="access_key",
+            opt_access_key_id="",
+            opt_secret_access_key="",
+        ),
+    )
+    assert resp.status_code == 400
+    assert "never sent" in resp.text

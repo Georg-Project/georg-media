@@ -35,6 +35,7 @@ from georg.db.wordpress_auth_store import WordPressAuthRepository
 from georg.modules.outputs.wordpress_signing import KEY_ID_PATTERN, GeorgSigner, decode_secret
 from georg.notify import redact
 from georg.web.auth import MIN_PASSWORD_LENGTH, CurrentUser, hash_password
+from georg.web.env_secret_guard import ENV_REF_FORM_ERROR, is_env_ref_input, url_host_key
 
 CHECK_TIMEOUT_S: Final = 10.0
 SIGN_IN_ACTION: Final = "georg_sign_in"
@@ -494,12 +495,13 @@ def register_signin_routes(
                         "name": output.name,
                         "base_url": output.options["base_url"],
                         "key_id": output.options["key_id"],
-                        "env_ref": key
-                        if isinstance(key, str) and key.startswith(SECRET_PREFIX)
-                        else "",
                         "reusable": bool(
                             isinstance(key, str)
-                            and (is_db_secret_ref(key) or key == DB_SECRET_PLACEHOLDER)
+                            and (
+                                is_db_secret_ref(key)
+                                or key == DB_SECRET_PLACEHOLDER
+                                or key.startswith(SECRET_PREFIX)
+                            )
                         ),
                     }
                 )
@@ -614,7 +616,7 @@ def register_signin_routes(
                     form = {
                         "site_url": output["base_url"],
                         "key_id": output["key_id"],
-                        "key_input": output["env_ref"],
+                        "key_input": "",
                         "enabled": bool(current and current.enabled),
                         "allow_insecure_http": bool(current and current.allow_insecure_http),
                         "reuse_output": output["name"] if output["reusable"] else "",
@@ -637,20 +639,24 @@ def register_signin_routes(
         current: Any,
         repo: WordPressAuthRepository,
         *,
+        site_url: str = "",
         require_storage: bool = True,
     ) -> tuple[str | None, str | None, str, str]:
-        """(key_ref for save, new secret plaintext or None, plaintext for testing, source label)."""
+        """(key_ref for save, new secret plaintext or None, plaintext for testing, source label).
+
+        A stored or output-reused key is only ever sent to the site it belongs to:
+        reusing it for a different host would disclose a server-side secret to that host.
+        """
         if key_input:
-            if key_input.startswith(SECRET_PREFIX):
-                return key_input, None, resolve_secret(key_input), "env"
+            if is_env_ref_input(key_input):
+                raise SignInFormProblem(ENV_REF_FORM_ERROR)
             try:
                 decode_secret(key_input)
             except ValueError as exc:
                 raise SignInFormProblem(f"The signing key is not valid: {exc}") from None
             if require_storage and load_secret_box() is None:
                 raise SignInFormProblem(
-                    f"Saving a key in Georg requires {SECRETS_KEY_ENV} on the server; "
-                    "use an env:NAME reference instead."
+                    f"Saving a key in Georg requires {SECRETS_KEY_ENV} on the server."
                 )
             return DB_SECRET_PLACEHOLDER, key_input, key_input, "database"
         if reuse_output:
@@ -664,8 +670,16 @@ def register_signin_routes(
                     raise SignInFormProblem(f"Output {reuse_output!r} was not found.")
                 version = module_repo.current_version(mod.id)
                 stored_key = version.options.get("key")
+                output_host = url_host_key(str(version.options.get("base_url") or ""))
+                target_host = url_host_key(site_url)
                 plaintext: str | None = None
                 if isinstance(stored_key, str) and stored_key.startswith(SECRET_PREFIX):
+                    if target_host and output_host and target_host != output_host:
+                        raise SignInFormProblem(
+                            "The output's key is a server environment reference bound to "
+                            "the output's own website and is never sent to a different "
+                            "address. Enter the signing key for this website directly."
+                        )
                     return stored_key, None, resolve_secret(stored_key), "env"
                 if isinstance(stored_key, str) and (
                     is_db_secret_ref(stored_key) or stored_key == DB_SECRET_PLACEHOLDER
@@ -691,8 +705,11 @@ def register_signin_routes(
                     return DB_SECRET_PLACEHOLDER, stored_key, stored_key, "database"
                 raise SignInFormProblem(f"Output {reuse_output!r} has no saved key to reuse.")
         if current is None or not current.key_ref:
+            raise SignInFormProblem("Enter the bridge signing key or reuse an output's key.")
+        if site_url and url_host_key(current.site_url) != url_host_key(site_url):
             raise SignInFormProblem(
-                "Enter the bridge signing key, an env:NAME reference, or reuse an output's key."
+                "The stored signing key belongs to the current website and is never sent "
+                "to a different address. Enter the signing key for the new website directly."
             )
         plaintext = plaintext_key(repo, current.key_ref, current.id)
         return current.key_ref, None, plaintext, "kept"
@@ -750,6 +767,7 @@ def register_signin_routes(
                     reuse_output.strip(),
                     current,
                     repo,
+                    site_url=_strip_userinfo(site_url.strip().rstrip("/")),
                     require_storage=False,
                 )
                 result = run_check_with_audit(
@@ -822,7 +840,7 @@ def register_signin_routes(
                 current = repo.current_version()
                 current_version_id = current.id if current is not None else None
                 key_ref, new_secret, plaintext, source_label = resolve_form_key(
-                    key.strip(), reuse_output.strip(), current, repo
+                    key.strip(), reuse_output.strip(), current, repo, site_url=site_url
                 )
                 if current is not None and current.enabled and not enabled:
                     raise SignInFormProblem(
