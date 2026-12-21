@@ -176,3 +176,30 @@ def test_used_reference_definition_indexes_adr(tmp_path: Path) -> None:
     )
     problems, _ = check_docs.check_all(tmp_path)
     assert problems == []
+
+
+def test_duplicate_definition_first_wins(tmp_path: Path) -> None:
+    make_tree(tmp_path)
+    # GitHub renders the first definition; the first target is broken even
+    # though the second exists, so validation must fail.
+    (tmp_path / "docs" / "architecture.md").write_text(
+        "See [the guide][guide].\n\n[guide]: missing-file.md\n[guide]: ../AGENTS.md\n"
+    )
+    problems, _ = check_docs.check_all(tmp_path)
+    assert any("broken link" in p for p in problems)
+
+
+def test_reference_label_whitespace_collapsed(tmp_path: Path) -> None:
+    make_tree(tmp_path)
+    # Discriminating both ways: the whitespace-collapsed match resolves the
+    # definition target, so a valid target passes and a broken one fails.
+    (tmp_path / "docs" / "architecture.md").write_text(
+        "See [the guide][my  guide].\n\n[my guide]: ../AGENTS.md\n"
+    )
+    problems, _ = check_docs.check_all(tmp_path)
+    assert problems == []
+    (tmp_path / "docs" / "architecture.md").write_text(
+        "See [the guide][my  guide].\n\n[my guide]: missing-file.md\n"
+    )
+    problems, _ = check_docs.check_all(tmp_path)
+    assert any("broken link" in p for p in problems)

@@ -88,22 +88,28 @@ def link_targets(text: str) -> list[str]:
     """
     body = strip_code_fences(text)
     targets = list(LINK_RE.findall(body))
-    definitions = {
-        label.lower(): target
-        for label, target in REFDEF_RE.findall(body)
-        if not label.startswith("^")
-    }
+
+    def normalize(label: str) -> str:
+        # GitHub matches reference labels case-insensitively with whitespace collapsed.
+        return " ".join(label.split()).lower()
+
+    definitions: dict[str, str] = {}
+    for raw_label, target in REFDEF_RE.findall(body):
+        if raw_label.startswith("^"):
+            continue  # footnote definition, not a link
+        # On duplicate labels GitHub renders the first definition.
+        definitions.setdefault(normalize(raw_label), target)
     # Usage scanning must not see the definition lines themselves: a leading
     # `[label]:` line is not a rendered use of the label.
     usage_body = re.sub(r"^\s*\[[^\]]+\]:[^\n]*$", "", body, flags=re.MULTILINE)
     # Full and collapsed reference usages: [text][label] and [text][].
     for m in re.finditer(r"(?<!!)\[([^\]]+)\]\[([^\]]*)\]", usage_body):
-        label = (m.group(2) or m.group(1)).lower()
+        label = normalize(m.group(2) or m.group(1))
         if label in definitions:
             targets.append(definitions[label])
     # Shortcut reference usages: [label] not followed by ( or [.
     for m in re.finditer(r"(?<!!)\[([^\]]+)\](?!\(|\[)", usage_body):
-        label = m.group(1).lower()
+        label = normalize(m.group(1))
         if label in definitions:
             targets.append(definitions[label])
     return [r[1:-1] if r.startswith("<") and r.endswith(">") else r for r in targets]
