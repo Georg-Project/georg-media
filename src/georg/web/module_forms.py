@@ -443,9 +443,7 @@ def parse_form_options(
                 return opts
 
         existing_normalized = normalized(existing)
-        host_changed = any(
-            validated.get(f) != existing_normalized.get(f) for f in host_fields
-        )
+        host_changed = any(validated.get(f) != existing_normalized.get(f) for f in host_fields)
         if host_changed:
             for field in MODULE_SECRET_FIELDS.get(module_type, ()):
                 kept = validated.get(field)
