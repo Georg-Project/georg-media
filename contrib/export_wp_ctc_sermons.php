@@ -135,7 +135,7 @@ function exporter_local_audio(string $url, ?string $audio_dir): ?array {
     if (!is_string($path) || $path === '') {
         return null;
     }
-    $base = basename($path);
+    $base = rawurldecode(basename($path));
     if ($base === '' || str_contains($base, '..')) {
         return null;
     }
@@ -200,7 +200,7 @@ foreach ($posts as $post) {
     $audio_url = is_string($audio) && trim($audio) !== '' ? trim($audio) : $enclosure['url'];
     if (is_string($audio_url) && $audio_url !== '' && $audio_base_url !== null) {
         $path = wp_parse_url($audio_url, PHP_URL_PATH);
-        $filename = is_string($path) ? basename($path) : '';
+        $filename = is_string($path) ? rawurldecode(basename($path)) : '';
         if ($filename !== '') {
             $audio_url = rtrim($audio_base_url, '/') . '/' . rawurlencode($filename);
         }
