@@ -583,13 +583,19 @@ class StaticArchiveOutput:
                     "title": item.title,
                     "preacher": item.preacher,
                     "series": item.series,
-                    "occasion": item.occasion,
+                    "occasion": item.occasion
+                    if item.occasion is not None
+                    else ((prior or {}).get("metadata") or {}).get("occasion"),
                     "scripture": list(item.scripture),
                 },
                 "summary": item.summary,
-                "transcript_markdown": item.transcript_markdown,
+                "transcript_markdown": item.transcript_markdown
+                if item.transcript_markdown is not None
+                else (prior or {}).get("transcript_markdown"),
                 "audio": audio,
-                "feed_guid": item.feed_guid,
+                "feed_guid": item.feed_guid
+                if item.feed_guid is not None
+                else (prior or {}).get("feed_guid"),
                 "first_published_at": first_published_at,
                 "updated_at": now,
             }

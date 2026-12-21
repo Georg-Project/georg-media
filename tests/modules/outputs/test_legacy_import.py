@@ -548,6 +548,26 @@ def test_import_preserves_feed_guid_author_and_historical_pubdate() -> None:
     assert "Sun, 06 Apr 2008 15:30:00" in feed
 
 
+def test_browser_style_reimport_preserves_bulk_metadata() -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.import_external_sermons(
+        [
+            import_item(
+                occasion="Christmas Eve",
+                transcript_markdown="Imported transcript",
+                feed_guid="https://legacy.example.org/episode/1",
+            )
+        ]
+    )
+    output.import_external_sermons([import_item()])
+    state_key = next(k for k in store.objects if k.startswith("_meta/publications/"))
+    state = json.loads(store.objects[state_key])
+    assert state["metadata"]["occasion"] == "Christmas Eve"
+    assert state["transcript_markdown"] == "Imported transcript"
+    assert state["feed_guid"] == "https://legacy.example.org/episode/1"
+
+
 def test_reimport_keeps_first_published_and_updates_transcript() -> None:
     store = FakeS3()
     output = make_output(store)
