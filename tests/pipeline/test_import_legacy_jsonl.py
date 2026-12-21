@@ -154,6 +154,24 @@ def test_import_legacy_jsonl_imports_audio_and_text_only_rows(
     assert "<itunes:author>Rev. A</itunes:author>" in feed
 
 
+def test_import_legacy_jsonl_normalizes_mime_parameters(
+    engine: Engine, tmp_path: Path, archive_store: FakeS3
+) -> None:
+    import_legacy_jsonl(
+        _config(tmp_path),
+        session_factory(engine),
+        "archive",
+        '{"date":"2010-01-03","title":"Audio","url":"https://files.example.org/a.mp3",'
+        '"size":45678,"mime":"audio/mpeg; charset=binary"}\n',
+    )
+    states = [
+        json.loads(raw)
+        for key, raw in archive_store.objects.items()
+        if key.startswith("_meta/publications/")
+    ]
+    assert states[0]["audio"]["mime"] == "audio/mpeg"
+
+
 def test_import_legacy_jsonl_rejects_malformed_row_before_writes(
     engine: Engine, tmp_path: Path, archive_store: FakeS3
 ) -> None:

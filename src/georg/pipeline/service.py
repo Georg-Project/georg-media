@@ -943,6 +943,8 @@ def import_legacy_jsonl(
     items: list[ExternalSermonImport] = []
     for row in rows:
         size, mime = row.size, row.mime
+        if mime is not None:
+            mime = mime.split(";", 1)[0].strip().lower()
         if row.url is not None and (verify_audio or size is None or mime is None):
             verified = verify_audio_url(row.url, head_fn=head_fn, managed_prefixes=managed_prefixes)
             if isinstance(verified, str):
