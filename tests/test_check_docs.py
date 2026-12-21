@@ -210,7 +210,8 @@ def test_indented_code_definition_is_not_a_definition(tmp_path: Path) -> None:
     # The indented example repeats the label inside a code block; GitHub only
     # honors the real (unindented) definition, which is valid.
     (tmp_path / "docs" / "architecture.md").write_text(
-        "See [the guide][guide].\n\nExample:\n\n    [guide]: missing-file.md\n\n[guide]: ../AGENTS.md\n"
+        "See [the guide][guide].\n\nExample:\n\n"
+        "    [guide]: missing-file.md\n\n[guide]: ../AGENTS.md\n"
     )
     problems, _ = check_docs.check_all(tmp_path)
     assert problems == []
