@@ -37,7 +37,9 @@ RETIRED_TERM = "Georg Passwords"
 EXCEPTIONS: tuple[tuple[str, str], ...] = ()
 
 LINK_RE = re.compile(r"(?<!!)\[[^\]]*\]\(([^)\s]+)[^)]*\)")
-REFDEF_RE = re.compile(r"^\s*\[([^\]]+)\]:\s+(\S+)", re.MULTILINE)
+# Reference definitions may be indented at most 3 spaces; deeper indent is an
+# indented code block in CommonMark, not a definition.
+REFDEF_RE = re.compile(r"^[ \t]{0,3}\[([^\]]+)\]:[ \t]+(\S+)", re.MULTILINE)
 REFUSE_RE = re.compile(r"(?<!!)\[[^\]]+\]\[([^\]]*)\]")
 HEADING_RE = re.compile(r"^#{1,6}\s+(.*?)\s*#*\s*$", re.MULTILINE)
 ADR_FILE_RE = re.compile(r"^(\d{4})-.+\.md$")
@@ -101,7 +103,7 @@ def link_targets(text: str) -> list[str]:
         definitions.setdefault(normalize(raw_label), target)
     # Usage scanning must not see the definition lines themselves: a leading
     # `[label]:` line is not a rendered use of the label.
-    usage_body = re.sub(r"^\s*\[[^\]]+\]:[^\n]*$", "", body, flags=re.MULTILINE)
+    usage_body = re.sub(r"^[ \t]{0,3}\[[^\]]+\]:[^\n]*$", "", body, flags=re.MULTILINE)
     # Full and collapsed reference usages: [text][label] and [text][].
     for m in re.finditer(r"(?<!!)\[([^\]]+)\]\[([^\]]*)\]", usage_body):
         label = normalize(m.group(2) or m.group(1))
