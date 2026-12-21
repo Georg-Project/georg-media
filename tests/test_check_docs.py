@@ -215,3 +215,12 @@ def test_indented_code_definition_is_not_a_definition(tmp_path: Path) -> None:
     )
     problems, _ = check_docs.check_all(tmp_path)
     assert problems == []
+
+
+def test_wrapped_reference_destination_checked(tmp_path: Path) -> None:
+    make_tree(tmp_path)
+    (tmp_path / "docs" / "architecture.md").write_text(
+        "See [the guide][guide].\n\n[guide]:\n    missing-file.md\n"
+    )
+    problems, _ = check_docs.check_all(tmp_path)
+    assert any("broken link" in p for p in problems)

@@ -39,7 +39,7 @@ EXCEPTIONS: tuple[tuple[str, str], ...] = ()
 LINK_RE = re.compile(r"(?<!!)\[[^\]]*\]\(([^)\s]+)[^)]*\)")
 # Reference definitions may be indented at most 3 spaces; deeper indent is an
 # indented code block in CommonMark, not a definition.
-REFDEF_RE = re.compile(r"^[ \t]{0,3}\[([^\]]+)\]:[ \t]+(\S+)", re.MULTILINE)
+REFDEF_RE = re.compile(r"^[ \t]{0,3}\[([^\]]+)\]:[ \t]*(?:\n[ \t]*)?(\S+)", re.MULTILINE)
 REFUSE_RE = re.compile(r"(?<!!)\[[^\]]+\]\[([^\]]*)\]")
 HEADING_RE = re.compile(r"^#{1,6}\s+(.*?)\s*#*\s*$", re.MULTILINE)
 ADR_FILE_RE = re.compile(r"^(\d{4})-.+\.md$")
