@@ -1035,7 +1035,10 @@ class StaticArchiveOutput:
     def _build_site(self, states: list[dict[str, Any]]) -> None:
         """Converge the bucket on the proposed generation; the completed build manifest
         is written last, so a crash mid-build simply retries against the ownership stub."""
-        proposed = self._generation(states)
+        current_by_key = {str(state.get("publication_key")): state for state in self._scan_states()}
+        for state in states:
+            current_by_key.setdefault(str(state.get("publication_key")), state)
+        proposed = self._generation(list(current_by_key.values()))
         prior_manifest = self._read_build_manifest()
         prior_objects: dict[str, str] = prior_manifest.get("objects") or {}
 
