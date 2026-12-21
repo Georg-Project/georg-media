@@ -29,7 +29,7 @@ from georg.web.env_secret_guard import ENV_REF_FORM_ERROR, HOST_SWAP_ERROR, is_e
 # secret instead. Module types absent here talk to fixed hosts (Google APIs).
 SECRET_HOST_FIELDS: Final[dict[str, tuple[str, ...]]] = {
     "wordpress": ("base_url",),
-    "sftp": ("host",),
+    "sftp": ("host", "port"),
     "static_archive": ("provider", "endpoint_url", "region"),
     "s3": ("endpoint_url", "region"),
 }
@@ -422,15 +422,30 @@ def parse_form_options(
     host_fields = SECRET_HOST_FIELDS.get(module_type, ())
     if host_fields and existing:
 
-        def host_value(opts: Mapping[str, Any], field_name: str) -> Any:
-            # TOML-imported options may omit defaulted fields; compare against the
-            # model default so an untouched host field is not misread as changed.
-            if opts.get(field_name) is not None:
-                return opts[field_name]
-            info = model.model_fields.get(field_name)
-            return info.get_default(call_default_factory=True) if info is not None else None
+        def normalized(opts: Mapping[str, Any]) -> Mapping[str, Any]:
+            # TOML-imported options may omit defaulted fields, and validators derive
+            # some host fields from others (region = "auto" for R2): compare only after
+            # running both sides through the same validation so an untouched host
+            # field is not misread as changed. Secret placeholders are substituted so
+            # key-format validators pass.
+            dummy = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+            cleaned = {
+                k: (dummy if isinstance(v, str) and v.startswith(("env:", "dbsecret:")) else v)
+                for k, v in opts.items()
+            }
+            if module_type == "sftp" and cleaned.get("private_key") == dummy:
+                cleaned["private_key"] = None
+                if not cleaned.get("password") and not cleaned.get("key_path"):
+                    cleaned["password"] = dummy
+            try:
+                return model.model_validate(cleaned).model_dump(mode="json")
+            except Exception:
+                return opts
 
-        host_changed = any(host_value(validated, f) != host_value(existing, f) for f in host_fields)
+        existing_normalized = normalized(existing)
+        host_changed = any(
+            validated.get(f) != existing_normalized.get(f) for f in host_fields
+        )
         if host_changed:
             for field in MODULE_SECRET_FIELDS.get(module_type, ()):
                 kept = validated.get(field)
