@@ -186,6 +186,10 @@ foreach ($posts as $post) {
         $skipped++;
         continue;
     }
+    if ((string) $post->post_password !== '') {
+        $skipped++;
+        continue;
+    }
     if ($exclude_podcast && (string) get_post_meta($post_id, '_ctc_sermon_podcast_exclude', true) === '1') {
         $skipped++;
         continue;
@@ -213,6 +217,7 @@ foreach ($posts as $post) {
 
     $permalink = get_permalink($post_id);
     $permalink = is_string($permalink) ? $permalink : '';
+    $feed_guid = is_string($post->guid) && $post->guid !== '' ? $post->guid : $permalink;
     $source_paths = [];
     $permalink_path = wp_parse_url($permalink, PHP_URL_PATH);
     if (is_string($permalink_path) && str_starts_with($permalink_path, '/')) {
@@ -247,7 +252,7 @@ foreach ($posts as $post) {
         'scripture' => exporter_first_text($post_id, 'ctc_sermon_book', ['ctc_sermon_book', '_ctc_sermon_book']),
         'transcript_markdown' => exporter_html_to_markdown((string) $post->post_content),
         'published_at' => gmdate('c', exporter_gmt_timestamp((string) $post->post_date_gmt)),
-        'feed_guid' => $permalink !== '' ? $permalink : null,
+        'feed_guid' => $feed_guid !== '' ? $feed_guid : null,
         'source_paths' => array_values($source_paths),
     ];
     if (is_string($audio_url) && $audio_url !== '') {
