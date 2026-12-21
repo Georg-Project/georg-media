@@ -37,8 +37,24 @@ RETIRED_TERM = "Georg Passwords"
 EXCEPTIONS: tuple[tuple[str, str], ...] = ()
 
 LINK_RE = re.compile(r"(?<!!)\[[^\]]*\]\(([^)\s]+)[^)]*\)")
+REFDEF_RE = re.compile(r"^\s*\[[^\]]+\]:\s+(\S+)", re.MULTILINE)
 HEADING_RE = re.compile(r"^#{1,6}\s+(.*?)\s*#*\s*$", re.MULTILINE)
 ADR_FILE_RE = re.compile(r"^(\d{4})-.+\.md$")
+FENCE_RE = re.compile(r"^(```|~~~)", re.MULTILINE)
+
+
+def strip_code_fences(text: str) -> str:
+    """Remove fenced code blocks so links/headings in examples are not checked."""
+    lines = text.splitlines(keepends=True)
+    out = []
+    in_fence = False
+    for line in lines:
+        if FENCE_RE.match(line):
+            in_fence = not in_fence
+            continue
+        if not in_fence:
+            out.append(line)
+    return "".join(out)
 
 
 def anchor_slug(heading: str) -> str:
@@ -47,6 +63,25 @@ def anchor_slug(heading: str) -> str:
     text = re.sub(r"[`*\[\]]", "", text)
     text = re.sub(r"[^\w\s-]", "", text, flags=re.UNICODE)
     return re.sub(r"\s+", "-", text.strip())
+
+
+def heading_anchors(text: str) -> set[str]:
+    """All GitHub-style anchors for a document, numbering repeated headings."""
+    anchors: set[str] = set()
+    counts: dict[str, int] = {}
+    for heading in HEADING_RE.findall(strip_code_fences(text)):
+        slug = anchor_slug(heading)
+        n = counts.get(slug, 0)
+        counts[slug] = n + 1
+        anchors.add(slug if n == 0 else f"{slug}-{n}")
+    return anchors
+
+
+def link_targets(text: str) -> list[str]:
+    """Raw link destinations: inline links (incl. angle-bracketed) and reference definitions."""
+    body = strip_code_fences(text)
+    raw = LINK_RE.findall(body) + REFDEF_RE.findall(body)
+    return [r[1:-1] if r.startswith("<") and r.endswith(">") else r for r in raw]
 
 
 def markdown_files(root: Path) -> list[Path]:
@@ -71,7 +106,7 @@ def check_links(root: Path, files: list[Path]) -> list[str]:
     problems = []
     for path in files:
         text = path.read_text(encoding="utf-8")
-        for raw in LINK_RE.findall(text):
+        for raw in link_targets(text):
             target = raw.split("#", 1)[0]
             anchor = raw.split("#", 1)[1] if "#" in raw else ""
             if re.match(r"^[a-z][a-z0-9+.-]*:", raw, re.IGNORECASE):
@@ -83,12 +118,13 @@ def check_links(root: Path, files: list[Path]) -> list[str]:
                 if not dest.exists():
                     problems.append(f"{path.relative_to(root)}: broken link: {raw}")
                     continue
-            if anchor and dest.suffix == ".md" and dest.is_file():
-                headings = {
-                    anchor_slug(m) for m in HEADING_RE.findall(dest.read_text(encoding="utf-8"))
-                }
-                if anchor not in headings:
-                    problems.append(f"{path.relative_to(root)}: broken anchor: {raw}")
+            if (
+                anchor
+                and dest.suffix == ".md"
+                and dest.is_file()
+                and anchor not in heading_anchors(dest.read_text(encoding="utf-8"))
+            ):
+                problems.append(f"{path.relative_to(root)}: broken anchor: {raw}")
     return problems
 
 
@@ -111,12 +147,15 @@ def check_adr_index(root: Path) -> list[str]:
     readme = adr_dir / "README.md"
     if readme.is_file():
         index_text = readme.read_text(encoding="utf-8")
-        indexed = set(LINK_RE.findall(index_text))
+        indexed = {
+            raw.split("#", 1)[0].removeprefix("./").removeprefix("<").removesuffix(">")
+            for raw in link_targets(index_text)
+        }
         for record in records:
             if record.name not in indexed:
                 problems.append(f"unindexed ADR: {record.name} (not linked in {ADR_DIR}/README.md)")
         for link in indexed:
-            if ADR_FILE_RE.match(link.split("#", 1)[0]) and not (adr_dir / link).exists():
+            if ADR_FILE_RE.match(link) and not (adr_dir / link).exists():
                 problems.append(f"dead ADR index link: {link}")
     return problems
 

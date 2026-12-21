@@ -98,3 +98,54 @@ def test_fails_on_zero_scanned_files(tmp_path: Path) -> None:
     problems, scanned = check_docs.check_all(tmp_path)
     assert scanned == 0
     assert any("empty scan" in p for p in problems)
+
+
+def test_ignores_links_inside_code_fences(tmp_path: Path) -> None:
+    make_tree(tmp_path)
+    (tmp_path / "docs" / "architecture.md").write_text(
+        "Example:\n\n```md\n[x](not-a-real-file.md)\n```\n"
+    )
+    problems, _ = check_docs.check_all(tmp_path)
+    assert problems == []
+
+
+def test_reference_style_link_target_checked(tmp_path: Path) -> None:
+    make_tree(tmp_path)
+    (tmp_path / "docs" / "architecture.md").write_text(
+        "See [the guide][guide].\n\n[guide]: missing-file.md\n"
+    )
+    problems, _ = check_docs.check_all(tmp_path)
+    assert any("broken link" in p for p in problems)
+
+
+def test_valid_reference_style_link_passes(tmp_path: Path) -> None:
+    make_tree(tmp_path)
+    (tmp_path / "docs" / "architecture.md").write_text(
+        "See [the guide][guide].\n\n[guide]: ../AGENTS.md\n"
+    )
+    problems, _ = check_docs.check_all(tmp_path)
+    assert problems == []
+
+
+def test_angle_bracket_destination_passes(tmp_path: Path) -> None:
+    make_tree(tmp_path)
+    (tmp_path / "docs" / "architecture.md").write_text("[x](<../AGENTS.md>)\n")
+    problems, _ = check_docs.check_all(tmp_path)
+    assert problems == []
+
+
+def test_repeated_heading_numbered_anchor_passes(tmp_path: Path) -> None:
+    make_tree(tmp_path)
+    (tmp_path / "docs" / "extra.md").write_text("# Dup\n\ntext\n\n# Dup\n")
+    (tmp_path / "docs" / "architecture.md").write_text("[x](extra.md#dup-1)\n")
+    problems, _ = check_docs.check_all(tmp_path)
+    assert problems == []
+
+
+def test_adr_indexed_with_dot_slash_and_fragment_passes(tmp_path: Path) -> None:
+    make_tree(tmp_path)
+    (tmp_path / "docs" / "adr" / "README.md").write_text(
+        "- [0001. First](./0001-first.md#status)\n"
+    )
+    problems, _ = check_docs.check_all(tmp_path)
+    assert not any("unindexed" in p or "dead ADR" in p for p in problems)
