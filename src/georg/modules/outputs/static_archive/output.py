@@ -511,6 +511,9 @@ class StaticArchiveOutput:
         """Exact would-be public URLs of an import batch, without writing anything."""
         for item in items:
             self.validate_external_sermon(item)
+        refusal = self._ownership_refusal_message()
+        if refusal is not None:
+            raise ModuleError(f"{self.name}: {refusal}")
         states = self._scan_states()
         planned: list[dict[str, Any]] = []
         targets: dict[str, str] = {}
