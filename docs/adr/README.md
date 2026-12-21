@@ -2,6 +2,14 @@
 
 Each significant decision gets a short record: `NNNN-title.md` with **Status**, **Context**, **Decision**, and **Consequences**. Records are not edited after acceptance; a later record supersedes an earlier one.
 
+## Provenance rules (Architect Charter v1.4.0)
+
+- Each record includes the **alternatives considered** and why each rejected alternative was rejected, not only the outcome.
+- Rejected, withdrawn, and superseded records are **retained** in this directory; they are never deleted.
+- IDs (`NNNN`) are **never reused**. When a proposal is folded into another record, its entry stays as a withdrawal pointing to the record that absorbed it. A later reversal links back to its predecessor.
+- At the decision it governs, label each consequential decision `owner-approved` or `delegated`, with the authority, date, and durable source where available; missing provenance is marked `unknown`.
+- Unresolved questions are tracked in [`../open-questions.md`](../open-questions.md) and linked to the governing decision once answered.
+
 ## Index
 
 - [0001. Modular monolith](0001-modular-monolith.md)

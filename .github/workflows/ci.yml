@@ -9,6 +9,11 @@ permissions:
   contents: read
 
 jobs:
+  # Manual/optional verification outside CI coverage (owners per AGENTS.md):
+  # Playwright browser tests (skipped without the extra), optional Google/Whisper
+  # extras, WP-CLI end-to-end (scripts/wordpress-e2e), and live AWS deploy/restore
+  # rehearsal — the last requires explicit project-owner approval; see
+  # docs/recovery-findings.md LT-004.
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -32,10 +37,22 @@ jobs:
         run: uv run pytest
       - name: SPDX headers
         run: uv run python scripts/check_spdx.py
+      - name: Documentation integrity
+        run: uv run python scripts/check_docs.py
       - name: PHP lint
-        run: find wordpress -name '*.php' -print0 | xargs -0 -n1 php -l
+        # Zero discovered files can never substantiate a pass (charter v1.4.0 validation completeness).
+        run: |
+          count=$(find wordpress -name '*.php' | wc -l)
+          echo "linting $count PHP files"
+          [ "$count" -gt 0 ]
+          find wordpress -name '*.php' -print0 | xargs -0 -n1 php -l
       - name: georg-bridge PHP tests
-        run: for t in wordpress/georg-bridge/tests/*-test.php; do php "$t" || exit 1; done
+        # Assert a nonzero test count so an empty glob cannot silently pass.
+        run: |
+          count=$(ls wordpress/georg-bridge/tests/*-test.php 2>/dev/null | wc -l)
+          echo "running $count georg-bridge tests"
+          [ "$count" -gt 0 ]
+          for t in wordpress/georg-bridge/tests/*-test.php; do php "$t" || exit 1; done
       - name: CloudFormation lint
         run: uvx cfn-lint deploy/aws/georg.yaml deploy/aws/cloudfront-certificate.yaml
       - name: Dependency licenses
