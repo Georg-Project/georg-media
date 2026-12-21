@@ -149,3 +149,30 @@ def test_adr_indexed_with_dot_slash_and_fragment_passes(tmp_path: Path) -> None:
     )
     problems, _ = check_docs.check_all(tmp_path)
     assert not any("unindexed" in p or "dead ADR" in p for p in problems)
+
+
+def test_footnote_is_not_a_link(tmp_path: Path) -> None:
+    make_tree(tmp_path)
+    (tmp_path / "docs" / "architecture.md").write_text(
+        "A claim.[^1]\n\n[^1]: Some note text that is not a link.\n"
+    )
+    problems, _ = check_docs.check_all(tmp_path)
+    assert problems == []
+
+
+def test_unused_reference_definition_is_not_an_index_entry(tmp_path: Path) -> None:
+    make_tree(tmp_path)
+    # Reference definition present but never used: GitHub renders no link,
+    # so the ADR must count as unindexed.
+    (tmp_path / "docs" / "adr" / "README.md").write_text("# ADRs\n\n[0001]: 0001-first.md\n")
+    problems, _ = check_docs.check_all(tmp_path)
+    assert any("unindexed ADR" in p for p in problems)
+
+
+def test_used_reference_definition_indexes_adr(tmp_path: Path) -> None:
+    make_tree(tmp_path)
+    (tmp_path / "docs" / "adr" / "README.md").write_text(
+        "# ADRs\n\n- [0001. First][0001]\n\n[0001]: 0001-first.md\n"
+    )
+    problems, _ = check_docs.check_all(tmp_path)
+    assert problems == []
