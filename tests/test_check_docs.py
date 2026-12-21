@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Tests for scripts/check_docs.py: the real repo passes, failing fixtures fail."""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+
+import check_docs
+
+
+def make_tree(root: Path) -> None:
+    """Minimal well-formed documentation tree."""
+    (root / "docs" / "adr").mkdir(parents=True)
+    for rel in check_docs.EXPECTED_FILES:
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("# Title\n\nSome text.\n")
+    (root / "docs" / "adr" / "0001-first.md").write_text("# 0001 First\n")
+    (root / "docs" / "adr" / "README.md").write_text(
+        "# ADRs\n\n## Index\n\n- [0001. First](0001-first.md)\n"
+    )
+
+
+def test_real_repo_passes() -> None:
+    root = Path(__file__).resolve().parent.parent
+    problems, scanned = check_docs.check_all(root)
+    assert scanned > 0
+    assert problems == []
+
+
+def test_fails_on_broken_relative_link(tmp_path: Path) -> None:
+    make_tree(tmp_path)
+    (tmp_path / "docs" / "architecture.md").write_text("[x](missing-file.md)\n")
+    problems, _ = check_docs.check_all(tmp_path)
+    assert any("broken link" in p for p in problems)
+
+
+def test_fails_on_broken_anchor(tmp_path: Path) -> None:
+    make_tree(tmp_path)
+    (tmp_path / "docs" / "architecture.md").write_text("[x](../AGENTS.md#no-such-heading)\n")
+    problems, _ = check_docs.check_all(tmp_path)
+    assert any("broken anchor" in p for p in problems)
+
+
+def test_passes_on_valid_anchor(tmp_path: Path) -> None:
+    make_tree(tmp_path)
+    (tmp_path / "AGENTS.md").write_text("# Agents\n\n## Real Heading\n")
+    (tmp_path / "docs" / "architecture.md").write_text("[x](../AGENTS.md#real-heading)\n")
+    problems, _ = check_docs.check_all(tmp_path)
+    assert problems == []
+
+
+def test_fails_on_duplicate_adr_id(tmp_path: Path) -> None:
+    make_tree(tmp_path)
+    (tmp_path / "docs" / "adr" / "0001-second.md").write_text("# dup\n")
+    problems, _ = check_docs.check_all(tmp_path)
+    assert any("duplicate ADR ID" in p for p in problems)
+
+
+def test_fails_on_unindexed_adr(tmp_path: Path) -> None:
+    make_tree(tmp_path)
+    (tmp_path / "docs" / "adr" / "0002-extra.md").write_text("# extra\n")
+    problems, _ = check_docs.check_all(tmp_path)
+    assert any("unindexed ADR" in p for p in problems)
+
+
+def test_fails_on_dead_adr_index_link(tmp_path: Path) -> None:
+    make_tree(tmp_path)
+    (tmp_path / "docs" / "adr" / "README.md").write_text("- [0009. Gone](0009-gone.md)\n")
+    problems, _ = check_docs.check_all(tmp_path)
+    assert any("dead ADR index link" in p for p in problems)
+
+
+def test_fails_on_exact_case_retired_term(tmp_path: Path) -> None:
+    make_tree(tmp_path)
+    (tmp_path / "docs" / "architecture.md").write_text("Georg Passwords is the old name.\n")
+    problems, _ = check_docs.check_all(tmp_path)
+    assert any("retired term" in p for p in problems)
+
+
+def test_lowercase_georg_passwords_passes(tmp_path: Path) -> None:
+    make_tree(tmp_path)
+    (tmp_path / "docs" / "architecture.md").write_text("there are no Georg passwords here.\n")
+    problems, _ = check_docs.check_all(tmp_path)
+    assert problems == []
+
+
+def test_fails_on_missing_expected_file(tmp_path: Path) -> None:
+    make_tree(tmp_path)
+    (tmp_path / "docs" / "open-questions.md").unlink()
+    problems, _ = check_docs.check_all(tmp_path)
+    assert any("missing expected file" in p for p in problems)
+
+
+def test_fails_on_zero_scanned_files(tmp_path: Path) -> None:
+    (tmp_path / "docs").mkdir()
+    problems, scanned = check_docs.check_all(tmp_path)
+    assert scanned == 0
+    assert any("empty scan" in p for p in problems)

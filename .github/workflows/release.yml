@@ -3,6 +3,11 @@ name: Release
 
 # Push a tag vX.Y.Z (matching georg.__version__, see docs/upgrading.md) to build
 # deploy/Dockerfile and publish ghcr.io/georg-project/georg-media:{X.Y.Z,X.Y,X}.
+# Irreversible-commitment note (Architect Charter v1.4.0): publishing a vX.Y.Z tag
+# overwrites the moving :X.Y and :X tags that hosts track, which is effectively
+# irreversible — tagging requires explicit project-owner approval and the pre-tag
+# version match enforced by the check below; see docs/upgrading.md for the full
+# pre-gate checklist.
 on:
   push:
     tags: ["v*"]

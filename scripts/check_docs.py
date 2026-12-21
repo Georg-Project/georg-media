@@ -1,0 +1,164 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Documentation-integrity checker (stdlib only).
+
+Validates, for the Markdown documentation set:
+
+- expected documentation roots and files exist and the scan is non-empty;
+- relative Markdown links resolve to real files, and ``#anchor`` fragments
+  match a heading in the target document;
+- ``docs/adr/`` records have unique ``NNNN`` IDs and stay in sync with the
+  index in ``docs/adr/README.md`` (no unindexed ADRs, no dead index links);
+- case-sensitive retired terminology: the exact string ``Georg Passwords``
+  (the retired product name) is forbidden — use ``Georg Vault`` — while
+  lowercase ``Georg passwords`` (local Media login passwords) is fine.
+
+Run with: `uv run python scripts/check_docs.py`
+"""
+
+import re
+import sys
+from pathlib import Path
+
+EXPECTED_FILES = (
+    "AGENTS.md",
+    "README.md",
+    "docs/architecture.md",
+    "docs/ARCHITECT-CHARTER.md",
+    "docs/adr/README.md",
+    "docs/open-questions.md",
+    "docs/recovery-findings.md",
+)
+ADR_DIR = "docs/adr"
+RETIRED_TERM = "Georg Passwords"
+
+# Documented narrow exceptions: (repo-relative path, exact substring) pairs whose
+# occurrence of otherwise-failing content is intentional, with the reason inline.
+# Keep empty unless a real exception is needed; each entry must say why.
+EXCEPTIONS: tuple[tuple[str, str], ...] = ()
+
+LINK_RE = re.compile(r"(?<!!)\[[^\]]*\]\(([^)\s]+)[^)]*\)")
+HEADING_RE = re.compile(r"^#{1,6}\s+(.*?)\s*#*\s*$", re.MULTILINE)
+ADR_FILE_RE = re.compile(r"^(\d{4})-.+\.md$")
+
+
+def anchor_slug(heading: str) -> str:
+    """GitHub-style anchor slug for a heading line."""
+    text = heading.strip().lower()
+    text = re.sub(r"[`*\[\]]", "", text)
+    text = re.sub(r"[^\w\s-]", "", text, flags=re.UNICODE)
+    return re.sub(r"\s+", "-", text.strip())
+
+
+def markdown_files(root: Path) -> list[Path]:
+    files = [p for p in sorted(root.glob("*.md"))]
+    docs = root / "docs"
+    if docs.is_dir():
+        files.extend(sorted(docs.rglob("*.md")))
+    return files
+
+
+def check_expected(root: Path) -> list[str]:
+    problems = []
+    for rel in EXPECTED_FILES:
+        if not (root / rel).is_file():
+            problems.append(f"missing expected file: {rel}")
+    if not (root / ADR_DIR).is_dir():
+        problems.append(f"missing expected directory: {ADR_DIR}")
+    return problems
+
+
+def check_links(root: Path, files: list[Path]) -> list[str]:
+    problems = []
+    for path in files:
+        text = path.read_text(encoding="utf-8")
+        for raw in LINK_RE.findall(text):
+            target = raw.split("#", 1)[0]
+            anchor = raw.split("#", 1)[1] if "#" in raw else ""
+            if re.match(r"^[a-z][a-z0-9+.-]*:", raw, re.IGNORECASE):
+                continue  # external URL or mailto
+            if not target:  # in-page anchor
+                dest = path
+            else:
+                dest = (path.parent / target).resolve()
+                if not dest.exists():
+                    problems.append(f"{path.relative_to(root)}: broken link: {raw}")
+                    continue
+            if anchor and dest.suffix == ".md" and dest.is_file():
+                headings = {
+                    anchor_slug(m) for m in HEADING_RE.findall(dest.read_text(encoding="utf-8"))
+                }
+                if anchor not in headings:
+                    problems.append(f"{path.relative_to(root)}: broken anchor: {raw}")
+    return problems
+
+
+def check_adr_index(root: Path) -> list[str]:
+    problems = []
+    adr_dir = root / ADR_DIR
+    if not adr_dir.is_dir():
+        return [f"missing expected directory: {ADR_DIR}"]
+    ids: dict[str, Path] = {}
+    records = []
+    for path in sorted(adr_dir.iterdir()):
+        m = ADR_FILE_RE.match(path.name)
+        if not m:
+            continue
+        records.append(path)
+        if m.group(1) in ids:
+            first = ids[m.group(1)].name
+            problems.append(f"duplicate ADR ID {m.group(1)}: {path.name} and {first}")
+        ids[m.group(1)] = path
+    readme = adr_dir / "README.md"
+    if readme.is_file():
+        index_text = readme.read_text(encoding="utf-8")
+        indexed = set(LINK_RE.findall(index_text))
+        for record in records:
+            if record.name not in indexed:
+                problems.append(f"unindexed ADR: {record.name} (not linked in {ADR_DIR}/README.md)")
+        for link in indexed:
+            if ADR_FILE_RE.match(link.split("#", 1)[0]) and not (adr_dir / link).exists():
+                problems.append(f"dead ADR index link: {link}")
+    return problems
+
+
+def check_retired_terms(root: Path, files: list[Path]) -> list[str]:
+    problems = []
+    exceptions: dict[Path, list[str]] = {}
+    for rel, needle in EXCEPTIONS:
+        exceptions.setdefault(root / rel, []).append(needle)
+    for path in files:
+        text = path.read_text(encoding="utf-8")
+        for needle in exceptions.get(path, []):
+            text = text.replace(needle, "")
+        if RETIRED_TERM in text:
+            problems.append(
+                f"{path.relative_to(root)}: retired term '{RETIRED_TERM}' — use 'Georg Vault' "
+                "(lowercase 'Georg passwords' for local Media login passwords is fine)"
+            )
+    return problems
+
+
+def check_all(root: Path) -> tuple[list[str], int]:
+    """Return (problems, scanned markdown count)."""
+    problems = check_expected(root)
+    files = markdown_files(root)
+    if len(files) == 0:
+        problems.append("empty scan: no Markdown files found")
+        return problems, 0
+    problems += check_links(root, files)
+    if (root / ADR_DIR).is_dir():
+        problems += check_adr_index(root)
+    problems += check_retired_terms(root, files)
+    return problems, len(files)
+
+
+def main() -> int:
+    problems, scanned = check_all(Path.cwd())
+    print(f"scanned {scanned} Markdown files")
+    for problem in problems:
+        print(problem)
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

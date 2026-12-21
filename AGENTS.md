@@ -20,6 +20,7 @@ uv run ruff check . && uv run ruff format --check .
 uv run mypy
 uv run pytest
 uv run python scripts/check_spdx.py
+uv run python scripts/check_docs.py
 ```
 
 All must pass. The PR description must list: what changed, how it satisfies each acceptance criterion, what you did not do, and any open questions.
@@ -36,7 +37,7 @@ An independent integration reviewer will check your PR against the issue's accep
 
 ## Architect governance & charter
 
-This project adopts the **Architect Charter v1.2.0** (source: `account-upload:account-architect-standards@1.2.0`, adopted 2026-12-21) with the local rules above preserved as variations. Domain owner: **Georg Media Architect**; parent: **Georg Chief Architect**. Cross-product contracts live in `Georg-Project/georg-architecture` as decisions `DEC-001`–`DEC-004`.
+This project adopts the **Architect Charter v1.4.0** — canonical source `XanC/architect-standards` (`ARCHITECT-CHARTER.md` v1.4.0), with a verbatim local copy at `docs/ARCHITECT-CHARTER.md` — adopted 2026-12-21, with the local rules above preserved as variations. Domain owner: **Georg Media Architect**; parent: **Georg Chief Architect**. Cross-product contracts live in `Georg-Project/georg-architecture` as decisions `DEC-001`–`DEC-004`.
 
 ### Authority and approvals
 
@@ -53,6 +54,41 @@ A role, skill, or handoff confers no new authority; observation is separate from
 One architect by default. Substantial implementation, investigation, and testing are delegated to focused workers, defaulting to the **Lite** model; a heavier model requires a justification in terms of specific risk, complexity, or demonstrated limitation, and only the affected task is escalated. Ordinary workers are briefed only on task-relevant rules, scope, exclusions, acceptance criteria, and evidence to return — they do not inherit architect succession or recursive reporting duties.
 
 Product-local decisions stay local; the project owner may work directly with any architect. Decisions affecting cross-product or shared interfaces, security, cost, or operations are escalated to the Georg Chief Architect.
+
+### Decision history & provenance
+
+At the rule it governs, identify a consequential decision as `owner-approved` or `delegated`, recording the authority, date, and durable source where available; mark missing provenance as `unknown` rather than guessing. Keep proposals and assumptions distinguishable from decisions. Unresolved questions live in the single register `docs/open-questions.md`; never silently promote a working assumption to policy. ADR provenance rules are in `docs/adr/README.md`.
+
+### Documentation integrity
+
+Each durable fact has one authoritative home: the **ADR** explains *why*, a **requirement** specifies observable *behavior*, the **architecture** describes *structure*, and a **runbook** guides *operations*. Other documents link instead of copying. `uv run python scripts/check_docs.py` is part of the required pre-PR checks and validates links, anchors, ADR indexing, and retired terminology.
+
+### Independence of review
+
+Agent agreement is not independent corroboration: trace evidence to its origin before treating a claim as verified. Distinguish **verification** (does the artifact match its specification) from **validation** (does it serve the actual need). Challenge consequential assumptions with counterexamples; flag claims that need human, user, or empirical confirmation, and report residual uncertainty instead of rounding it away.
+
+### Implementation assignments & specification gaps
+
+Every implementation assignment carries a worker brief: (1) owner, scope, and exclusions; (2) authoritative rules and edit boundaries; (3) acceptance criteria; (4) choice and escalation limits; (5) documentation duties; (6) checks with expected coverage; (7) evidence to return. Use engineering judgment for routine internal details. When the specification is silent about observable behavior or a consequential choice within delegated authority, update its authoritative home **in the same change**, record the rationale, and flag the choice for review — a completion report alone is insufficient; if the worker cannot edit that source, propose exact wording to its owner. Pause the affected work and escalate before implementing choices outside delegated authority or ambiguities affecting architecture, security, compatibility, or product intent.
+
+### Irreversible commitments & recovery findings
+
+Before an irreversible or costly-to-reverse action (permanent identifiers, forward-only migrations, tag publishes, stack mutations, trust relationships), record the pre-gate checklist: who decides, point of no return, prerequisites, dependencies, alternatives, consequences, recovery limits, required approvals, and a safe pre-gate check. Runbooks carry these callouts at the step they gate. Recovery findings are tracked under stable `LT-*` IDs in `docs/recovery-findings.md`. A `TBD` or private pointer alone does **not** prove recoverability: a finding stays `open` until an authorized successor verifies the reference can actually be resolved.
+
+### Validation completeness & manual coverage
+
+A zero-count scan, empty test discovery, skipped check, or missing directory can never substantiate a passing result: the check scripts assert nonzero counts (`scripts/check_spdx.py`, `scripts/check_licenses.py`, `scripts/check_docs.py`) and the test-suite includes failing fixtures proving drift is detected. Legitimate empty cases are defined in advance and reported explicitly. Remaining manual/optional verification and owners:
+
+| Check | Owner | Notes |
+| --- | --- | --- |
+| Playwright browser tests | Georg Media Architect | optional dev extra, skipped in default pytest |
+| Optional Google/Whisper extras | Georg Media Architect | verified on demand with recorded fixtures |
+| WP-CLI end-to-end (`scripts/wordpress-e2e`) | Georg Media Architect | manual, needs a disposable WordPress host |
+| Live AWS deploy/restore rehearsal | Xan (owner approval required) | never run by agents; see `docs/recovery-findings.md` LT-004 |
+
+### Upstream feedback
+
+Reusable local improvements are proposed upstream to `XanC/architect-standards` as sanitized, authorized proposals including the principle, evidence, tradeoffs, and applicability — never private operational detail.
 
 ### Public-repo privacy and repository self-sufficiency
 

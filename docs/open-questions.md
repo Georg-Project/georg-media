@@ -1,0 +1,9 @@
+# Open questions register
+
+Single discoverable register of unresolved questions for `Georg-Project/georg-media` (Architect Charter v1.4.0). Each question has a stable ID (`Q-001`…), a status, a recommendation, and a decision authority. A provisional answer carries a review trigger. Once answered, the question links to its governing decision (ADR or cross-product `DEC-*`). A working assumption is never silently promoted to policy — if it is consequential, it belongs here until decided.
+
+| ID | Question | Status | Recommendation | Decision authority | Review trigger | Governing decision |
+| --- | --- | --- | --- | --- | --- | --- |
+| Q-001 | Where exactly is the security boundary between a cross-product tenant administrator and the host operator, and which operations must stay host-operator-only? | open | Treat host-operator-only operations as those that can access unencrypted media, secrets, or the host network; tenant administration should need no host shell. Pending the Chief Architect cross-product decision. | Georg Chief Architect | Chief Architect publishes the cross-product DEC covering tenant-admin vs. host-operator boundaries | pending (expected `DEC-*` in `Georg-Project/georg-architecture`) |
+| Q-002 | Trademark policy for the Georg name and marks. | open | No recommendation from this project; tracked in PR #99 (`TRADEMARKS.md`), awaiting Xan's decision. Do not modify that PR. | Xan (project owner) | Xan decides on PR #99 | pending |
+| Q-003 | Should OIDC token-endpoint client authentication support a `client_secret_post` toggle alongside the default `client_secret_basic`? | open (provisional default) | Provisional V1 default: `client_secret_basic` only. Most IdPs advertise Basic; adding POST before it is needed widens configuration surface. | Georg Media Architect (delegated) | First IdP requiring POST-only authentication while advertising Basic support in its discovery document | pending |

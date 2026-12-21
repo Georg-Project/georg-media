@@ -39,6 +39,17 @@ Every boot `georg-boot.service` reads all parameters under `/georg/` from SSM Pa
 Store, writes them to `/run/georg`, updates the Route 53 record (if configured), and then
 `georg.service` runs `docker compose up`. Logs: `journalctl -u georg-boot -u georg`.
 
+> **Irreversible-commitment pre-gate (Architect Charter v1.4.0).** Before creating or mutating the CloudFormation stack, hostnames, or ACM certificates, confirm:
+>
+> - **Who decides:** the project owner (Xan) — production AWS mutations are owner-run.
+> - **Point of no return:** stack deletion destroys the data volume unless snapshots exist; certificate/hostname changes propagate to CloudFront and DNS publicly.
+> - **Prerequisites:** secrets exist in SSM; AMI/VPC/subnet IDs verified; DNS hosted zone confirmed.
+> - **Alternatives:** a change-set dry run (`aws cloudformation deploy --no-execute-changeset` equivalent) reviews mutations before applying.
+> - **Consequences:** stack recreation without snapshots loses the database and artifacts; hostname changes invalidate TLS certificates and published URLs.
+> - **Recovery limits:** DLM snapshots and the Litestream S3 replica are the only restore paths (see LT-004 in `docs/recovery-findings.md` — restore is a documented assumption, not recently live-tested).
+> - **Required approvals:** explicit owner approval for any production stack mutation.
+> - **Safe pre-gate check:** validate the template (`cfn-lint`, `aws cloudformation validate-template`) and preview a change set — neither mutates anything.
+
 ## First deployment
 
 1. **Pick inputs.** A VPC and a public subnet (the default VPC is fine) and the current

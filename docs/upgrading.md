@@ -5,6 +5,17 @@
 Georg's version lives in two places that must agree: `pyproject.toml`
 (`[project] version`) and `src/georg/__init__.py` (`__version__`).
 
+> **Irreversible-commitment pre-gate (Architect Charter v1.4.0).** Before tagging `vX.Y.Z` and before any forward-only database migration on a host, confirm:
+>
+> - **Who decides:** the project owner (Xan) — a release or tag requires explicit owner approval.
+> - **Point of no return:** pushing the tag publishes moving GHCR tags (`:X.Y`, `:X`) that hosts pulling by major/minor will consume; a database migrated forward cannot be read by older code.
+> - **Prerequisites:** version agreement in `pyproject.toml` and `src/georg/__init__.py`; CI green on `main`.
+> - **Alternatives:** an exact-pin host upgrades only by explicit decision, so unpinned majors absorb the release immediately.
+> - **Consequences:** published tags are effectively permanent (deleting a tag does not unpublish pulled images); migrations are forward-only.
+> - **Recovery limits:** rollback restores the pre-migration database backup and previous image — data written post-migration is lost on rollback.
+> - **Required approvals:** explicit owner approval for the release; upgrades on production hosts are owner-run.
+> - **Safe pre-gate check:** dry-run `georg check-config` against the new image and confirm `<data_dir>/backups/` is writable before restarting containers — neither crosses a one-way gate.
+
 1. Bump both to `X.Y.Z` on `main`.
 2. `git tag vX.Y.Z && git push origin vX.Y.Z` — never tag anything else.
 3. The `Release` workflow checks the tag matches the version, builds

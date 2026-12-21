@@ -8,6 +8,7 @@ Run with: `uv run --no-dev --with pip-licenses python scripts/check_licenses.py`
 import json
 import subprocess
 import sys
+from typing import Any
 
 ALLOWED_SUBSTRINGS = (
     "MIT",
@@ -35,6 +36,24 @@ KNOWN_LICENSES = {
 }
 
 
+def disallowed_packages(packages: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
+    """Return (packages with disallowed/unknown licenses, count of checked packages).
+
+    A package is "checked" when it is neither ignored nor blank in the input, so a
+    zero checked count means the scan never really ran and must fail.
+    """
+    bad = []
+    checked = 0
+    for pkg in packages:
+        if pkg["Name"].lower() in IGNORED_PACKAGES:
+            continue
+        checked += 1
+        license_text = KNOWN_LICENSES.get(pkg["Name"].lower(), pkg["License"])
+        if not any(s in license_text for s in ALLOWED_SUBSTRINGS):
+            bad.append(pkg)
+    return bad, checked
+
+
 def main() -> int:
     out = subprocess.run(
         [sys.executable, "-m", "piplicenses", "--format=json", "--from=mixed"],
@@ -42,14 +61,11 @@ def main() -> int:
         capture_output=True,
         text=True,
     ).stdout
-    bad = [
-        pkg
-        for pkg in json.loads(out)
-        if pkg["Name"].lower() not in IGNORED_PACKAGES
-        and not any(
-            s in KNOWN_LICENSES.get(pkg["Name"].lower(), pkg["License"]) for s in ALLOWED_SUBSTRINGS
-        )
-    ]
+    bad, checked = disallowed_packages(json.loads(out))
+    if checked == 0:
+        print("empty scan: 0 non-ignored packages checked (piplicenses output was empty?)")
+        return 1
+    print(f"checked {checked} packages")
     for pkg in bad:
         print(f"disallowed or unknown license: {pkg['Name']} {pkg['Version']}: {pkg['License']}")
     return 1 if bad else 0

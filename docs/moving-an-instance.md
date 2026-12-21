@@ -20,6 +20,17 @@ This writes a tar containing:
   absolute filesystem path replaced by a token the import remaps;
 - `artifacts/<sha256>` — every artifact file still present in the store.
 
+> **Irreversible-commitment pre-gate (Architect Charter v1.4.0).** Before running `georg export` — the step that permanently freezes the source instance — confirm:
+>
+> - **Who decides:** the project owner (Xan) approves the move; the freeze is irreversible.
+> - **Point of no return:** `instance_identity.state` becomes `frozen`; the source can never resume discovery or publishing.
+> - **Prerequisites:** running jobs drained; the operator knows where the bundle will be imported.
+> - **Alternatives:** copy-based rehearsal without export (read-only) if the move is uncertain.
+> - **Consequences:** the source deployment stops serving its church permanently; recovery is import on the new host, not un-freezing.
+> - **Recovery limits:** a frozen instance may export again but never resume; rollback means continuing on the old host is impossible after freeze.
+> - **Required approvals:** explicit owner approval before the freeze.
+> - **Safe pre-gate check:** verify the new host configuration and secrets are ready *before* exporting; the check itself crosses no one-way gate.
+
 **Exporting freezes the source.** `instance_identity.state` becomes `frozen`:
 discovery and publishing there stop for good (the worker's `discover`/`publish`
 jobs and the web approve/publish endpoints all refuse it), so two deployments
