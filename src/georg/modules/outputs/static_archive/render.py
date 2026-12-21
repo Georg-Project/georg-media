@@ -433,7 +433,9 @@ def feed_xml(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> byt
         if not enclosure_url:
             continue
         enclosure = xml_escape(enclosure_url)
-        guid = xml_escape(f"georg-archive:{state['publication_key']}")
+        feed_guid = str(state.get("feed_guid") or f"georg-archive:{state['publication_key']}")
+        guid_permalink = "true" if feed_guid.startswith(("http://", "https://")) else "false"
+        guid = xml_escape(feed_guid)
         pub_date = ""
         if state.get("first_published_at"):
             try:
@@ -444,6 +446,9 @@ def feed_xml(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> byt
             except ValueError:
                 pub_date = ""
         summary = xml_escape(str(state.get("summary") or ""))
+        author = ""
+        if meta.get("preacher"):
+            author = f"<itunes:author>{xml_escape(str(meta['preacher']))}</itunes:author>"
         duration = ""
         if audio.get("duration_ms"):
             seconds = audio["duration_ms"] // 1000
@@ -455,12 +460,13 @@ def feed_xml(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> byt
             "<item>"
             f"<title>{item_title}</title>"
             f"<link>{link}</link>"
-            f'<guid isPermaLink="false">{guid}</guid>'
+            f'<guid isPermaLink="{guid_permalink}">{guid}</guid>'
             f"{pub_date}"
             f"<description>{summary}</description>"
             f'<enclosure url="{enclosure}" length="{audio["size"]}" '
             f'type="{xml_escape(str(audio["mime"]))}"/>'
             f"{duration}"
+            f"{author}"
             "</item>"
         )
     new_feed_url = ""

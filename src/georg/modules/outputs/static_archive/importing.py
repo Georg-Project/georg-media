@@ -8,12 +8,15 @@ layer, or the network unless the caller passes a real HEAD callable.
 """
 
 import csv
+import hashlib
 import ipaddress
+import json
 import re
 import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import date, datetime
 from io import StringIO
 from urllib.parse import urlsplit
 
@@ -274,3 +277,164 @@ def verify_audio_url(
     if not (mime.startswith(AUDIO_MIME_PREFIXES) or mime in AUDIO_MIME_TYPES):
         return f"HEAD Content-Type {mime!r} is not audio"
     return size, mime
+
+
+@dataclass(frozen=True)
+class JsonlImportRow:
+    """One validated bulk legacy-import row, independent of module internals."""
+
+    legacy_id: str
+    service_date: date
+    title: str
+    url: str | None
+    size: int | None
+    mime: str | None
+    duration_ms: int | None
+    key: str | None
+    preacher: str | None
+    series: str | None
+    occasion: str | None
+    scripture: tuple[str, ...]
+    summary: str | None
+    transcript_markdown: str | None
+    published_at: datetime | None
+    feed_guid: str | None
+    source_paths: tuple[str, ...]
+
+
+def _optional_text(value: object, name: str) -> str | None:
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{name} must be a string")
+    return value
+
+
+def _optional_int(value: object, name: str) -> int | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} must be an integer")
+    return value
+
+
+def _json_scripture(value: object) -> tuple[str, ...]:
+    if value is None or value == "":
+        return ()
+    if isinstance(value, str):
+        return (value,)
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return tuple(value)
+    raise ValueError("scripture must be a string or a list of strings")
+
+
+def _json_source_paths(raw: dict[str, object]) -> tuple[str, ...]:
+    values: list[str] = []
+    single = raw.get("source_path")
+    if single is not None:
+        if not isinstance(single, str):
+            raise ValueError("source_path must be a string")
+        values.append(single)
+    multiple = raw.get("source_paths")
+    if multiple is not None:
+        if not isinstance(multiple, list) or not all(isinstance(v, str) for v in multiple):
+            raise ValueError("source_paths must be a list of strings")
+        values.extend(multiple)
+    cleaned: list[str] = []
+    for value in values:
+        path = value.strip()
+        if not path.startswith("/") or path.startswith("//") or ".." in path.split("/"):
+            raise ValueError("source paths must be relative URL paths beginning with /")
+        if path not in cleaned:
+            cleaned.append(path)
+    return tuple(cleaned)
+
+
+def deterministic_legacy_id(service_date: date, title: str, url: str | None) -> str:
+    """Stable fallback id from the public audio URL, else date + title."""
+    from georg.modules.outputs.static_archive import render
+
+    basis = url if url else f"{service_date.isoformat()} {title}"
+    digest = hashlib.sha256(basis.encode()).hexdigest()[:10]
+    return f"{render.slugify(title, 36)}-{digest}"
+
+
+def parse_jsonl_rows(text: str) -> tuple[list[JsonlImportRow], list[str]]:
+    """Parse newline-delimited bulk-import JSON without a byte or row-count cap.
+
+    Every line is one JSON object. `transcript_markdown` is a JSON string and may
+    therefore contain escaped newlines; physical blank lines are ignored. Errors
+    are line-numbered and non-fatal to parsing so callers can report all bad rows.
+    """
+    rows: list[JsonlImportRow] = []
+    errors: list[str] = []
+    for line_number, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            decoded = json.loads(line)
+            if not isinstance(decoded, dict):
+                raise ValueError("row must be a JSON object")
+            raw: dict[str, object] = decoded
+            if not isinstance(raw.get("date"), str) or not raw.get("date"):
+                raise ValueError("date is required")
+            if not isinstance(raw.get("title"), str) or not raw.get("title"):
+                raise ValueError("title is required")
+            service_date = date.fromisoformat(str(raw["date"]))
+            title = str(raw["title"]).strip()
+            if not title:
+                raise ValueError("title is required")
+            url = _optional_text(raw.get("url"), "url")
+            size = _optional_int(raw.get("size"), "size")
+            mime = _optional_text(raw.get("mime"), "mime")
+            duration_ms = _optional_int(raw.get("duration_ms"), "duration_ms")
+            if duration_ms is None:
+                duration = raw.get("duration")
+                if duration is not None and duration != "":
+                    if isinstance(duration, int) and not isinstance(duration, bool):
+                        duration_ms = duration * 1000
+                    elif isinstance(duration, str):
+                        duration_ms = parse_duration_ms(duration)
+                    else:
+                        raise ValueError("duration must be seconds or MM:SS/HH:MM:SS")
+            published_raw = _optional_text(raw.get("published_at"), "published_at")
+            published_at = datetime.fromisoformat(published_raw) if published_raw else None
+            legacy_id = _optional_text(raw.get("legacy_id"), "legacy_id")
+            rows.append(
+                JsonlImportRow(
+                    legacy_id=legacy_id or deterministic_legacy_id(service_date, title, url),
+                    service_date=service_date,
+                    title=title,
+                    url=url,
+                    size=size,
+                    mime=mime,
+                    duration_ms=duration_ms,
+                    key=_optional_text(raw.get("key"), "key"),
+                    preacher=_optional_text(raw.get("preacher"), "preacher"),
+                    series=_optional_text(raw.get("series"), "series"),
+                    occasion=_optional_text(raw.get("occasion"), "occasion"),
+                    scripture=_json_scripture(raw.get("scripture")),
+                    summary=_optional_text(raw.get("summary"), "summary"),
+                    transcript_markdown=_optional_text(
+                        raw.get("transcript_markdown"), "transcript_markdown"
+                    ),
+                    published_at=published_at,
+                    feed_guid=_optional_text(raw.get("feed_guid"), "feed_guid"),
+                    source_paths=_json_source_paths(raw),
+                )
+            )
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            errors.append(f"line {line_number}: {exc}")
+    return rows, errors
+
+
+def redirect_csv(mappings: list[tuple[str, str]]) -> str:
+    """Deterministic two-column redirect CSV sorted by source path."""
+    from io import StringIO
+
+    out = StringIO(newline="")
+    writer = csv.writer(out, lineterminator="\n")
+    writer.writerow(("source_path", "target_url"))
+    for source, target in sorted(set(mappings)):
+        writer.writerow((source, target))
+    return out.getvalue()

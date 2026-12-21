@@ -3,8 +3,9 @@
 duration/CSV parsing, HEAD-verification failure matrix, legacy prefix listing,
 public URL resolution, and re-import editing state."""
 
+import json
 from collections.abc import Callable
-from datetime import date
+from datetime import UTC, date, datetime
 
 import pytest
 from test_static_archive import FakeS3, fixed_clock
@@ -16,6 +17,8 @@ from georg.modules.outputs.static_archive.importing import (
     legacy_public_url,
     parse_csv_rows,
     parse_duration_ms,
+    parse_jsonl_rows,
+    redirect_csv,
     url_safety_error,
     verify_audio_url,
 )
@@ -396,3 +399,193 @@ def test_imported_legacy_id_survives_church_rename() -> None:
     rows = renamed.imported_legacy_sermons()
     assert len(rows) == 1
     assert rows[0]["legacy_id"] == "audio/2015/first.mp3"
+
+
+# ----- bulk JSONL parsing and redirects -------------------------------------
+
+
+def test_parse_jsonl_text_only_full_metadata() -> None:
+    line = (
+        '{"date":"2010-05-02","title":"Text Only","preacher":"Rev. B",'
+        '"series":"Easter","occasion":"Morning","scripture":["John 1:1","Psalm 23"],'
+        '"summary":"Summary","transcript_markdown":"First paragraph.\\n\\nSecond paragraph.",'
+        '"published_at":"2010-05-02T15:00:00Z","feed_guid":"https://legacy.example.org/sermons/text-only/",'
+        '"source_paths":["/sermons/text-only/"],"legacy_id":"legacy-1"}'
+    )
+    rows, errors = parse_jsonl_rows(line + "\n")
+    assert errors == []
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.url is None and row.size is None and row.mime is None
+    assert row.scripture == ("John 1:1", "Psalm 23")
+    assert row.transcript_markdown == "First paragraph.\n\nSecond paragraph."
+    assert row.published_at is not None
+    assert row.feed_guid == "https://legacy.example.org/sermons/text-only/"
+    assert row.source_paths == ("/sermons/text-only/",)
+
+
+def test_parse_jsonl_audio_fields_and_durations() -> None:
+    rows, errors = parse_jsonl_rows(
+        '{"date":"2011-01-02","title":"Audio","url":"https://files.example.org/a.mp3",'
+        '"size":123,"mime":"audio/mpeg","duration":"1:02:03","key":"a.mp3",'
+        '"source_path":"/old/audio/"}\n'
+    )
+    assert errors == []
+    assert rows[0].duration_ms == 3_723_000
+    assert rows[0].size == 123
+    assert rows[0].source_paths == ("/old/audio/",)
+
+
+def test_parse_jsonl_deterministic_legacy_id_fallback() -> None:
+    text = '{"date":"2011-01-02","title":"Same Title"}\n' * 2
+    rows, errors = parse_jsonl_rows(text)
+    assert errors == []
+    assert rows[0].legacy_id == rows[1].legacy_id
+    assert rows[0].legacy_id.startswith("same-title-")
+
+
+def test_parse_jsonl_handles_over_one_thousand_rows() -> None:
+    text = "".join(
+        json.dumps(
+            {
+                "date": "2011-01-02",
+                "title": f"Sermon {index}",
+                "transcript_markdown": "line one\nline two",
+            }
+        )
+        + "\n"
+        for index in range(1100)
+    )
+    rows, errors = parse_jsonl_rows(text)
+    assert errors == []
+    assert len(rows) == 1100
+    assert rows[-1].transcript_markdown == "line one\nline two"
+
+
+def test_parse_jsonl_reports_line_errors() -> None:
+    rows, errors = parse_jsonl_rows(
+        '{"date":"2011-01-02","title":"ok"}\n{"date":"bad","title":"bad date"}\nnot json\n'
+    )
+    assert len(rows) == 1
+    assert len(errors) == 2
+    assert errors[0].startswith("line 2:")
+    assert errors[1].startswith("line 3:")
+
+
+def test_redirect_csv_is_deterministic_and_sorted() -> None:
+    first = redirect_csv([("/b/", "https://x/b"), ("/a/", "https://x/a"), ("/a/", "https://x/a")])
+    assert first == redirect_csv([("/a/", "https://x/a"), ("/b/", "https://x/b")])
+    assert first == "source_path,target_url\n/a/,https://x/a\n/b/,https://x/b\n"
+
+
+# ----- text-only external import state --------------------------------------
+
+
+def test_import_text_only_legacy_sermon_renders_without_audio() -> None:
+    store = FakeS3()
+    output = make_output(store)
+    refs = output.import_external_sermons(
+        [
+            import_item(
+                url=None,
+                size=None,
+                mime=None,
+                legacy_id="text-only-1",
+                transcript_markdown="A complete legacy transcript.",
+                preacher="Rev. Text",
+            )
+        ]
+    )
+    assert refs[0].url is not None
+    state_key = next(k for k in store.objects if k.startswith("_meta/publications/"))
+    state = json.loads(store.objects[state_key])
+    assert state["audio"] is None
+    assert state["transcript_markdown"] == "A complete legacy transcript."
+    page = store.objects[state["canonical_path"] + "index.html"].decode()
+    assert "<audio" not in page
+    assert "A complete legacy transcript." in page
+    feed = store.objects["feed.xml"].decode()
+    assert "Text Only" not in feed and "First Legacy" not in feed
+    catalog = json.loads(store.objects["catalog.json"])
+    assert catalog["sermons"][0]["audio_url"] is None
+    latest = json.loads(store.objects["latest.json"])
+    assert latest["sermon"]["audio_url"] is None
+    assert latest["sermon"]["transcript"] == "A complete legacy transcript."
+    assert "First Legacy" in store.objects["index.html"].decode()
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"url": "https://files.example.org/a.mp3", "size": None, "mime": None},
+        {"url": None, "size": 100, "mime": "audio/mpeg"},
+        {"url": "https://files.example.org/a.mp3", "size": 100, "mime": None},
+    ],
+)
+def test_partial_audio_spec_is_rejected_without_writes(overrides: dict[str, object]) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    with pytest.raises(ModuleError):
+        output.import_external_sermons([import_item(**overrides)])
+    assert store.objects == {}
+
+
+def test_import_preserves_feed_guid_author_and_historical_pubdate() -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.import_external_sermons(
+        [
+            import_item(
+                preacher="Rev. Podcast",
+                published_at=datetime(2008, 4, 6, 15, 30, tzinfo=UTC),
+                feed_guid="https://legacy.example.org/sermons/first/",
+            )
+        ]
+    )
+    feed = store.objects["feed.xml"].decode()
+    assert '<guid isPermaLink="true">https://legacy.example.org/sermons/first/</guid>' in feed
+    assert "<itunes:author>Rev. Podcast</itunes:author>" in feed
+    assert "Sun, 06 Apr 2008 15:30:00" in feed
+
+
+def test_browser_style_reimport_preserves_bulk_metadata() -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.import_external_sermons(
+        [
+            import_item(
+                occasion="Christmas Eve",
+                transcript_markdown="Imported transcript",
+                feed_guid="https://legacy.example.org/episode/1",
+            )
+        ]
+    )
+    output.import_external_sermons([import_item()])
+    state_key = next(k for k in store.objects if k.startswith("_meta/publications/"))
+    state = json.loads(store.objects[state_key])
+    assert state["metadata"]["occasion"] == "Christmas Eve"
+    assert state["transcript_markdown"] == "Imported transcript"
+    assert state["feed_guid"] == "https://legacy.example.org/episode/1"
+
+
+def test_reimport_keeps_first_published_and_updates_transcript() -> None:
+    store = FakeS3()
+    output = make_output(store)
+    first = import_item(
+        transcript_markdown="Old transcript",
+        published_at=datetime(2008, 4, 6, 15, 30, tzinfo=UTC),
+    )
+    output.import_external_sermons([first])
+    state_key = next(k for k in store.objects if k.startswith("_meta/publications/"))
+    before = json.loads(store.objects[state_key])
+    output.import_external_sermons(
+        [
+            import_item(
+                transcript_markdown="New transcript", published_at=datetime(2009, 1, 1, tzinfo=UTC)
+            )
+        ]
+    )
+    after = json.loads(store.objects[state_key])
+    assert after["first_published_at"] == before["first_published_at"]
+    assert after["transcript_markdown"] == "New transcript"
+    assert after["canonical_path"] == before["canonical_path"]

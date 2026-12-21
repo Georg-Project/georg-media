@@ -9,7 +9,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Final
+from typing import TYPE_CHECKING, Final
 
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -57,6 +57,10 @@ from georg.pipeline.local import (
 from georg.pipeline.registry import Processors, build_input, build_output
 from georg.storage.base import ArtifactNotFoundError
 from georg.storage.local import LocalStore
+
+if TYPE_CHECKING:
+    from georg.modules.outputs.static_archive.importing import HttpHead
+    from georg.modules.outputs.static_archive.output import StaticArchiveOutput
 
 log = logging.getLogger(__name__)
 
@@ -871,6 +875,140 @@ def rebuild_output(
     return output_name
 
 
+@dataclass(frozen=True)
+class LegacyJsonlImportResult:
+    """Validated bulk-import result; refs are empty for a dry run."""
+
+    output_name: str
+    imported: int
+    refs: tuple[ExternalRef, ...]
+    archive_base: str
+    target_urls: dict[str, str]
+    source_paths: dict[str, tuple[str, ...]]
+
+
+def _build_static_archive_output(
+    config: GeorgConfig, sessions: sessionmaker[Session], output_name: str
+) -> "StaticArchiveOutput":
+    from georg.modules.outputs.static_archive import StaticArchiveOutput
+
+    with sessions() as session:
+        _require_active(session)
+    target_config = next((c for c in config.outputs if c.name == output_name), None)
+    if target_config is None:
+        raise ModuleError(f"no output named {output_name!r}")
+    resolver = make_secret_resolver(sessions)
+    output = build_output(
+        target_config,
+        timezone=config.timezone,
+        resolver=resolver,
+        data_dir=config.data_dir,
+    )
+    if not isinstance(output, StaticArchiveOutput):
+        raise ModuleError(f"output {output_name!r} does not support legacy import")
+    return output
+
+
+def import_legacy_jsonl(
+    config: GeorgConfig,
+    sessions: sessionmaker[Session],
+    output_name: str,
+    jsonl_text: str,
+    *,
+    verify_audio: bool = False,
+    dry_run: bool = False,
+    head_fn: "HttpHead | None" = None,
+) -> LegacyJsonlImportResult:
+    """Validate and import bulk legacy JSONL into one static archive.
+
+    Audio rows missing byte size or MIME are HEAD-verified; `--verify-audio`
+    semantics force that verification for every audio row. A dry run performs
+    the same local validation but writes no object to archive storage.
+    """
+    from georg.modules.outputs.static_archive.importing import parse_jsonl_rows, verify_audio_url
+    from georg.modules.outputs.static_archive.output import ExternalSermonImport
+
+    output = _build_static_archive_output(config, sessions, output_name)
+    rows, errors = parse_jsonl_rows(jsonl_text)
+    if errors:
+        raise ModuleError(
+            f"output {output_name!r}: malformed legacy JSONL: " + "; ".join(errors[:10]),
+            retryable=False,
+        )
+    managed_prefixes = (
+        f"{output.options.base}/assets/",
+        f"{output.options.base}/_meta/",
+        f"{output.options.base}/sermons/",
+    )
+    items: list[ExternalSermonImport] = []
+    for row in rows:
+        size, mime = row.size, row.mime
+        if mime is not None:
+            mime = mime.split(";", 1)[0].strip().lower()
+        if row.url is not None and (verify_audio or size is None or mime is None):
+            verified = verify_audio_url(row.url, head_fn=head_fn, managed_prefixes=managed_prefixes)
+            if isinstance(verified, str):
+                raise ModuleError(
+                    f"output {output_name!r}: audio verification failed for "
+                    f"{row.legacy_id!r}: {verified}",
+                    retryable=False,
+                )
+            size, mime = verified
+        published_at = row.published_at
+        if published_at is not None and published_at.tzinfo is None:
+            published_at = published_at.replace(tzinfo=UTC)
+        items.append(
+            ExternalSermonImport(
+                legacy_id=row.legacy_id,
+                service_date=row.service_date,
+                title=row.title,
+                url=row.url,
+                size=size,
+                mime=mime,
+                preacher=row.preacher,
+                series=row.series,
+                occasion=row.occasion,
+                scripture=row.scripture,
+                summary=row.summary,
+                duration_ms=row.duration_ms,
+                key=row.key,
+                transcript_markdown=row.transcript_markdown,
+                published_at=published_at,
+                feed_guid=row.feed_guid,
+            )
+        )
+    refs: tuple[ExternalRef, ...] = ()
+    preview_targets: dict[str, str] = {}
+    if dry_run:
+        preview_targets = output.preview_external_import_targets(items)
+    else:
+        refs = tuple(output.import_external_sermons(items))
+    ordered_items = sorted(items, key=lambda item: (item.service_date.isoformat(), item.legacy_id))
+    ref_by_key = (
+        {
+            output.import_publication_key(item.legacy_id): ref.url
+            for item, ref in zip(ordered_items, refs, strict=True)
+        }
+        if refs
+        else {}
+    )
+    target_urls: dict[str, str] = {}
+    for row in rows:
+        publication_key = output.import_publication_key(row.legacy_id)
+        target = ref_by_key.get(publication_key) or preview_targets.get(publication_key)
+        if target is None:
+            raise ModuleError(f"output {output_name!r}: internal redirect target resolution failed")
+        target_urls[row.legacy_id] = target
+    return LegacyJsonlImportResult(
+        output_name=output_name,
+        imported=len(rows),
+        refs=refs,
+        archive_base=output.options.base,
+        target_urls=target_urls,
+        source_paths={row.legacy_id: row.source_paths for row in rows},
+    )
+
+
 def import_legacy_sermons(
     config: GeorgConfig,
     sessions: sessionmaker[Session],
@@ -905,7 +1043,8 @@ def import_legacy_sermons(
     parsed: list[ExternalSermonImport] = []
     for raw in items:
         try:
-            size = int(str(raw["size"]))
+            size_raw = raw.get("size")
+            size = int(str(size_raw)) if size_raw is not None else None
             scripture_raw = raw.get("scripture")
             scripture: tuple[str, ...] = ()
             if isinstance(scripture_raw, (list, tuple)):
@@ -916,15 +1055,24 @@ def import_legacy_sermons(
                     legacy_id=str(raw["legacy_id"]),
                     service_date=date.fromisoformat(str(raw["service_date"])),
                     title=str(raw["title"]),
-                    url=str(raw["url"]),
+                    url=str(raw["url"]) if raw.get("url") is not None else None,
                     size=size,
-                    mime=str(raw["mime"]),
+                    mime=str(raw["mime"]) if raw.get("mime") is not None else None,
                     preacher=str(raw["preacher"]) if raw.get("preacher") else None,
                     series=str(raw["series"]) if raw.get("series") else None,
                     scripture=scripture,
                     summary=str(raw["summary"]) if raw.get("summary") else None,
                     duration_ms=int(str(duration_raw)) if duration_raw is not None else None,
                     key=str(raw["key"]) if raw.get("key") else None,
+                    transcript_markdown=(
+                        str(raw["transcript_markdown"]) if raw.get("transcript_markdown") else None
+                    ),
+                    published_at=(
+                        datetime.fromisoformat(str(raw["published_at"]))
+                        if raw.get("published_at")
+                        else None
+                    ),
+                    feed_guid=str(raw["feed_guid"]) if raw.get("feed_guid") else None,
                 )
             )
         except (KeyError, TypeError, ValueError) as exc:

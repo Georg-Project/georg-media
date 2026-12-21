@@ -263,6 +263,43 @@ def _reprocess(args: argparse.Namespace) -> int:
     return 0
 
 
+def _import_legacy(args: argparse.Namespace) -> int:
+    from georg.db.engine import session_factory
+    from georg.modules.outputs.static_archive.importing import redirect_csv
+    from georg.pipeline.service import import_legacy_jsonl
+
+    config, engine = _open(args)
+    config = _with_saved_settings(config, engine)
+    try:
+        text = args.file.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise GeorgError(f"cannot read {args.file}: {exc}") from exc
+    result = import_legacy_jsonl(
+        config,
+        session_factory(engine),
+        args.output,
+        text,
+        verify_audio=args.verify_audio,
+        dry_run=args.dry_run,
+    )
+    if args.redirects_out is not None:
+        mappings: list[tuple[str, str]] = []
+        for legacy_id, source_paths in result.source_paths.items():
+            target = result.target_urls[legacy_id]
+            mappings.extend((source, target) for source in source_paths)
+        if args.legacy_index_path:
+            mappings.append((args.legacy_index_path, result.archive_base + "/"))
+        if args.legacy_feed_path:
+            mappings.append((args.legacy_feed_path, result.archive_base + "/feed.xml"))
+        try:
+            args.redirects_out.write_text(redirect_csv(mappings), encoding="utf-8")
+        except OSError as exc:
+            raise GeorgError(f"cannot write {args.redirects_out}: {exc}") from exc
+    action = "validated" if args.dry_run else "imported"
+    print(f"{action} {result.imported} legacy sermon(s) into output {result.output_name!r}")
+    return 0
+
+
 def _cleanup(args: argparse.Namespace) -> int:
     from georg.core.config import RetentionConfig
     from georg.db.engine import session_factory
@@ -947,6 +984,35 @@ def build_parser() -> argparse.ArgumentParser:
         help="use this retention instead of [retention] days (works while cleanup is off)",
     )
     clean.set_defaults(handler=_cleanup)
+
+    import_legacy = commands.add_parser(
+        "import-legacy",
+        help="bulk-import legacy sermons into a static archive",
+        description="Validate newline-delimited legacy sermon JSON and publish it through "
+        "one static_archive output. Rows may reference existing public audio or be "
+        "text-only; no audio bytes are copied. See docs/static-archive.md.",
+    )
+    import_legacy.add_argument("--output", required=True, help="static_archive output name")
+    import_legacy.add_argument("--file", type=Path, required=True, help="JSONL import file")
+    import_legacy.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    import_legacy.add_argument(
+        "--verify-audio",
+        action="store_true",
+        help="HEAD-verify every audio URL (default: only rows missing size or mime)",
+    )
+    import_legacy.add_argument(
+        "--redirects-out", type=Path, help="write a deterministic source_path,target_url CSV"
+    )
+    import_legacy.add_argument(
+        "--legacy-index-path", help="legacy archive index path to map to the archive root"
+    )
+    import_legacy.add_argument(
+        "--legacy-feed-path", help="legacy feed path to map to the archive feed.xml"
+    )
+    import_legacy.add_argument(
+        "--dry-run", action="store_true", help="validate without writing archive storage"
+    )
+    import_legacy.set_defaults(handler=_import_legacy)
 
     work = commands.add_parser("worker", help="run queued jobs")
     work.add_argument("--config", type=Path, default=DEFAULT_CONFIG)

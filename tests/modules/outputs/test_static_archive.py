@@ -14,7 +14,7 @@ from georg.core.config import OutputConfig
 from georg.core.contracts import OutputTarget
 from georg.core.errors import ConfigError, ModuleError
 from georg.core.types import ArtifactRef, PublicationRequest, SermonMetadata
-from georg.modules.outputs.static_archive import StaticArchiveOutput
+from georg.modules.outputs.static_archive import StaticArchiveOutput, render
 from georg.modules.outputs.static_archive.options import (
     StaticArchiveOptions,
     contrast_ratio,
@@ -1648,3 +1648,48 @@ def test_legacy_base_url_validation() -> None:
         make_output(FakeS3(), legacy_base_url="http://insecure.example.org")
     with pytest.raises(ConfigError):
         make_output(FakeS3(), legacy_base_url="not-a-url")
+
+
+def test_feed_xml_guid_permalink_modes_and_author() -> None:
+    output = make_output(FakeS3())
+    base_state = {
+        "publication_key": "key-1",
+        "canonical_path": "sermons/2008/x/",
+        "service_date": "2008-01-01",
+        "first_published_at": "2008-01-01T12:00:00+00:00",
+        "metadata": {"title": "Episode", "preacher": "Rev. A"},
+        "audio": {
+            "external": True,
+            "url": "https://files.example.org/a.mp3",
+            "size": 1,
+            "mime": "audio/mpeg",
+        },
+    }
+    feed = render.feed_xml(output.options, [base_state]).decode()
+    assert '<guid isPermaLink="false">georg-archive:key-1</guid>' in feed
+    assert "<itunes:author>Rev. A</itunes:author>" in feed
+    custom = dict(base_state, feed_guid="legacy-not-a-url")
+    feed = render.feed_xml(output.options, [custom]).decode()
+    assert '<guid isPermaLink="false">legacy-not-a-url</guid>' in feed
+    permalink = dict(base_state, feed_guid="http://legacy.example.org/episodes/1")
+    feed = render.feed_xml(output.options, [permalink]).decode()
+    assert '<guid isPermaLink="true">http://legacy.example.org/episodes/1</guid>' in feed
+
+
+def test_sermon_page_handles_audio_none() -> None:
+    output = make_output(FakeS3())
+    branding, _assets = output._branding()
+    page = render.sermon_page(
+        output.options,
+        branding,
+        {
+            "service_date": "2008-01-01",
+            "canonical_path": "sermons/2008/x/",
+            "metadata": {"title": "Text only"},
+            "audio": None,
+            "transcript_markdown": "A transcript.",
+        },
+    ).decode()
+    assert "Text only" in page
+    assert "A transcript." in page
+    assert "<audio" not in page
