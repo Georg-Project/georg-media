@@ -550,3 +550,31 @@ def test_sftp_env_secret_host_change_refused(
     with session_factory(engine)() as s:
         ver = ModuleConfigRepository(s).current_version(mod_id)
         assert ver.options["password"] == "env:GEORG_TEST_SFTP_PW"
+
+
+def test_sftp_env_secret_port_change_refused(
+    env: tuple[TestClient, Engine, GeorgConfig],
+) -> None:
+    """A different SSH service on another port must not receive the stored password."""
+    client, engine, _ = env
+    _login(client, "root")
+    mod_id = _module_id(engine, "output", "phone")
+    page = client.get(f"/admin/inputs-outputs/{mod_id}/edit")
+    token = _csrf(page.text)
+    base = {
+        "csrf_token": token,
+        "kind": "output",
+        "module_type": "sftp",
+        "renditions": ["service_phone"],
+        "opt_host": "sftp.example",
+        "opt_port": "2222",
+        "opt_username": "georg",
+        "opt_password": "",
+        "opt_remote_path": "/srv/{date}.mp3",
+    }
+    resp = client.post(f"/admin/inputs-outputs/{mod_id}/edit", data=base)
+    assert resp.status_code == 400
+    assert "never sent" in resp.text
+    resp = client.post(f"/admin/inputs-outputs/{mod_id}/test", data=base)
+    assert resp.status_code == 200
+    assert "never sent" in resp.text
