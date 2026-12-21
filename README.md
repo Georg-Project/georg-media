@@ -2,7 +2,7 @@
 
 Georg is an open-source, self-hosted application that turns recordings of Christian worship services into publishable sermons: it finds the sermon in a service recording, extracts the audio, transcribes and formats it, proposes metadata, lets a person review and correct everything, and then publishes the approved result through output modules (the first one targets WordPress sites using ChurchThemes' Church Content plugin).
 
-> **Status:** early development. Nothing is usable yet. See [docs/architecture.md](docs/architecture.md) for the design.
+> **Status:** Georg Media is an operable self-hosted application under active development. See [docs/architecture.md](docs/architecture.md) for what is shipped today and [docs/deploy-aws.md](docs/deploy-aws.md) for the reference deployment.
 
 ## Why "Georg"?
 
@@ -19,7 +19,7 @@ Georg was first built for one Lutheran congregation, but it avoids denomination-
 
 ## Installation
 
-Not yet available. Development setup:
+For a production deployment, follow the AWS reference deployment in [docs/deploy-aws.md](docs/deploy-aws.md). Development setup:
 
 ```sh
 uv sync
