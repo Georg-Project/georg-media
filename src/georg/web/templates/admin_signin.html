@@ -58,8 +58,9 @@
   {% if not secrets_key_configured %}
   <p class="flash" role="status">
     <strong>Database secrets are not enabled yet.</strong>
-    <code>env:NAME</code> references work as-is. To save the key directly in Georg, set
+    To save the key directly in Georg, set
     <code>GEORG_SECRETS_KEY</code> (run <code>georg secrets generate-key</code>).
+    <code>env:NAME</code> references can only be configured in <code>georg.toml</code> on the server.
   </p>
   {% endif %}
   <form method="post" action="/admin/sign-in/save" class="settings-form">
@@ -81,8 +82,9 @@
             <input type="password" id="f-key" name="key" value="{{ form.key_input or "" }}" size="42" autocomplete="new-password"
               placeholder="leave empty to keep the current key">
             <span class="badge">{{ key_status }}</span><br>
-            <span class="hint">A base64url key, or an <code>env:NAME</code> reference. The key is
-              write-only and never shown. Leave it empty to keep the current key.</span>
+            <span class="hint">A base64url key. The key is
+              write-only and never shown. Leave it empty to keep the current key.
+              <code>env:NAME</code> references can only be configured in <code>georg.toml</code> on the server.</span>
             {% set reusable = outputs | selectattr("reusable") | list %}
             {% if reusable %}
             <br>
@@ -240,8 +242,9 @@
   {% if not oidc.secrets_key_configured %}
   <p class="flash" role="status">
     <strong>Database secrets are not enabled yet.</strong>
-    <code>env:NAME</code> references work as-is. To save the client secret directly in Georg,
+    To save the client secret directly in Georg,
     set <code>GEORG_SECRETS_KEY</code> (run <code>georg secrets generate-key</code>).
+    <code>env:NAME</code> references can only be configured in <code>georg.toml</code> on the server.
   </p>
   {% endif %}
   <form method="post" action="/admin/sign-in/oidc/save" class="settings-form">
@@ -280,8 +283,9 @@
               autocomplete="new-password" placeholder="leave empty to keep the current secret">
             <span class="badge">{{ oidc.secret_status }}</span><br>
             <span class="hint">Write-only and never shown. Leave it empty to keep the current
-              secret. An <code>env:NAME</code> reference also works. Saving a literal secret
-              requires <code>GEORG_SECRETS_KEY</code> on the server.</span><br>
+              secret. Saving a literal secret
+              requires <code>GEORG_SECRETS_KEY</code> on the server.
+              <code>env:NAME</code> references can only be configured in <code>georg.toml</code> on the server.</span><br>
             <label class="toggle"><input type="checkbox" name="clear_secret" value="true">
               Clear the secret — use a public PKCE client (no secret)</label>
           </td>

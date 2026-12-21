@@ -90,10 +90,10 @@
           <div><span class="badge">{{ item.secret_status }}</span></div>
           {% if spec.kind == "secret_textarea" %}
           <textarea id="f-{{ spec.name }}" name="opt_{{ spec.name }}" rows="4" cols="48" autocomplete="off"
-                    placeholder="{{ 'Leave blank to keep current secret, or paste new value / env:NAME' if mode == 'edit' else 'Paste value or enter env:NAME' }}"></textarea>
+                    placeholder="{{ 'Leave blank to keep current secret, or paste new value' if mode == 'edit' else 'Paste value' }}"></textarea>
           {% else %}
           <input id="f-{{ spec.name }}" type="password" name="opt_{{ spec.name }}" size="42" autocomplete="new-password"
-                 placeholder="{{ 'Leave blank to keep current secret, or enter new value / env:NAME' if mode == 'edit' else 'Enter value or env:NAME' }}">
+                 placeholder="{{ 'Leave blank to keep current secret, or enter new value' if mode == 'edit' else 'Enter value' }}">
           {% endif %}
           {% if mode == "edit" and item.secret_status != "Not set" %}
           <div><label class="hint"><input type="checkbox" name="clear_{{ spec.name }}" value="1"> Clear stored secret</label></div>

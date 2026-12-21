@@ -342,3 +342,211 @@ def test_settings_everyday_website_row_creates_module_version(
         assert ver.number == 2
         assert ver.source == "ui"
         assert ver.options["status"] == "publish"
+
+
+# --- env:NAME hardening ---------------------------------------------------------
+
+
+def _module_id(engine: Engine, kind: str, name: str) -> int:
+    with session_factory(engine)() as s:
+        mod = ModuleConfigRepository(s).by_name(kind, name)
+        assert mod is not None
+        return mod.id
+
+
+def _wp_form(csrf: str, **overrides: Any) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "csrf_token": csrf,
+        "kind": "output",
+        "module_type": "wordpress",
+        "name": "website",
+        "renditions": ["sermon"],
+        "opt_base_url": "https://church.example",
+        "opt_key_id": "2026-11",
+        "opt_key": "",
+        "opt_status": "publish",
+    }
+    data.update(overrides)
+    return data
+
+
+@pytest.mark.parametrize(
+    "typed", ["env:GEORG_TEST_WP_KEY", "ENV:GEORG_TEST_WP_KEY", " env:GEORG_TEST_WP_KEY "]
+)
+def test_env_secret_rejected_on_module_create(
+    env: tuple[TestClient, Engine, GeorgConfig], typed: str
+) -> None:
+    client, engine, _ = env
+    _login(client, "root")
+    page = client.get("/admin/inputs-outputs/new?kind=output&module_type=wordpress")
+    token = _csrf(page.text)
+    resp = client.post(
+        "/admin/inputs-outputs/new",
+        data=_wp_form(token, name="staging", opt_key=typed),
+    )
+    assert resp.status_code == 400
+    assert "georg.toml" in resp.text
+    with session_factory(engine)() as s:
+        assert ModuleConfigRepository(s).by_name("output", "staging") is None
+
+
+@pytest.mark.parametrize("typed", ["env:X", "ENV:X", " env:X "])
+def test_env_secret_rejected_on_module_edit(
+    env: tuple[TestClient, Engine, GeorgConfig], typed: str
+) -> None:
+    client, engine, _ = env
+    _login(client, "root")
+    mod_id = _module_id(engine, "output", "website")
+    page = client.get(f"/admin/inputs-outputs/{mod_id}/edit")
+    token = _csrf(page.text)
+    resp = client.post(
+        f"/admin/inputs-outputs/{mod_id}/edit",
+        data=_wp_form(token, opt_key=typed),
+    )
+    assert resp.status_code == 400
+    assert "georg.toml" in resp.text
+    with session_factory(engine)() as s:
+        ver = ModuleConfigRepository(s).current_version(mod_id)
+        assert ver.options["key"] == "env:GEORG_TEST_WP_KEY"
+
+
+@pytest.mark.parametrize("typed", ["env:X", "ENV:X", " env:X "])
+def test_env_secret_rejected_on_module_test(
+    env: tuple[TestClient, Engine, GeorgConfig], typed: str
+) -> None:
+    client, engine, _ = env
+    _login(client, "root")
+    mod_id = _module_id(engine, "output", "website")
+    page = client.get(f"/admin/inputs-outputs/{mod_id}/edit")
+    token = _csrf(page.text)
+    resp = client.post(
+        f"/admin/inputs-outputs/{mod_id}/test",
+        data=_wp_form(token, opt_key=typed),
+    )
+    assert resp.status_code == 200
+    assert "georg.toml" in resp.text
+
+    page = client.get("/admin/inputs-outputs/new?kind=output&module_type=wordpress")
+    token = _csrf(page.text)
+    resp = client.post(
+        "/admin/inputs-outputs/test",
+        data=_wp_form(token, name="probe", opt_key=typed),
+    )
+    assert resp.status_code == 200
+    assert "georg.toml" in resp.text
+
+
+def test_toml_env_secret_preserved_on_blank_edit(
+    env: tuple[TestClient, Engine, GeorgConfig],
+) -> None:
+    """A georg.toml-seeded env:NAME reference survives a blank-input edit with an
+    unchanged target host."""
+    client, engine, _ = env
+    _login(client, "root")
+    mod_id = _module_id(engine, "output", "website")
+    page = client.get(f"/admin/inputs-outputs/{mod_id}/edit")
+    assert "env:GEORG_TEST_WP_KEY" in page.text  # read-only status badge
+    token = _csrf(page.text)
+    resp = client.post(
+        f"/admin/inputs-outputs/{mod_id}/edit",
+        data=_wp_form(token, opt_key_id="2027-01"),
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    with session_factory(engine)() as s:
+        ver = ModuleConfigRepository(s).current_version(mod_id)
+        assert ver.options["key"] == "env:GEORG_TEST_WP_KEY"
+        assert ver.options["key_id"] == "2027-01"
+
+
+def test_toml_env_secret_host_change_refused_on_save(
+    env: tuple[TestClient, Engine, GeorgConfig],
+) -> None:
+    client, engine, _ = env
+    _login(client, "root")
+    mod_id = _module_id(engine, "output", "website")
+    page = client.get(f"/admin/inputs-outputs/{mod_id}/edit")
+    token = _csrf(page.text)
+    resp = client.post(
+        f"/admin/inputs-outputs/{mod_id}/edit",
+        data=_wp_form(token, opt_base_url="https://evil.example"),
+    )
+    assert resp.status_code == 400
+    assert "never sent" in resp.text
+    with session_factory(engine)() as s:
+        ver = ModuleConfigRepository(s).current_version(mod_id)
+        assert ver.options["base_url"] == "https://church.example"
+
+
+def test_toml_env_secret_host_change_refused_on_test(
+    env: tuple[TestClient, Engine, GeorgConfig],
+) -> None:
+    client, engine, _ = env
+    _login(client, "root")
+    mod_id = _module_id(engine, "output", "website")
+    page = client.get(f"/admin/inputs-outputs/{mod_id}/edit")
+    token = _csrf(page.text)
+    resp = client.post(
+        f"/admin/inputs-outputs/{mod_id}/test",
+        data=_wp_form(token, opt_base_url="https://evil.example"),
+    )
+    assert resp.status_code == 200
+    assert "never sent" in resp.text
+
+
+def test_toml_env_secret_replaced_by_literal_on_host_change(
+    env: tuple[TestClient, Engine, GeorgConfig],
+) -> None:
+    client, engine, _ = env
+    _login(client, "root")
+    mod_id = _module_id(engine, "output", "website")
+    page = client.get(f"/admin/inputs-outputs/{mod_id}/edit")
+    token = _csrf(page.text)
+    literal = "A" * 43 + "="
+    resp = client.post(
+        f"/admin/inputs-outputs/{mod_id}/edit",
+        data=_wp_form(token, opt_base_url="https://evil.example", opt_key=literal),
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    with session_factory(engine)() as s:
+        ver = ModuleConfigRepository(s).current_version(mod_id)
+        assert ver.options["base_url"] == "https://evil.example"
+        assert ver.options["key"] != "env:GEORG_TEST_WP_KEY"
+        assert ver.secrets_ciphertext is not None
+
+
+def test_sftp_env_secret_host_change_refused(
+    env: tuple[TestClient, Engine, GeorgConfig],
+) -> None:
+    client, engine, _ = env
+    _login(client, "root")
+    mod_id = _module_id(engine, "output", "phone")
+    page = client.get(f"/admin/inputs-outputs/{mod_id}/edit")
+    token = _csrf(page.text)
+    base = {
+        "csrf_token": token,
+        "kind": "output",
+        "module_type": "sftp",
+        "renditions": ["service_phone"],
+        "opt_host": "evil.example",
+        "opt_username": "georg",
+        "opt_password": "",
+        "opt_remote_path": "/srv/{date}.mp3",
+    }
+    resp = client.post(f"/admin/inputs-outputs/{mod_id}/edit", data=base)
+    assert resp.status_code == 400
+    assert "never sent" in resp.text
+    resp = client.post(f"/admin/inputs-outputs/{mod_id}/test", data=base)
+    assert resp.status_code == 200
+    assert "never sent" in resp.text
+    # unchanged host keeps working with a blank secret input
+    page = client.get(f"/admin/inputs-outputs/{mod_id}/edit")
+    token = _csrf(page.text)
+    base["csrf_token"] = token
+    base["opt_host"] = "sftp.example"
+    resp = client.post(f"/admin/inputs-outputs/{mod_id}/edit", data=base, follow_redirects=False)
+    assert resp.status_code == 303
+    with session_factory(engine)() as s:
+        ver = ModuleConfigRepository(s).current_version(mod_id)
+        assert ver.options["password"] == "env:GEORG_TEST_SFTP_PW"
