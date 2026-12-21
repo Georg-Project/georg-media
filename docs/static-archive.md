@@ -237,11 +237,10 @@ location. The wizard is linked from the output's row under **Admin → Inputs & 
 and from the output's edit page. Everything below is done in the browser; there is no
 SSH and no hand-edited configuration at any step.
 
-### St. Paul walkthrough: legacy audio in the same R2 bucket
+### Walkthrough: legacy audio in the same R2 bucket
 
 This is the end-to-end path for a church whose existing sermon audio already lives in
-the same Cloudflare R2 bucket the archive will use, served by a legacy site such as
-`podcast.stpaulaustin.org`.
+the same Cloudflare R2 bucket the archive will use, served by a legacy public site.
 
 1. **Configure the output** as in *Cloudflare R2* above: provider preset R2, a scoped
    R2 API token, endpoint `https://<account_id>.r2.cloudflarestorage.com`, region
@@ -279,16 +278,94 @@ the same Cloudflare R2 bucket the archive will use, served by a legacy site such
 ### Importing from another host with a CSV
 
 For audio served by a different host — for example a list exported from
-`podcast.stpaulaustin.org` — paste or upload a small CSV instead of browsing:
+`podcast-files.example.org` — paste or upload a small CSV instead of browsing:
 
 ```
 url,date,title,preacher,series,scripture,summary,duration
-https://podcast.stpaulaustin.org/audio/2015-03-01.mp3,2015-03-01,The Word Became Flesh,Rev. Smith,Lent,John 1:1-14,,32:45
+https://podcast-files.example.org/audio/2015-03-01.mp3,2015-03-01,The Word Became Flesh,Rev. Smith,Lent,John 1:1-14,,32:45
 ```
 
 `url`, `date`, and `title` are required; the rest are optional. Press **Preview rows**,
 edit anything in place, then verify and import exactly as above. Re-importing the same
 CSV later updates the same sermons rather than duplicating them.
+
+### Bulk import with JSONL and redirect export
+
+For large migrations, use the command-line importer instead of the browser wizard:
+
+```sh
+georg import-legacy --output archive --file legacy-sermons.jsonl \
+  --redirects-out redirects.csv \
+  --legacy-index-path /sermons/ --legacy-feed-path /feed.xml
+```
+
+`--output` names the configured `static_archive` output and `--file` is newline-delimited
+JSON: one JSON object per line. There is no 256 KiB input cap, so files with more than a
+thousand sermons and long transcripts are supported. `--dry-run` performs the same local
+validation without writing archive storage. Audio rows missing `size` or `mime` are
+HEAD-verified automatically; `--verify-audio` HEAD-verifies every audio row.
+
+Required fields are `date` (`YYYY-MM-DD`) and `title`. `legacy_id` is optional; when
+omitted Georg derives a deterministic id from `url`, or from `date` and `title` for a
+text-only sermon. Re-importing the same id updates the existing sermon in place.
+
+Optional audio fields are `url`, `size`, `mime`, `duration` (seconds, `MM:SS`, or
+`HH:MM:SS`) or `duration_ms`, and `key`. A sermon may omit all three of `url`, `size`,
+and `mime`; that is a valid text-only legacy sermon. It renders on sermon, browse, and
+search pages and appears in `catalog.json` and `latest.json` with no audio URL, but is
+omitted from `feed.xml` because podcast entries require an enclosure. Supplying only
+part of the audio triple is invalid.
+
+Optional metadata fields are `preacher`, `series`, `occasion`, `scripture` (a string or
+list of strings), `summary`, `transcript_markdown`, `published_at` (ISO-8601), and
+`feed_guid`. Multi-line transcripts are represented with JSON `\n` escapes inside the
+single JSONL line. `published_at` preserves the historical first-publication timestamp
+used for the RSS `<pubDate>` on initial import; re-import never overwrites the first
+timestamp. `feed_guid` preserves the legacy RSS GUID. GUIDs beginning with `http://` or
+`https://` are emitted as permalink GUIDs; all others are non-permalink GUIDs. When
+`preacher` is present the feed also emits `<itunes:author>`.
+
+Redirect provenance is optional: `source_path` accepts one legacy URL path and
+`source_paths` a list. Paths must be site-relative absolute paths such as
+`/sermons/my-sermon/`. With `--redirects-out`, Georg writes a deterministic CSV sorted
+by source path:
+
+```csv
+source_path,target_url
+/sermons/my-sermon/,https://sermons.example.org/sermons/2015/2015-03-01-my-sermon/
+```
+
+`--legacy-index-path` additionally maps one legacy archive index path to the archive
+root, and `--legacy-feed-path` maps one legacy feed path to `{base_url}/feed.xml`.
+The CSV is only a mapping; configure the actual permanent redirects in the legacy
+site's web server or CDN.
+
+### Exporting WordPress ChurchThemes sermons
+
+`contrib/export_wp_ctc_sermons.php` is a generic, read-only PHP CLI exporter for
+WordPress sites using the ChurchThemes `ctc_sermon` post type. Run it against a
+disposable copy or carefully on the host with WP-CLI/PHP available:
+
+```sh
+php contrib/export_wp_ctc_sermons.php \
+  --wp-load=/path/to/wp-load.php \
+  --out=legacy-sermons.jsonl \
+  --audio-base-url=https://podcast-files.example.org \
+  --audio-dir=/path/to/local/audio \
+  --skip-georg-published --exclude-podcast-excluded
+```
+
+Only `--wp-load` is required. By default JSONL goes to standard output. The exporter
+reads published `ctc_sermon` posts; converts post HTML paragraphs, headings, lists,
+line breaks, emphasis, and entities to conservative transcript Markdown; reads speaker,
+series, and book/scripture terms; uses `_ctc_sermon_audio` with an `enclosure` fallback;
+uses a local `--audio-dir` file stat for exact byte size and MIME when available;
+preserves `post_date_gmt` as `published_at`, the permalink as `feed_guid`, and the
+permalink path plus `_wp_old_slug` paths as `source_paths`. `--audio-base-url` rewrites
+each audio filename onto a public prefix. `--skip-georg-published` omits posts carrying
+`_georg_publication_key`, and `--exclude-podcast-excluded` omits posts marked excluded
+from the legacy podcast. A concise count summary is printed to stderr. The exporter
+never writes to WordPress or the database and contains no site-specific configuration.
 
 ## Migrating podcast subscribers from a legacy feed
 
@@ -311,7 +388,7 @@ podcast subscribers to the new feed without losing them:
    the legacy hostname, with a **static** redirect to the new feed URL,
    e.g. `https://sermons.example.org/feed.xml`, status code **301**, preserving no
    query string. Deploy the rule and verify with
-   `curl -I https://podcast.stpaulaustin.org/feed.xml` that the response is
+   `curl -I https://podcast-files.example.org/feed.xml` that the response is
    `301 Moved Permanently` with a `Location` header pointing at the new feed.
 4. For a legacy site hosted on a conventional web server, configure the equivalent
    permanent redirect in the server or site configuration (e.g. an Apache `Redirect 301`

@@ -405,3 +405,88 @@ def test_local_admin_link_rejects_non_admin(
     engine.dispose()
     assert main(["auth", "local-admin-link", "viewer", "--config", str(config_path)]) == 1
     assert "not an admin" in capsys.readouterr().err
+
+
+def test_import_legacy_cli_delegates_and_writes_redirects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import georg.cli as cli
+    import georg.pipeline.service as service
+
+    jsonl = tmp_path / "legacy.jsonl"
+    jsonl.write_text('{"date":"2010-01-03","title":"Old sermon"}\n')
+    redirects = tmp_path / "redirects.csv"
+    monkeypatch.setattr(cli, "_open", lambda args: (object(), object()))
+    monkeypatch.setattr(cli, "_with_saved_settings", lambda config, engine: config)
+    import georg.db.engine as db_engine
+
+    monkeypatch.setattr(db_engine, "session_factory", lambda engine: object())
+    seen: dict[str, object] = {}
+
+    def fake_import(*args: object, **kwargs: object) -> service.LegacyJsonlImportResult:
+        seen["args"] = args
+        seen["kwargs"] = kwargs
+        return service.LegacyJsonlImportResult(
+            output_name="archive",
+            imported=1,
+            refs=(),
+            archive_base="https://sermons.example.org",
+            target_urls={"legacy-1": "https://sermons.example.org/sermons/2010/x/"},
+            source_paths={"legacy-1": ("/sermons/old-sermon/",)},
+        )
+
+    monkeypatch.setattr(service, "import_legacy_jsonl", fake_import)
+    assert (
+        cli.main(
+            [
+                "import-legacy",
+                "--output",
+                "archive",
+                "--file",
+                str(jsonl),
+                "--config",
+                str(tmp_path / "georg.toml"),
+                "--verify-audio",
+                "--dry-run",
+                "--redirects-out",
+                str(redirects),
+                "--legacy-index-path",
+                "/sermons/",
+                "--legacy-feed-path",
+                "/feed.php",
+            ]
+        )
+        == 0
+    )
+    assert seen["kwargs"] == {"verify_audio": True, "dry_run": True}
+    assert "validated 1 legacy sermon(s)" in capsys.readouterr().out
+    assert redirects.read_text() == (
+        "source_path,target_url\n"
+        "/feed.php,https://sermons.example.org/feed.xml\n"
+        "/sermons/,https://sermons.example.org/\n"
+        "/sermons/old-sermon/,https://sermons.example.org/sermons/2010/x/\n"
+    )
+
+
+def test_import_legacy_cli_missing_file_fails_cleanly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import georg.cli as cli
+
+    monkeypatch.setattr(cli, "_open", lambda args: (object(), object()))
+    monkeypatch.setattr(cli, "_with_saved_settings", lambda config, engine: config)
+    assert (
+        cli.main(
+            [
+                "import-legacy",
+                "--output",
+                "archive",
+                "--file",
+                str(tmp_path / "missing.jsonl"),
+                "--config",
+                str(tmp_path / "georg.toml"),
+            ]
+        )
+        == 1
+    )
+    assert "cannot read" in capsys.readouterr().err
