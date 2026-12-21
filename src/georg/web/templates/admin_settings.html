@@ -9,8 +9,9 @@
   <span class="hint">Add, edit, test, or restore input and output configurations.</span>
 </p>
 <p>
-  <a href="/admin/sign-in" class="button">Manage WordPress sign-in</a>
-  <span class="hint">Configure, test, disable, or restore single sign-on through the WordPress website.</span>
+  <a href="/admin/sign-in" class="button">Manage sign-in methods</a>
+  <span class="hint">Configure, test, disable, or restore WordPress SSO and OIDC sign-in
+    (Georg Platform or a custom identity provider).</span>
 </p>
 {% endif %}
 {% set advanced_count = editable | selectattr("advanced") | list | length %}
@@ -20,7 +21,7 @@
   <code>env:NAME</code> references show whether the variable is set.</p>
 <p class="hint">Server-only settings stay read-only because they belong to this host or its
   deployment: the data directory and database, <code>idle_shutdown_command</code>, AWS details,
-  secrets, and connection endpoints/credentials. WordPress sign-in is managed in
+  secrets, and connection endpoints/credentials. WordPress SSO and OIDC sign-in are managed in
   {% if user.is_admin %}<a href="/admin/sign-in">Sign-in settings</a>{% else %}Sign-in settings (admins only){% endif %}.</p>
 {% if error %}<p class="flash error" role="alert">{{ error }}</p>{% endif %}
 

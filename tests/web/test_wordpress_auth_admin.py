@@ -365,7 +365,7 @@ def test_settings_page_links_to_signin(env: Any) -> None:
     client, _ = env
     _login(client)
     page = client.get("/admin/settings")
-    assert "Manage WordPress sign-in" in page.text
+    assert "Manage sign-in methods" in page.text
     assert "server-only sign-in deployment switch" not in page.text
 
 

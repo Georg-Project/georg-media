@@ -533,6 +533,28 @@ def test_dynamic_csp_includes_oidc_origins_and_reloads(client: TestClient, engin
     assert "https://id.example.org" not in response.headers["content-security-policy"]
 
 
+def test_org_change_ends_existing_oidc_sessions(
+    client: TestClient, fake: FakeIdP, engine: Engine
+) -> None:
+    assert _complete(client, fake).status_code == 303
+    assert client.get("/", follow_redirects=False).status_code != 303
+    with session_factory(engine).begin() as session:
+        repo = OidcAuthRepository(session)
+        current = repo.current_version()
+        assert current is not None
+        repo.save(
+            enabled=True,
+            provider=current.provider,
+            issuer_url=current.issuer_url,
+            client_id=current.client_id,
+            client_secret_ref=current.client_secret_ref,
+            org_id="org-2",
+            source="ui",
+        )
+    # The session was established under org-1; the org-2 configuration ends it.
+    assert client.get("/", follow_redirects=False).status_code == 303
+
+
 def test_state_cookie_signing_roundtrip() -> None:
     from georg.web.oidc_auth import OidcState
 

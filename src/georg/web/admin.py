@@ -866,9 +866,10 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
         queue=deps.queue,
     )
 
+    from georg.web.oidc_auth_admin import make_oidc_context, register_oidc_signin_routes
     from georg.web.wordpress_auth_admin import register_signin_routes
 
-    register_signin_routes(
+    signin_page = register_signin_routes(
         app,
         config=config,
         sessions=sessions,
@@ -878,4 +879,18 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
         redirect=redirect,
         flash=flash,
         apply_database_settings=apply_database_settings,
+        extra_context=make_oidc_context(config, readers),
+    )
+
+    register_oidc_signin_routes(
+        app,
+        config=config,
+        sessions=sessions,
+        readers=readers,
+        admin_user=admin_user,
+        render=render,
+        redirect=redirect,
+        flash=flash,
+        apply_database_settings=apply_database_settings,
+        signin_page=signin_page,
     )

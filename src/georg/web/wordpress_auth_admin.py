@@ -29,6 +29,7 @@ from georg.core.secrets import (
     load_secret_box,
 )
 from georg.db.module_store import make_secret_resolver
+from georg.db.oidc_auth_store import OidcAuthRepository
 from georg.db.repositories import AuditRepository, ModuleConfigRepository, UserRepository
 from georg.db.wordpress_auth_store import WordPressAuthRepository
 from georg.modules.outputs.wordpress_signing import KEY_ID_PATTERN, GeorgSigner, decode_secret
@@ -383,6 +384,31 @@ def _strip_userinfo(url: str) -> str:
     return urlunsplit((parts.scheme, host, parts.path, parts.query, parts.fragment))
 
 
+def oidc_verified_signin_path(session: Session) -> bool:
+    """True when an enabled OIDC configuration has a proven real sign-in (ADR 0008 §4).
+
+    An enabled-and-verified OIDC sign-in counts as a valid remaining sign-in
+    path in the generalized Guard 2, alongside a local-password admin.
+    """
+    oidc_current = OidcAuthRepository(session).current_version()
+    if not (
+        oidc_current
+        and oidc_current.enabled
+        and oidc_current.last_worked_at is not None
+        and oidc_current.issuer_url
+    ):
+        return False
+    # A sign-in only proves an admin fallback when an active admin account is
+    # linked to this issuer; a reviewer/viewer-only deployment must not count.
+    prefix = f"oidc:{oidc_current.issuer_url}:"
+    return any(
+        user.role == "admin"
+        and user.disabled_at is None
+        and (user.external_id or "").startswith(prefix)
+        for user in UserRepository(session).all()
+    )
+
+
 def _wp_admins_all_disabled(session: Session, wp_admins: tuple[dict[str, Any], ...]) -> bool:
     """True when every WordPress admin maps to a disabled Georg account.
 
@@ -427,8 +453,13 @@ def register_signin_routes(
     flash: Callable[..., None],
     apply_database_settings: Callable[[], dict[str, Any]],
     client_factory: ClientFactory | None = None,
-) -> None:
-    """Register `/admin/sign-in` routes on `app`."""
+    extra_context: Callable[[Request], dict[str, Any]] | None = None,
+) -> Callable[..., HTMLResponse]:
+    """Register `/admin/sign-in` routes on `app`; returns the page renderer.
+
+    `extra_context` merges additional template context (the OIDC sign-in
+    section) into every render of the unified page.
+    """
 
     def active_client_factory() -> ClientFactory:
         # Read the default at request time so tests can patch it after app creation.
@@ -493,6 +524,7 @@ def register_signin_routes(
             current = repo.current_version()
             versions = list(repo.versions())
             user_count = UserRepository(session).active_local_admin_count()
+            _oidc_verified = oidc_verified_signin_path(session)
             local_admins = [
                 u.username
                 for u in UserRepository(session).all()
@@ -546,11 +578,14 @@ def register_signin_routes(
             "outputs": wordpress_outputs(),
             "local_admin_count": user_count,
             "local_admin_names": local_admins,
+            "oidc_verified_path": _oidc_verified,
+            "other_signin_path": user_count >= 1 or _oidc_verified,
             "history": history,
             "error": error,
             "check": check,
             "min_password_length": MIN_PASSWORD_LENGTH,
             "secrets_key_configured": box_configured(),
+            **(extra_context(request) if extra_context is not None else {}),
         }
 
     def signin_page(
@@ -892,8 +927,9 @@ def register_signin_routes(
                     flash(request, "WordPress sign-in is already disabled.")
                     return redirect("/admin/sign-in")
                 local_count = users.active_local_admin_count()
+                oidc_path = oidc_verified_signin_path(session)
                 local_password_set = False
-                if local_count == 0:
+                if local_count == 0 and not oidc_path:
                     if local_password is None:
                         raise SignInFormProblem(
                             "No local password admin exists. Set a local password for your "
@@ -972,7 +1008,11 @@ def register_signin_routes(
                         )
                     plaintext = plaintext_key(repo, target_key_ref, target.id)
                 disabling = current is not None and current.enabled and not target_enabled
-                if disabling and UserRepository(session).active_local_admin_count() == 0:
+                if (
+                    disabling
+                    and not oidc_verified_signin_path(session)
+                    and (UserRepository(session).active_local_admin_count() == 0)
+                ):
                     raise SignInFormProblem(
                         f"Cannot restore v{target.number}: it disables WordPress sign-in but no "
                         "local password admin exists. Set a local password in the "
@@ -1003,6 +1043,7 @@ def register_signin_routes(
                     live_current is not None
                     and live_current.enabled
                     and not target_enabled
+                    and not oidc_verified_signin_path(session)
                     and UserRepository(session).active_local_admin_count() == 0
                 ):
                     raise SignInFormProblem(
@@ -1027,3 +1068,5 @@ def register_signin_routes(
         apply_database_settings()
         flash(request, f"Restored v{target.number} as v{version.number}.")
         return redirect("/admin/sign-in")
+
+    return signin_page
