@@ -121,6 +121,12 @@ function exporter_duration_ms(mixed $value): ?int {
     return ($hours * 3600 + $minutes * 60 + $seconds) * 1000;
 }
 
+
+function exporter_gmt_timestamp(string $value): int {
+    $parsed = date_create_immutable($value, new DateTimeZone('UTC'));
+    return $parsed instanceof DateTimeImmutable ? $parsed->getTimestamp() : 0;
+}
+
 function exporter_local_audio(string $url, ?string $audio_dir): ?array {
     if ($audio_dir === null || $url === '') {
         return null;
@@ -213,23 +219,34 @@ foreach ($posts as $post) {
         $source_paths[] = $permalink_path;
     }
     foreach ((array) get_post_meta($post_id, '_wp_old_slug', false) as $old_slug) {
-        if (is_string($old_slug) && $old_slug !== '') {
-            $old_path = '/sermons/' . trim($old_slug, '/') . '/';
-            if (!in_array($old_path, $source_paths, true)) {
-                $source_paths[] = $old_path;
+        if (!is_string($old_slug) || $old_slug === '') {
+            continue;
+        }
+        $old_path = null;
+        $current_slug = trim((string) $post->post_name, '/');
+        if (is_string($permalink_path) && $current_slug !== '') {
+            $position = strrpos($permalink_path, $current_slug);
+            if ($position !== false) {
+                $old_path = substr($permalink_path, 0, $position) . trim($old_slug, '/') . '/';
             }
+        }
+        if ($old_path === null) {
+            $old_path = '/sermons/' . trim($old_slug, '/') . '/';
+        }
+        if (!in_array($old_path, $source_paths, true)) {
+            $source_paths[] = $old_path;
         }
     }
 
     $row = [
         'legacy_id' => 'wp-ctc-' . $post_id,
-        'date' => gmdate('Y-m-d', strtotime((string) $post->post_date_gmt)),
+        'date' => gmdate('Y-m-d', exporter_gmt_timestamp((string) $post->post_date_gmt)),
         'title' => html_entity_decode((string) get_the_title($post_id), ENT_QUOTES | ENT_HTML5, 'UTF-8'),
         'preacher' => exporter_first_text($post_id, 'ctc_sermon_speaker', ['ctc_sermon_speaker', '_ctc_sermon_speaker']),
         'series' => exporter_first_text($post_id, 'ctc_sermon_series', ['ctc_sermon_series', '_ctc_sermon_series']),
         'scripture' => exporter_first_text($post_id, 'ctc_sermon_book', ['ctc_sermon_book', '_ctc_sermon_book']),
         'transcript_markdown' => exporter_html_to_markdown((string) $post->post_content),
-        'published_at' => gmdate('c', strtotime((string) $post->post_date_gmt)),
+        'published_at' => gmdate('c', exporter_gmt_timestamp((string) $post->post_date_gmt)),
         'feed_guid' => $permalink !== '' ? $permalink : null,
         'source_paths' => array_values($source_paths),
     ];
