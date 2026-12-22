@@ -217,7 +217,7 @@ _EXTRA_ALIASES: dict[int, tuple[str, ...]] = {
     66: ("rev", "apoc", "apocalypse"),
 }
 
-_DASHES = re.compile("[-\u2011\u2012\u2013\u2014\u2212]")
+_DASHES = re.compile("[-\u2010\u2011\u2012\u2013\u2014\u2212]")
 _SINGLE_CHAPTER_BOOKS = frozenset(
     number for number, chapters in enumerate(CHAPTER_COUNTS, start=1) if chapters == 1
 )

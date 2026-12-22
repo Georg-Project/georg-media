@@ -66,6 +66,7 @@ def test_cross_chapter_single_chapter_books_and_abbreviations() -> None:
 
 def test_unicode_dashes_and_case_insensitive_books() -> None:
     assert pairs("isaiah 40:1\u201311") == pairs("ISAIAH 40:1-11")
+    assert pairs("John 3:16\u201018") == pairs("John 3:16-18")
     assert pairs("Mt 11:2\u201411") == pairs("Matthew 11:2-11")
 
 
