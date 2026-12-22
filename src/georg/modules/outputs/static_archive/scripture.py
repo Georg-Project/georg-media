@@ -224,7 +224,8 @@ _SINGLE_CHAPTER_BOOKS = frozenset(
 
 
 def _compact(text: str) -> str:
-    normalized = _DASHES.sub("-", text).lower()
+    dotted_verses = re.sub(r"(?<=\d)\.(?=\d)", ":", text)
+    normalized = _DASHES.sub("-", dotted_verses).lower()
     return "".join(char for char in normalized if char.isalnum() or char in ":-+,")
 
 
@@ -345,33 +346,25 @@ def _parse_numbered_part(book: int, rest: str) -> ScriptureRange | None:
         return None
     chapter_text, verse_text, end_chapter_text, end_verse_text = numbers.groups()
     chapter = int(chapter_text)
+    if chapter < 1:
+        return None
     if verse_text is None and end_chapter_text is None:
         if book in _SINGLE_CHAPTER_BOOKS and chapter > 1:
             return ScriptureRange(book, 1, chapter, 1, chapter)
-        if not 1 <= chapter <= CHAPTER_COUNTS[book - 1]:
-            return None
         return ScriptureRange(book, chapter, 1, chapter, 999)
     if verse_text is not None and end_chapter_text is None:
-        if not 1 <= chapter <= CHAPTER_COUNTS[book - 1]:
-            return None
         return ScriptureRange(book, chapter, int(verse_text), chapter, int(verse_text))
     if end_chapter_text is None:
         return None
     end_chapter = int(end_chapter_text)
-    if book not in _SINGLE_CHAPTER_BOOKS and not 1 <= chapter <= CHAPTER_COUNTS[book - 1]:
-        return None
-    if book in _SINGLE_CHAPTER_BOOKS and verse_text is not None and chapter != 1:
+    if end_chapter < 1:
         return None
     if verse_text is None and end_verse_text is None:
         if book in _SINGLE_CHAPTER_BOOKS:
             return ScriptureRange(book, 1, chapter, 1, end_chapter)
-        if end_chapter > CHAPTER_COUNTS[book - 1]:
-            return None
         return ScriptureRange(book, chapter, 1, end_chapter, 999)
     if verse_text is not None and end_verse_text is None:
         return ScriptureRange(book, chapter, int(verse_text), chapter, end_chapter)
-    if end_chapter > CHAPTER_COUNTS[book - 1]:
-        return None
     if verse_text is None and end_verse_text is not None:
         return ScriptureRange(book, chapter, 1, end_chapter, int(end_verse_text))
     if verse_text is not None and end_verse_text is not None:

@@ -16,7 +16,7 @@ import json
 from typing import Any
 
 from georg.modules.outputs.static_archive.render import display_title, effective_occasion, tokenize
-from georg.modules.outputs.static_archive.scripture import BOOK_NUMBERS, CHAPTER_COUNTS
+from georg.modules.outputs.static_archive.scripture import BOOK_NUMBERS
 
 FIELD_METADATA = 1
 """Bit set on postings from title/preacher/occasion/scripture/topic text."""
@@ -90,9 +90,9 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
   var BOOK_NUMBERS = __BOOK_NUMBERS__;
   var BOOK_KEYS = Object.keys(BOOK_NUMBERS).sort(function (a, b) { return b.length - a.length; });
   var SINGLE_CHAPTER_BOOKS = {31:true,57:true,63:true,64:true,65:true};
-  var CHAPTER_COUNTS = __CHAPTER_COUNTS__;
   function compactScripture(text) {
     return String(text)
+      .replace(/(\d)\.(\d)/g, "$1:$2")
       .replace(/[\u2010\u2011\u2012\u2013\u2014\u2212]/g, "-")
       .toLowerCase()
       .replace(/[^a-z0-9:\-+,]/g, "");
@@ -136,9 +136,6 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
     return [book * 1000000 + startChapter * 1000 + startVerse,
       book * 1000000 + endChapter * 1000 + endVerse];
   }
-  function validChapter(book, chapter) {
-    return chapter >= 1 && chapter <= CHAPTER_COUNTS[book - 1];
-  }
   function parseNumberedPart(book, rest) {
     if (!rest) return scriptureRange(book, 1, 1, 999, 999);
     var numbers = /^(\d+)(?::(\d+)[a-z]?)?(?:-(\d+)(?::(\d+)[a-z]?)?)?$/.exec(rest);
@@ -147,29 +144,24 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
     var verse = numbers[2] === undefined ? null : Number(numbers[2]);
     var endChapter = numbers[3] === undefined ? null : Number(numbers[3]);
     var endVerse = numbers[4] === undefined ? null : Number(numbers[4]);
+    if (chapter < 1) return null;
     if (verse === null && endChapter === null) {
       if (SINGLE_CHAPTER_BOOKS[book] && chapter > 1) {
         return scriptureRange(book, 1, chapter, 1, chapter);
       }
-      if (!validChapter(book, chapter)) return null;
       return scriptureRange(book, chapter, 1, chapter, 999);
     }
     if (verse !== null && endChapter === null) {
-      if (!validChapter(book, chapter)) return null;
       return scriptureRange(book, chapter, verse, chapter, verse);
     }
-    if (endChapter === null) return null;
-    if (!SINGLE_CHAPTER_BOOKS[book] && !validChapter(book, chapter)) return null;
-    if (SINGLE_CHAPTER_BOOKS[book] && verse !== null && chapter !== 1) return null;
+    if (endChapter === null || endChapter < 1) return null;
     if (verse === null && endVerse === null) {
       if (SINGLE_CHAPTER_BOOKS[book]) return scriptureRange(book, 1, chapter, 1, endChapter);
-      if (!validChapter(book, endChapter)) return null;
       return scriptureRange(book, chapter, 1, endChapter, 999);
     }
     if (verse !== null && endVerse === null) {
       return scriptureRange(book, chapter, verse, chapter, endChapter);
     }
-    if (!validChapter(book, endChapter)) return null;
     if (verse === null && endVerse !== null) {
       return scriptureRange(book, chapter, 1, endChapter, endVerse);
     }
@@ -356,7 +348,7 @@ def search_js() -> bytes:
     """The immutable client-side search and deferred-audio script."""
     script = SEARCH_JS_TEMPLATE.replace(
         "__BOOK_NUMBERS__", json.dumps(BOOK_NUMBERS, sort_keys=True, separators=(",", ":"))
-    ).replace("__CHAPTER_COUNTS__", json.dumps(CHAPTER_COUNTS, separators=(",", ":")))
+    )
     return script.encode()
 
 

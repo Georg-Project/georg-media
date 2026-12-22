@@ -2392,6 +2392,11 @@ async function check(query, expected, forbidden) {
     ["Gospel John Sermon"],
     ["First John Sermon", "A sermon by John Smith"]
   );
+  await check(
+    "John 3.16",
+    ["Gospel John Sermon"],
+    ["First John Sermon", "A sermon by John Smith"]
+  );
   await check("Romans", [], ["Overlap A"]);
   console.log("overlap-search-ok");
 })().catch(function(error){ console.error(error); process.exitCode = 1; });

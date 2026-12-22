@@ -81,10 +81,8 @@ def test_verse_letter_suffixes_do_not_hide_comma_continuations() -> None:
     assert pairs("Acts 2:14a, 22-36") == [[44002014, 44002014], [44002022, 44002036]]
 
 
-def test_impossible_chapter_numbers_do_not_parse_as_scripture() -> None:
-    assert parse_reference("John 21") is not None
-    assert parse_reference("John 22") is None
+def test_dotted_verse_notation_and_alternate_chapter_versification() -> None:
+    assert pairs("John 3.16") == [[43003016, 43003016]]
     assert pairs("John 3:16-24") == [[43003016, 43003024]]
-    assert parse_references("John 3.16") == []
-    assert parse_reference("Isaiah 40-66") is not None
-    assert parse_reference("Isaiah 40-67") is None
+    assert pairs("Joel 4:9-16") == [[29004009, 29004016]]
+    assert parse_reference("John 0") is None
