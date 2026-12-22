@@ -68,6 +68,9 @@ TRANSCRIPT_EXCERPT_CHARS = 6_000
 STATE_PREFIXES = ("_meta/sermons/", "_meta/publications/")
 """Preferred current convention first, with the pre-migration convention as fallback."""
 
+PENDING_REBUILD_KEY = "_meta/topic-backfill.json"
+"""Archive-state marker making an interrupted post-write rebuild resumable."""
+
 
 class TopicClassificationError(Exception):
     """One sermon could not be classified into usable curated topics."""
@@ -359,6 +362,8 @@ def backfill_static_archive_topics(
         raise ValueError("concurrency must be at least 1")
 
     keys = _state_keys(output)
+    pending_key = output._key(PENDING_REBUILD_KEY)
+    pending_rebuild = output._store.head(pending_key) is not None
     records: list[tuple[str, dict[str, Any]]] = []
     failures: list[str] = []
     for key in keys:
@@ -387,6 +392,20 @@ def backfill_static_archive_topics(
         if progress is not None:
             progress(message)
 
+    def mark_rebuild_pending() -> None:
+        nonlocal pending_rebuild
+        if dry_run or no_rebuild or pending_rebuild:
+            return
+        output._store.put(
+            pending_key,
+            _json_bytes(
+                {"schema": 1, "pending_rebuild": True, "updated_at": datetime.now(UTC).isoformat()}
+            ),
+            content_type="application/json",
+            cache_control="no-store",
+        )
+        pending_rebuild = True
+
     def complete_one(key: str, state: dict[str, Any], topics: tuple[str, ...]) -> None:
         nonlocal tagged
         if not dry_run:
@@ -396,6 +415,7 @@ def backfill_static_archive_topics(
                     raise TopicClassificationError(
                         "state changed during classification; rerun to classify the newer state"
                     )
+                mark_rebuild_pending()
                 output._store.put(
                     key,
                     _json_bytes(_updated_state(current, topics)),
@@ -436,8 +456,12 @@ def backfill_static_archive_topics(
                     complete_one(key, state, topics)
 
     rebuilt = False
-    if tagged and not dry_run and not no_rebuild:
+    if (tagged or pending_rebuild) and not dry_run and not no_rebuild:
         output.rebuild()
+        try:
+            output._store.delete(pending_key)
+        except Exception as exc:
+            failures.append(f"rebuild completion marker: {exc}")
         rebuilt = True
         note("archive rebuilt")
     return TopicBackfillResult(
