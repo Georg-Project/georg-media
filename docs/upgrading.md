@@ -79,8 +79,10 @@ by hand, or when the migration itself ran but the new version is broken:
 sudo systemctl stop georg
 sudo mv /srv/georg/data/georg.sqlite3 /srv/georg/data/georg.sqlite3.failed
 sudo cp /srv/georg/data/backups/<newest georg-*.sqlite> /srv/georg/data/georg.sqlite3
-GEORG_IMAGE=<previous image> sudo docker compose --env-file /run/georg/host.env \
-    -f /opt/georg/deploy/compose.yaml up -d georg-web georg-worker
+# Update GEORG_IMAGE=<previous image> in /etc/georg/boot.env (and /run/georg/host.env)
+# so georg.service and future boots stay on the rolled-back release:
+sudo sed -i 's|^GEORG_IMAGE=.*|GEORG_IMAGE=<previous image>|' /etc/georg/boot.env /run/georg/host.env
+sudo systemctl start georg
 ```
 
 On AWS, Litestream's continuous S3 replica is a second, older fallback (see
