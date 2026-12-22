@@ -88,3 +88,26 @@ def test_zero_post_date_gmt_falls_back_to_post_date(tmp_path: Path) -> None:
     assert row["published_at"].startswith("2024-03-17T")
     assert "-0001" not in row["date"]
     assert "-0001" not in row["published_at"]
+
+
+STUB_WP_LOAD_TZ = STUB_WP_LOAD.replace(
+    "function get_posts($args) {",
+    """function get_gmt_from_date($local) {
+    // Simulates a UTC+6 site: local 23:30 becomes 05:30 GMT the next day.
+    return gmdate('Y-m-d H:i:s', strtotime($local . ' UTC') + 6 * 3600);
+}
+function get_posts($args) {""",
+).replace("2024-03-17 10:30:00", "2024-03-16 23:30:00")
+
+
+def test_zero_gmt_keeps_local_service_day_across_midnight(tmp_path: Path) -> None:
+    """A 23:30 local service converts to the next UTC day for published_at, but the
+    exported service date must stay on the local day."""
+    wp_load = tmp_path / "wp-load.php"
+    wp_load.write_text(STUB_WP_LOAD_TZ)
+    out = tmp_path / "out.jsonl"
+    result = run_php([str(EXPORTER), f"--wp-load={wp_load}", f"--out={out}"])
+    assert result.returncode == 0, result.stderr
+    row = json.loads(out.read_text().splitlines()[0])
+    assert row["date"] == "2024-03-16"
+    assert row["published_at"].startswith("2024-03-17T")

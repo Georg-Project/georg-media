@@ -146,25 +146,30 @@ function exporter_gmt_timestamp(string $value, ?string $fallback = null): int {
     return $parsed instanceof DateTimeImmutable ? $parsed->getTimestamp() : 0;
 }
 
-function exporter_post_gmt_date(object $post): string {
+function exporter_post_dates(object $post): array {
+    // Returns ['gmt' => GMT datetime string for timestamps, 'date' => service day or null].
+    // When WordPress never stored a GMT time (0000-00-00), the service day must come
+    // from the local post_date: deriving it back from the converted GMT would shift
+    // evening services onto the wrong day.
     $gmt = trim((string) ($post->post_date_gmt ?? ''));
     if ($gmt !== '' && !str_starts_with($gmt, '0000-00-00')) {
-        return $gmt;
+        return ['gmt' => $gmt, 'date' => null];
     }
     $local = trim((string) ($post->post_date ?? ''));
     if ($local === '' || str_starts_with($local, '0000-00-00')) {
-        return '';
+        return ['gmt' => '', 'date' => null];
     }
+    $service_date = substr($local, 0, 10);
     if (function_exists('get_gmt_from_date')) {
         $converted = get_gmt_from_date($local);
         if (is_string($converted)) {
             $converted = trim($converted);
             if ($converted !== '' && !str_starts_with($converted, '0000-00-00')) {
-                return $converted;
+                return ['gmt' => $converted, 'date' => $service_date];
             }
         }
     }
-    return $local;
+    return ['gmt' => $local, 'date' => $service_date];
 }
 
 function exporter_local_audio(string $url, ?string $audio_dir): ?array {
@@ -283,10 +288,11 @@ foreach ($posts as $post) {
         }
     }
 
-    $gmt_timestamp = exporter_gmt_timestamp(exporter_post_gmt_date($post));
+    $post_dates = exporter_post_dates($post);
+    $gmt_timestamp = exporter_gmt_timestamp($post_dates['gmt']);
     $row = [
         'legacy_id' => 'wp-ctc-' . $post_id,
-        'date' => gmdate('Y-m-d', $gmt_timestamp),
+        'date' => $post_dates['date'] ?? gmdate('Y-m-d', $gmt_timestamp),
         'title' => html_entity_decode((string) get_the_title($post_id), ENT_QUOTES | ENT_HTML5, 'UTF-8'),
         'preacher' => exporter_first_text($post_id, 'ctc_sermon_speaker', ['ctc_sermon_speaker', '_ctc_sermon_speaker']),
         'series' => exporter_first_text($post_id, 'ctc_sermon_series', ['ctc_sermon_series', '_ctc_sermon_series']),
