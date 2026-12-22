@@ -657,6 +657,17 @@ def test_latest_json_newer_and_backfill(tmp_path: Path) -> None:
     assert latest["sermon"]["date"] == "2026-11-08"
 
 
+def test_latest_json_preserves_machine_notice_verbatim(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(make_request(tmp_path, transcript="[Machine Transcription] These words remain."))
+    latest = read_latest(store)
+    assert latest["sermon"]["transcript"] == "[Machine Transcription] These words remain."
+    assert "Machine Transcription" not in render.teaser_text(
+        {"transcript_markdown": "[Machine Transcription] These words remain."}
+    )
+
+
 def test_latest_json_metadata_update(tmp_path: Path) -> None:
     store = FakeS3()
     output = make_output(store)

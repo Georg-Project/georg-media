@@ -1176,7 +1176,7 @@ def latest_json(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> 
                 round(audio["duration_ms"] / 1000) if audio.get("duration_ms") else None
             ),
             "transcript": (
-                plain_text(strip_machine_notice(state["transcript_markdown"]))
+                plain_text(state["transcript_markdown"])
                 if state.get("transcript_markdown")
                 else None
             ),
