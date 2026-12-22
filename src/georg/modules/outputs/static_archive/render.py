@@ -19,6 +19,10 @@ from urllib.parse import quote, urlsplit
 from xml.sax.saxutils import escape as xml_escape
 
 from georg.modules.outputs.static_archive.options import StaticArchiveOptions
+from georg.modules.outputs.static_archive.scripture import (
+    encoded_ranges,
+    split_scripture_references,
+)
 
 _SAFE_SCHEMES = frozenset({"https", "http", "mailto"})
 _MD_LINK = re.compile(r"\[([^\]]+)\]\(([^)\s]+)\)")
@@ -26,7 +30,6 @@ _MD_BOLD = re.compile(r"\*\*([^*]+)\*\*")
 _MD_ITALIC = re.compile(r"(?<![\w*])\*([^*\n]+)\*(?![\w*])")
 _HEADING = re.compile(r"^(#{1,4})\s+(.*)$")
 _SLUG_UNSAFE = re.compile(r"[^a-z0-9]+")
-_DASHES = re.compile("[-\u2011\u2012\u2013\u2014\u2212]")
 _MACHINE_NOTICE = re.compile(
     r"^\s*\[(?:machine|automated|automatic)[^\]\n]*"
     r"(?:transcription|translation|transcript|transcribed|translated)[^\]\n]*\]\s*",
@@ -38,16 +41,6 @@ _WORD = re.compile(r"[\w]+", re.UNICODE)
 def slugify(text: str, max_length: int = 60) -> str:
     slug = _SLUG_UNSAFE.sub("-", text.lower()).strip("-")
     return slug[:max_length].rstrip("-") or "sermon"
-
-
-def normalize_scripture(reference: str) -> str:
-    """Conservative canonical form used for grouping exact Scripture references."""
-    collapsed = " ".join(reference.split()).lower()
-    return _DASHES.sub("-", collapsed)
-
-
-def scripture_key(reference: str) -> str:
-    return slugify(normalize_scripture(reference), max_length=80)
 
 
 def safe_href(url: str) -> str | None:
@@ -168,7 +161,6 @@ class RenderContext:
     preacher_slugs: dict[str, str]
     preacher_labels: dict[str, str]
     occasion_slugs: dict[str, str]
-    scripture_slugs: dict[str, str]
     topic_slugs: dict[str, str]
     year_grouping: str
     show_topics: bool
@@ -179,7 +171,6 @@ class BrowseData:
     preachers: BrowseAxis
     occasions: BrowseAxis
     years: BrowseAxis
-    scripture: BrowseAxis
     topics: BrowseAxis
     context: RenderContext
 
@@ -280,12 +271,7 @@ def normalized_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
             if topic and topic not in topics:
                 topics.append(topic)
     meta["topics"] = topics
-    if isinstance(meta.get("scripture"), str):
-        meta["scripture"] = [meta["scripture"]]
-    elif isinstance(meta.get("scripture"), tuple):
-        meta["scripture"] = list(meta["scripture"])
-    elif not isinstance(meta.get("scripture"), list):
-        meta["scripture"] = []
+    meta["scripture"] = split_scripture_references(meta.get("scripture"))
     return meta
 
 
@@ -450,7 +436,6 @@ def build_browse_data(states: list[dict[str, Any]], options: StaticArchiveOption
 
     occasions_by_label: dict[str, list[dict[str, Any]]] = {}
     topics_by_label: dict[str, list[dict[str, Any]]] = {}
-    scripture_by_label: dict[str, list[dict[str, Any]]] = {}
     year_groups: dict[str, list[dict[str, Any]]] = {}
     for state in normalized_states:
         meta = state.get("metadata") or {}
@@ -459,8 +444,6 @@ def build_browse_data(states: list[dict[str, Any]], options: StaticArchiveOption
             occasions_by_label.setdefault(occasion, []).append(state)
         for topic in meta.get("topics") or ():
             topics_by_label.setdefault(str(topic), []).append(state)
-        for ref in meta.get("scripture") or ():
-            scripture_by_label.setdefault(normalize_scripture(str(ref)), []).append(state)
         key = year_key_for_iso(str(state.get("service_date") or ""), options.year_grouping)
         if key:
             year_groups.setdefault(key, []).append(state)
@@ -473,10 +456,6 @@ def build_browse_data(states: list[dict[str, Any]], options: StaticArchiveOption
         {label: slugify(label) for label in sorted(topics_by_label)}, topics_by_label
     )
     topics = _ordered_browse_axis(topic_groups, topic_labels, mode="count_name")
-    scripture_groups, scripture_labels = allocate_group_slugs(
-        {label: scripture_key(label) for label in sorted(scripture_by_label)}, scripture_by_label
-    )
-    scripture = _ordered_browse_axis(scripture_groups, scripture_labels, mode="name")
     year_labels = {key: year_label(key, options.year_grouping) for key in sorted(year_groups)}
     years = BrowseAxis(
         groups=year_groups,
@@ -488,7 +467,6 @@ def build_browse_data(states: list[dict[str, Any]], options: StaticArchiveOption
         preacher_slugs=preacher_slugs,
         preacher_labels=preacher_display_by_slug,
         occasion_slugs={label: slug for slug, label in occasion_labels.items()},
-        scripture_slugs={label: slug for slug, label in scripture_labels.items()},
         topic_slugs={label: slug for slug, label in topic_labels.items()},
         year_grouping=options.year_grouping,
         show_topics=bool(topic_groups),
@@ -497,7 +475,6 @@ def build_browse_data(states: list[dict[str, Any]], options: StaticArchiveOption
         preachers=preachers,
         occasions=occasions,
         years=years,
-        scripture=scripture,
         topics=topics,
         context=context,
     )
@@ -576,7 +553,6 @@ def page_shell(
         f'<a href="{root}preachers/index.html">Preachers</a>'
         f'<a href="{root}occasions/index.html">Occasions</a>'
         f'<a href="{root}years/index.html">Years</a>'
-        f'<a href="{root}scripture/index.html">Scripture</a>'
         f"{topics_nav}"
         f'<a href="{root}search/index.html">Search</a>'
         f"</nav>"
@@ -646,19 +622,24 @@ def _formatted_date(value: str) -> str:
 
 
 def display_title(state: dict[str, Any]) -> tuple[str, bool]:
-    """Public heading and whether it is the occasion (and therefore not metadata)."""
+    """Public heading plus a legacy boolean retained for internal callers.
+
+    Missing and redundant titles become descriptive generated headings. Occasion
+    metadata is never consumed by the heading: it remains a separate browsable facet.
+    The boolean is always false because generated headings no longer suppress metadata.
+    """
     meta = normalized_metadata(dict(state.get("metadata") or {}))
     title = meta.get("title")
     occasion = effective_occasion(meta)
     if title and not redundant_title(title, occasion, meta.get("series")):
         return str(title), False
     if occasion:
-        return occasion, True
+        return f"Sermon for {occasion}", False
     scripture = meta.get("scripture") or []
     if scripture:
-        return str(scripture[0]), False
+        return f"Sermon for {scripture[0]}", False
     if state.get("service_date"):
-        return _formatted_date(str(state["service_date"])), False
+        return f"Sermon on {_formatted_date(str(state['service_date']))}", False
     return "Sermon", False
 
 
@@ -687,11 +668,13 @@ def _occasion_link(value: object, root: str, context: RenderContext) -> str:
     return f'<a href="{esc(_metadata_href(root, "occasions", slug))}">{esc(label)}</a>'
 
 
-def _scripture_link(value: object, root: str, context: RenderContext) -> str:
+def scripture_search_href(root: str, reference: str) -> str:
+    return f"{root}search/index.html?q={quote(reference, safe='')}"
+
+
+def _scripture_link(value: object, root: str) -> str:
     label = str(value)
-    normalized = normalize_scripture(label)
-    slug = context.scripture_slugs.get(normalized) or scripture_key(label)
-    return f'<a href="{esc(_metadata_href(root, "scripture", slug))}">{esc(label)}</a>'
+    return f'<a href="{esc(scripture_search_href(root, label))}">{esc(label)}</a>'
 
 
 def _topic_link(value: object, root: str, context: RenderContext) -> str:
@@ -717,7 +700,7 @@ def sermon_page(
 ) -> bytes:
     state = normalize_state(state)
     meta = state["metadata"]
-    title, occasion_is_heading = display_title(state)
+    title, _generated_heading = display_title(state)
     context = _context_for_state(state, options, context)
     root = "../../../"
     details: list[str] = []
@@ -726,14 +709,12 @@ def sermon_page(
     if meta.get("preacher"):
         details.append(_preacher_link(meta["preacher"], root, context))
     occasion = effective_occasion(meta)
-    if occasion and not occasion_is_heading:
+    if occasion:
         details.append(_occasion_link(occasion, root, context))
     meta_line = f'<p class="meta">{" · ".join(details)}</p>' if details else ""
     scripture = ""
     if meta.get("scripture"):
-        refs = "".join(
-            f"<li>{_scripture_link(ref, root, context)}</li>" for ref in meta["scripture"]
-        )
+        refs = "".join(f"<li>{_scripture_link(ref, root)}</li>" for ref in meta["scripture"])
         scripture = f"<h3>Scripture</h3>\n<ul>{refs}</ul>"
     topics = ""
     if meta.get("topics"):
@@ -834,7 +815,7 @@ def sermon_entry_html(
     state = normalize_state(state)
     meta = state["metadata"]
     context = _context_for_state(state, options, context)
-    title, occasion_is_heading = display_title(state)
+    title, _generated_heading = display_title(state)
     href = f"{root}{state['canonical_path']}index.html"
     details: list[str] = []
     if state.get("service_date"):
@@ -842,10 +823,10 @@ def sermon_entry_html(
     if meta.get("preacher"):
         details.append(_preacher_link(meta["preacher"], root, context))
     occasion = effective_occasion(meta)
-    if occasion and not occasion_is_heading:
+    if occasion:
         details.append(_occasion_link(occasion, root, context))
     if meta.get("scripture"):
-        details.extend(_scripture_link(ref, root, context) for ref in meta["scripture"])
+        details.extend(_scripture_link(ref, root) for ref in meta["scripture"])
     details_html = f'<p class="meta entry-meta">{" · ".join(details)}</p>' if details else ""
     teaser = teaser_text(state)
     teaser_html = f'<p class="teaser">{esc(teaser)}</p>' if teaser else ""
@@ -960,7 +941,11 @@ def search_page(options: StaticArchiveOptions, branding: Branding) -> bytes:
     body = (
         "<h1>Search</h1>\n"
         '<label for="search-input">Search sermons</label>\n'
-        '<input id="search-input" type="search" autocomplete="off">\n'
+        '<input id="search-input" type="search" autocomplete="off" '
+        'placeholder="Title, preacher, topic, or Scripture (for example Isaiah 40:5-10)">\n'
+        '<p class="meta">Search any words, or a Scripture book, chapter, verse, or range '
+        "such as <strong>Isaiah 40:5-10</strong>, <strong>Matthew 11</strong>, or "
+        "<strong>Romans</strong>.</p>\n"
         '<ul id="search-results" class="sermon-list"></ul>\n'
     )
     return page_shell(options, branding, title="Search", body=body, depth=1)
@@ -1002,10 +987,11 @@ def catalog_json(
         year_key = year_key_for_iso(str(state.get("service_date") or ""), context.year_grouping)
         scripture_links = []
         for ref in meta.get("scripture") or ():
-            normalized = normalize_scripture(str(ref))
-            key = context.scripture_slugs.get(normalized) or scripture_key(str(ref))
             scripture_links.append(
-                {"label": str(ref), "url": _absolute_browse_url(options, "scripture", key)}
+                {
+                    "label": str(ref),
+                    "url": f"{options.base}/search/index.html?q={quote(str(ref), safe='')}",
+                }
             )
         topic_links = []
         for topic in meta.get("topics") or ():
@@ -1026,6 +1012,7 @@ def catalog_json(
                 "occasion_url": occasion_url,
                 "scripture": list(meta.get("scripture") or []),
                 "scripture_links": scripture_links,
+                "scripture_ranges": encoded_ranges(meta.get("scripture") or []),
                 "topics": list(meta.get("topics") or []),
                 "topic_links": topic_links,
                 "teaser": teaser_text(state),
@@ -1061,13 +1048,6 @@ def feed_xml(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> byt
         if not audio:
             continue
         item_heading, _uses_occasion = display_title(state)
-        occasion = effective_occasion(meta)
-        if meta.get("title"):
-            item_heading = str(meta["title"])
-        elif occasion:
-            item_heading = occasion
-        elif state.get("service_date"):
-            item_heading = f"Sermon — {state['service_date']}"
         item_title = xml_escape(item_heading)
         link = xml_escape(sermon_url(options, state["canonical_path"]))
         enclosure_url = audio_src(options, audio)
@@ -1157,6 +1137,19 @@ def latest_json(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> 
         state = normalize_state(ordered[0])
         meta = state["metadata"]
         audio = state.get("audio") or {}
+        context = build_browse_data(states, options).context
+        preacher_url = None
+        if meta.get("preacher"):
+            preacher_slug = context.preacher_slugs.get(str(meta["preacher"])) or slugify(
+                canonical_person_key(str(meta["preacher"]))
+            )
+            preacher_url = _absolute_browse_url(options, "preachers", preacher_slug)
+        occasion = effective_occasion(meta)
+        occasion_url = None
+        if occasion:
+            occasion_slug = context.occasion_slugs.get(occasion) or slugify(occasion)
+            occasion_url = _absolute_browse_url(options, "occasions", occasion_slug)
+        year_key = year_key_for_iso(str(state.get("service_date") or ""), context.year_grouping)
         sermon = {
             "publication_key": state.get("publication_key"),
             "slug": state.get("slug"),
@@ -1164,10 +1157,20 @@ def latest_json(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> 
             "display_title": display_title(state)[0],
             "date": state.get("service_date"),
             "preacher": meta.get("preacher"),
+            "preacher_url": preacher_url,
             "series": meta.get("series"),
-            "occasion": effective_occasion(meta),
+            "occasion": occasion,
+            "occasion_url": occasion_url,
+            "year_url": (_absolute_browse_url(options, "years", year_key) if year_key else None),
             "topics": list(meta.get("topics") or []),
             "scripture": list(meta.get("scripture") or []),
+            "scripture_links": [
+                {
+                    "label": str(ref),
+                    "url": f"{options.base}/search/?q={quote(str(ref), safe='')}",
+                }
+                for ref in meta.get("scripture") or []
+            ],
             "summary": state.get("summary"),
             "description": state.get("summary"),
             "audio_url": audio_src(options, audio) if audio else None,

@@ -833,7 +833,6 @@ class StaticArchiveOutput:
             ("preachers", browse.preachers, "Preachers"),
             ("occasions", browse.occasions, "Occasions"),
             ("years", browse.years, "Years"),
-            ("scripture", browse.scripture, "Scripture"),
             ("topics", browse.topics, "Topics"),
         )
         for kind, axis, heading in axes:

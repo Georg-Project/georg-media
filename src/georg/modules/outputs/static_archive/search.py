@@ -15,14 +15,15 @@ import hashlib
 import json
 from typing import Any
 
-from georg.modules.outputs.static_archive.render import effective_occasion, tokenize
+from georg.modules.outputs.static_archive.render import display_title, effective_occasion, tokenize
+from georg.modules.outputs.static_archive.scripture import BOOK_NUMBERS
 
 FIELD_METADATA = 1
 """Bit set on postings from title/preacher/occasion/scripture/topic text."""
 FIELD_TRANSCRIPT = 2
 """Bit set on postings from transcript/summary text."""
 
-SEARCH_JS = r"""/* Georg static archive client-side search and deferred audio playback. */
+SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred audio playback. */
 (function () {
   "use strict";
 
@@ -85,6 +86,160 @@ SEARCH_JS = r"""/* Georg static archive client-side search and deferred audio pl
     });
   });
 
+
+  var BOOK_NUMBERS = __BOOK_NUMBERS__;
+  var BOOK_KEYS = Object.keys(BOOK_NUMBERS).sort(function (a, b) { return b.length - a.length; });
+  var SINGLE_CHAPTER_BOOKS = {31:true,57:true,63:true,64:true,65:true};
+  function compactScripture(text) {
+    return String(text)
+      .replace(/(\d)\s*\.\s*(\d)/g, "$1:$2")
+      .replace(/(\d)\s+(\d)/g, "$1:$2")
+      .replace(/[\u2010\u2011\u2012\u2013\u2014\u2212]/g, "-")
+      .toLowerCase()
+      .replace(/[^a-z0-9:\-+,]/g, "");
+  }
+  function bookMatch(text) {
+    var compact = compactScripture(text);
+    for (var i = 0; i < BOOK_KEYS.length; i++) {
+      var key = BOOK_KEYS[i];
+      if (compact.indexOf(key) === 0) return [BOOK_NUMBERS[key], compact.slice(key.length)];
+    }
+    return null;
+  }
+  function startsWithBook(text) {
+    var matched = bookMatch(text);
+    return !!(matched && (!matched[1] || /^[0-9]/.test(matched[1])));
+  }
+  function isWholeBookQuery(text) {
+    return Object.prototype.hasOwnProperty.call(
+      BOOK_NUMBERS, compactScripture(String(text).trim())
+    );
+  }
+  function splitReferenceText(text) {
+    var references = [];
+    String(text).split(";").forEach(function (semicolonPart) {
+      var current = "";
+      semicolonPart.split(",").forEach(function (rawPiece) {
+        var piece = rawPiece.trim();
+        if (!piece) return;
+        if (current && startsWithBook(piece)) {
+          references.push(current.trim());
+          current = piece;
+        } else {
+          current = current ? current + ", " + piece : piece;
+        }
+      });
+      if (current) references.push(current.trim());
+    });
+    return references;
+  }
+  function scriptureRange(book, startChapter, startVerse, endChapter, endVerse) {
+    if (endChapter < startChapter ||
+        (endChapter === startChapter && endVerse < startVerse)) return null;
+    return [book * 1000000 + startChapter * 1000 + startVerse,
+      book * 1000000 + endChapter * 1000 + endVerse];
+  }
+  function validChapter(value) {
+    return value >= 1 && value <= 999;
+  }
+  function validVerse(value) {
+    return value >= 0 && value <= 999;
+  }
+  function parseNumberedPart(book, rest) {
+    if (!rest) return scriptureRange(book, 1, 1, 999, 999);
+    var numbers = /^(\d+)(?::(\d+)[a-z]?)?(?:-(\d+)(?::(\d+)[a-z]?)?)?$/.exec(rest);
+    if (!numbers) return null;
+    var chapter = Number(numbers[1]);
+    var verse = numbers[2] === undefined ? null : Number(numbers[2]);
+    var endChapter = numbers[3] === undefined ? null : Number(numbers[3]);
+    var endVerse = numbers[4] === undefined ? null : Number(numbers[4]);
+    if (!validChapter(chapter)) return null;
+    if (verse === null && endChapter === null) {
+      if (SINGLE_CHAPTER_BOOKS[book] && chapter > 1) {
+        return scriptureRange(book, 1, chapter, 1, chapter);
+      }
+      return scriptureRange(book, chapter, 1, chapter, 999);
+    }
+    if (verse !== null && endChapter === null) {
+      if (!validVerse(verse)) return null;
+      return scriptureRange(book, chapter, verse, chapter, verse);
+    }
+    if (endChapter === null) return null;
+    if (verse === null && endVerse === null) {
+      if (SINGLE_CHAPTER_BOOKS[book]) {
+        if (!validVerse(endChapter)) return null;
+        return scriptureRange(book, 1, chapter, 1, endChapter);
+      }
+      if (!validChapter(endChapter)) return null;
+      return scriptureRange(book, chapter, 1, endChapter, 999);
+    }
+    if (verse !== null && endVerse === null) {
+      if (!validVerse(verse) || !validVerse(endChapter)) return null;
+      return scriptureRange(book, chapter, verse, chapter, endChapter);
+    }
+    if (!validChapter(endChapter)) return null;
+    if (verse === null && endVerse !== null) {
+      if (!validVerse(endVerse)) return null;
+      return scriptureRange(book, chapter, 1, endChapter, endVerse);
+    }
+    if (!validVerse(verse) || !validVerse(endVerse)) return null;
+    return scriptureRange(book, chapter, verse, endChapter, endVerse);
+  }
+  function encodedEndChapter(range) {
+    return Math.floor((range[1] % 1000000) / 1000);
+  }
+  function parseReferenceParts(text) {
+    var matched = bookMatch(String(text).trim());
+    if (!matched) return [];
+    var book = matched[0], segments = matched[1].split(",");
+    var first = parseNumberedPart(book, segments[0]);
+    if (!first) return [];
+    var parsed = [first];
+    var currentChapter = encodedEndChapter(first);
+    for (var i = 1; i < segments.length; i++) {
+      var segment = segments[i], continued = null;
+      if (!segment) return [];
+      if (segment.indexOf(":") !== -1) {
+        continued = parseNumberedPart(book, segment);
+      } else {
+        var verseList = /^(\d+)[a-z]?(?:-(\d+)[a-z]?)?$/.exec(segment);
+        if (!verseList) return [];
+        var start = Number(verseList[1]);
+        var end = verseList[2] === undefined ? start : Number(verseList[2]);
+        if (!validVerse(start) || !validVerse(end)) return [];
+        continued = scriptureRange(book, currentChapter, start, currentChapter, end);
+      }
+      if (!continued) return [];
+      parsed.push(continued);
+      currentChapter = encodedEndChapter(continued);
+    }
+    return parsed;
+  }
+  function parseReferences(text) {
+    var parsed = [];
+    splitReferenceText(text).forEach(function (reference) {
+      parseReferenceParts(reference).forEach(function (value) { parsed.push(value); });
+    });
+    return parsed;
+  }
+  function rangesOverlap(a, b) {
+    return a[0] <= b[1] && b[0] <= a[1];
+  }
+  function scriptureMatches(doc, references) {
+    var ranges = doc.scripture_ranges || [];
+    return references.some(function (wanted) {
+      return ranges.some(function (actual) { return rangesOverlap(wanted, actual); });
+    });
+  }
+  function newestFirst(ids, docs) {
+    return ids.sort(function (a, b) {
+      var da = docs[a] || {}, db = docs[b] || {};
+      var dateA = da.service_date || "", dateB = db.service_date || "";
+      if (dateA !== dateB) return dateB.localeCompare(dateA);
+      return String(da.slug || "").localeCompare(String(db.slug || ""));
+    });
+  }
+
   var input = document.getElementById("search-input");
   var results = document.getElementById("search-results");
   if (!input || !results) return;
@@ -120,7 +275,7 @@ SEARCH_JS = r"""/* Georg static archive client-side search and deferred audio pl
     var details = [];
     if (doc.service_date) details.push(link(doc.year_url, doc.service_date));
     if (doc.preacher) details.push(link(doc.preacher_url, doc.preacher));
-    if (doc.occasion && doc.occasion !== title) details.push(link(doc.occasion_url, doc.occasion));
+    if (doc.occasion) details.push(link(doc.occasion_url, doc.occasion));
     (doc.scripture_links || []).forEach(function (ref) {
       details.push(link(ref.url, ref.label));
     });
@@ -143,9 +298,17 @@ SEARCH_JS = r"""/* Georg static archive client-side search and deferred audio pl
     var query = terms(input.value);
     results.innerHTML = "";
     if (!query.length) return;
+    var scriptureQuery = parseReferences(input.value);
     Promise.all([manifest(), catalog()]).then(function (both) {
       var index = both[0], cat = both[1];
       if (!index || !cat) return;
+      var docs = cat.sermons || [];
+      var scriptureIds = [];
+      if (scriptureQuery.length) {
+        docs.forEach(function (doc, id) {
+          if (scriptureMatches(doc, scriptureQuery)) scriptureIds.push(id);
+        });
+      }
       var vocab = index.vocabulary || {};
       var chunkKeys = {};
       query.forEach(function (t) {
@@ -172,14 +335,14 @@ SEARCH_JS = r"""/* Georg static archive client-side search and deferred audio pl
             });
           }
         });
-        if (missing) { results.innerHTML = "<li>No results.</li>"; return; }
-        var docs = cat.sermons || [];
-        var rows = Object.keys(common || {}).map(Number).sort(function (a, b) {
-          var da = docs[a] || {}, db = docs[b] || {};
-          var dateA = da.service_date || "", dateB = db.service_date || "";
-          if (dateA !== dateB) return dateB.localeCompare(dateA);
-          return String(da.slug || "").localeCompare(String(db.slug || ""));
-        }).slice(0, 20);
+        var combined = {};
+        scriptureIds.forEach(function (id) { combined[id] = true; });
+        var includeKeywords = !scriptureQuery.length || isWholeBookQuery(input.value);
+        if (!missing && includeKeywords) {
+          Object.keys(common || {}).forEach(function (id) { combined[id] = true; });
+        }
+        var rows = newestFirst(Object.keys(combined).map(Number), docs);
+        if (!scriptureQuery.length) rows = rows.slice(0, 20);
         if (!rows.length) { results.innerHTML = "<li>No results.</li>"; return; }
         results.innerHTML = rows.map(function (id) {
           return docs[id] ? renderEntry(docs[id]) : "";
@@ -191,13 +354,21 @@ SEARCH_JS = r"""/* Georg static archive client-side search and deferred audio pl
     if (timer) clearTimeout(timer);
     timer = setTimeout(runSearch, 200);
   });
+  var initialQuery = new URLSearchParams(window.location.search).get("q");
+  if (initialQuery) {
+    input.value = initialQuery;
+    runSearch();
+  }
 })();
 """
 
 
 def search_js() -> bytes:
     """The immutable client-side search and deferred-audio script."""
-    return SEARCH_JS.encode()
+    script = SEARCH_JS_TEMPLATE.replace(
+        "__BOOK_NUMBERS__", json.dumps(BOOK_NUMBERS, sort_keys=True, separators=(",", ":"))
+    )
+    return script.encode()
 
 
 def term_shard(term: str) -> str:
@@ -222,6 +393,7 @@ def build_chunks(
             str(part)
             for part in [
                 meta.get("title") or "",
+                display_title(state)[0],
                 meta.get("preacher") or "",
                 effective_occasion(meta) or "",
                 " ".join(meta.get("scripture") or []),

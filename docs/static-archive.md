@@ -128,6 +128,27 @@ bucket or prefix rather than overwriting legacy content accidentally.
 The feed object is cached for five minutes (`Cache-Control: public, max-age=300`), so
 new episodes propagate promptly while avoiding unnecessary feed revalidation traffic.
 
+
+
+## Generated titles and metadata links
+
+A sermon with no title — or a legacy redundant title that merely repeats its occasion —
+is shown with a descriptive generated heading such as `Sermon for Third Sunday in
+Advent`. When no occasion exists, Georg falls back to the first Scripture reference,
+then the service date. The occasion remains separately clickable in the metadata line
+so visitors can browse every sermon for that occasion.
+
+## Searching Scripture references
+
+The archive has no separate Scripture index page. Scripture references on sermon pages
+and listings link directly to the main search page. Search accepts ordinary words as
+well as a Bible book, chapter, verse, or range — for example `Romans`, `Matthew 11`,
+or `Isaiah 40:5-10`. Recognized Scripture queries match overlapping citations rather
+than only exact strings, so `Isaiah 40:5-10` finds sermons citing either
+`Isaiah 40:1-11` or `Isaiah 40:10-30`. Combined metadata such as
+`Isaiah 40:1-11, Matthew 11:2-11` is displayed as individually clickable references;
+same-book verse lists such as `John 3:16, 18` remain one reference.
+
 ## Embedding the latest sermon on your main website
 
 Every build writes `latest.json` at the archive root with the newest published sermon:
@@ -139,8 +160,18 @@ Every build writes `latest.json` at the archive root with the newest published s
     "title": "Great Expectations",
     "date": "2026-11-01",
     "preacher": "Jane Doe",
+    "preacher_url": "https://sermons.example.org/preachers/jane-doe/",
     "series": null,
+    "occasion": null,
+    "occasion_url": null,
+    "year_url": "https://sermons.example.org/years/2025-2026/",
     "scripture": ["John 3:16-17"],
+    "scripture_links": [
+      {
+        "label": "John 3:16-17",
+        "url": "https://sermons.example.org/search/?q=John%203%3A16-17"
+      }
+    ],
     "summary": "...",
     "audio_url": "https://sermons.example.org/assets/media/<sha256>.mp3",
     "duration_seconds": 2173,
@@ -180,7 +211,12 @@ type LatestSermon = {
     title: string | null
     date: string | null
     preacher: string | null
+    preacher_url: string | null
+    occasion: string | null
+    occasion_url: string | null
+    year_url: string | null
     scripture: string[]
+    scripture_links: { label: string; url: string }[]
     summary: string | null
     audio_url: string | null
     transcript: string | null

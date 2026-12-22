@@ -20,3 +20,4 @@ Each significant decision gets a short record: `NNNN-title.md` with **Status**, 
 - [0006. Static sermon archive](0006-static-sermon-archive.md)
 - [0007. S3-compatible (R2) storage & legacy sermon import](0007-s3-compatible-r2-and-legacy-sermon-import.md)
 - [0008. UI-managed OIDC sign-in (Georg Platform & custom IdPs)](0008-ui-managed-oidc-sign-in.md)
+- [0009. Scripture overlap search replaces Scripture browse pages](0009-scripture-search-overlap.md)

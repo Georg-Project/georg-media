@@ -583,8 +583,8 @@ def test_two_sermons_browse_pages(tmp_path: Path) -> None:
     assert "occasions/advent/index.html" in store.objects
     assert "series/advent/index.html" not in store.objects
     assert "years/2025-2026/index.html" in store.objects
-    assert "scripture/index.html" in store.objects
-    assert any(k.startswith("scripture/john-3-16") for k in store.objects)
+    assert "scripture/index.html" not in store.objects
+    assert not any(k.startswith("scripture/") for k in store.objects)
     catalog = json.loads(store.objects["catalog.json"])
     assert len(catalog["sermons"]) == 2
 
@@ -1927,7 +1927,7 @@ def test_dense_home_listing_links_metadata_and_defers_audio(tmp_path: Path) -> N
     assert 'href="years/2025-2026/index.html"' in home
     assert 'href="preachers/jane-doe/index.html"' in home
     assert 'href="occasions/first-sunday-in-advent/index.html"' in home
-    assert 'href="scripture/john-3-16-17/index.html"' in home
+    assert 'href="search/index.html?q=John%203%3A16-17"' in home
     assert 'class="topic-chip" href="topics/hope/index.html"' in home
     assert 'class="teaser"' in home
     assert "Topics</a>" in home
@@ -1991,8 +1991,8 @@ def test_redundant_legacy_title_normalized_to_none_on_import(tmp_path: Path) -> 
     assert state["metadata"]["title"] is None
     assert state["slug"].startswith("2015-03-01-third-sunday-in-advent")
     page = store.objects[state["canonical_path"] + "index.html"].decode()
-    assert "<h1>Third Sunday in Advent</h1>" in page
-    assert "../../../occasions/third-sunday-in-advent/index.html" not in page
+    assert "<h1>Sermon for Third Sunday in Advent</h1>" in page
+    assert "../../../occasions/third-sunday-in-advent/index.html" in page
     home = store.objects["index.html"].decode()
     assert "data-audio-src" not in home
     feed = store.objects["feed.xml"].decode()
@@ -2015,7 +2015,7 @@ def test_blank_title_falls_back_to_occasion_and_rss_title() -> None:
         },
     }
     feed = render.feed_xml(output.options, [state]).decode()
-    assert "<title>Circumcision and Name of Jesus</title>" in feed
+    assert "<title>Sermon for Circumcision and Name of Jesus</title>" in feed
 
 
 def test_topics_browse_pages_and_catalog_links(tmp_path: Path) -> None:
@@ -2067,3 +2067,425 @@ def test_search_js_orders_by_date_and_uses_deferred_audio(tmp_path: Path) -> Non
     assert 'class="play-button"' in script
     assert "data-audio-src" in script
     assert "<audio" not in store.objects["index.html"].decode()
+
+
+def test_scripture_browse_pages_from_prior_generation_are_pruned(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(make_request(tmp_path, key="georg:test:service-1:archive"))
+    manifest = json.loads(store.objects["_meta/build.json"])
+    store.objects["scripture/john-3-16-17/index.html"] = b"legacy scripture page"
+    manifest["objects"]["scripture/john-3-16-17/index.html"] = "obsolete"
+    store.objects["_meta/build.json"] = json.dumps(manifest).encode()
+
+    output.publish(make_request(tmp_path, key="georg:test:service-2:archive", title="Second"))
+
+    assert "scripture/john-3-16-17/index.html" not in store.objects
+    assert "scripture/john-3-16-17/index.html" in store.deletes
+    assert "scripture/index.html" not in store.objects
+    assert not any(key.startswith("scripture/") for key in store.objects)
+
+
+def test_scripture_nav_removed_and_search_invites_references(tmp_path: Path) -> None:
+    store = FakeS3()
+    make_output(store).publish(make_request(tmp_path))
+    home = store.objects["index.html"].decode()
+    nav = home[home.index('class="site-nav"') : home.index("</nav>")]
+    assert "scripture/index.html" not in nav
+    search = store.objects["search/index.html"].decode()
+    assert "Isaiah 40:5-10" in search
+    assert "Matthew 11" in search
+    assert "Romans" in search
+    assert "book, chapter, verse, or range" in search
+
+
+def test_combined_scripture_renders_individual_search_links(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(
+        make_request(
+            tmp_path,
+            scripture=("Isaiah 40:1-11, Matthew 11:2-11",),
+        )
+    )
+    state = state_objects(store)[0]
+    assert state["metadata"]["scripture"] == ["Isaiah 40:1-11", "Matthew 11:2-11"]
+    page = store.objects[state["canonical_path"] + "index.html"].decode()
+    assert 'href="../../../search/index.html?q=Isaiah%2040%3A1-11"' in page
+    assert 'href="../../../search/index.html?q=Matthew%2011%3A2-11"' in page
+    assert "Isaiah 40:1-11, Matthew 11:2-11" not in page
+
+    catalog = json.loads(store.objects["catalog.json"])
+    sermon = catalog["sermons"][0]
+    assert sermon["scripture"] == ["Isaiah 40:1-11", "Matthew 11:2-11"]
+    assert [link["label"] for link in sermon["scripture_links"]] == [
+        "Isaiah 40:1-11",
+        "Matthew 11:2-11",
+    ]
+    assert sermon["scripture_links"][0]["url"].endswith("/search/index.html?q=Isaiah%2040%3A1-11")
+    assert sermon["scripture_ranges"] == [[23040001, 23040011], [40011002, 40011011]]
+
+
+def test_same_book_comma_list_stays_one_rendered_reference(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(make_request(tmp_path, scripture=("John 3:16, 18",)))
+    state = state_objects(store)[0]
+    assert state["metadata"]["scripture"] == ["John 3:16, 18"]
+    catalog = json.loads(store.objects["catalog.json"])
+    assert catalog["sermons"][0]["scripture_ranges"] == [
+        [43003016, 43003016],
+        [43003018, 43003018],
+    ]
+
+
+def test_generated_title_keeps_clickable_occasion_in_metadata(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.import_external_sermons(
+        [
+            import_item(
+                title="Sermon for Third Sunday of Advent",
+                occasion="Third Sunday in Advent",
+                url=None,
+                size=None,
+                mime=None,
+            )
+        ]
+    )
+    state = state_objects(store)[0]
+    page = store.objects[state["canonical_path"] + "index.html"].decode()
+    assert "<h1>Sermon for Third Sunday in Advent</h1>" in page
+    assert 'href="../../../occasions/third-sunday-in-advent/index.html"' in page
+    home = store.objects["index.html"].decode()
+    assert '<h2 class="entry-title"><a' in home
+    assert "Sermon for Third Sunday in Advent" in home
+    assert 'href="occasions/third-sunday-in-advent/index.html"' in home
+
+
+def test_display_title_fallbacks_are_descriptive() -> None:
+    assert render.display_title({"metadata": {"occasion": "Easter"}})[0] == "Sermon for Easter"
+    assert render.display_title({"metadata": {"scripture": ["John 3:16"]}})[0] == (
+        "Sermon for John 3:16"
+    )
+    assert render.display_title({"metadata": {}, "service_date": "2026-11-01"})[0] == (
+        "Sermon on November 1, 2026"
+    )
+    assert render.display_title({"metadata": {}})[0] == "Sermon"
+
+
+def test_search_js_contains_scripture_overlap_and_query_parameter_support(
+    tmp_path: Path,
+) -> None:
+    store = FakeS3()
+    make_output(store).publish(make_request(tmp_path))
+    script_key = next(
+        key
+        for key in store.objects
+        if key.startswith("assets/search/search-") and key.endswith(".js")
+    )
+    script = store.objects[script_key].decode()
+    assert "parseReferences(input.value)" in script
+    assert "rangesOverlap" in script
+    assert "scripture_ranges" in script
+    assert "URLSearchParams(window.location.search)" in script
+    assert "scriptureIds.push(id)" in script
+
+
+def test_generated_search_js_passes_node_syntax_check(tmp_path: Path) -> None:
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    script = tmp_path / "search.js"
+    from georg.modules.outputs.static_archive.search import search_js
+
+    script.write_bytes(search_js())
+    subprocess.run([node, "--check", str(script)], check=True, capture_output=True)
+
+
+def test_latest_json_includes_absolute_metadata_links(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(
+        make_request(
+            tmp_path,
+            occasion="First Sunday in Advent",
+            scripture=("Isaiah 40:1-11, Matthew 11:2-11",),
+        )
+    )
+    sermon = read_latest(store)["sermon"]
+    assert sermon["preacher_url"] == "https://sermons.example.org/preachers/jane-doe/"
+    assert sermon["occasion_url"] == (
+        "https://sermons.example.org/occasions/first-sunday-in-advent/"
+    )
+    assert sermon["year_url"] == "https://sermons.example.org/years/2025-2026/"
+    assert sermon["scripture"] == ["Isaiah 40:1-11", "Matthew 11:2-11"]
+    assert sermon["scripture_links"] == [
+        {
+            "label": "Isaiah 40:1-11",
+            "url": "https://sermons.example.org/search/?q=Isaiah%2040%3A1-11",
+        },
+        {
+            "label": "Matthew 11:2-11",
+            "url": "https://sermons.example.org/search/?q=Matthew%2011%3A2-11",
+        },
+    ]
+
+
+def test_generated_search_js_functionally_matches_overlapping_ranges(tmp_path: Path) -> None:
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    from georg.modules.outputs.static_archive.search import search_js
+
+    docs = [
+        {
+            "slug": "overlap-a",
+            "display_title": "Overlap A",
+            "service_date": "2026-01-01",
+            "scripture_ranges": [[23040001, 23040011]],
+            "url": "/a",
+        },
+        {
+            "slug": "overlap-b",
+            "display_title": "Overlap B",
+            "service_date": "2026-01-02",
+            "scripture_ranges": [[23040010, 23040030]],
+            "url": "/b",
+        },
+        {
+            "slug": "other",
+            "display_title": "Other",
+            "service_date": "2026-01-03",
+            "scripture_ranges": [[23041001, 23041010]],
+            "url": "/c",
+        },
+        {
+            "slug": "matthew",
+            "display_title": "Matthew Sermon",
+            "service_date": "2026-01-04",
+            "scripture_ranges": [[40011002, 40011011]],
+            "url": "/d",
+        },
+        {
+            "slug": "acts",
+            "display_title": "Acts Sermon",
+            "service_date": "2026-01-05",
+            "scripture_ranges": [[44002014, 44002014], [44002022, 44002036]],
+            "url": "/e",
+        },
+        {
+            "slug": "preacher-john",
+            "display_title": "A sermon by John Smith",
+            "preacher": "John Smith",
+            "service_date": "2026-01-06",
+            "scripture_ranges": [],
+            "url": "/f",
+        },
+        {
+            "slug": "gospel-john",
+            "display_title": "Gospel John Sermon",
+            "service_date": "2026-01-07",
+            "scripture_ranges": [[43003016, 43003018]],
+            "url": "/g",
+        },
+        {
+            "slug": "first-john",
+            "display_title": "First John Sermon",
+            "service_date": "2026-01-08",
+            "scripture_ranges": [[62003016, 62003024]],
+            "url": "/h",
+        },
+        {
+            "slug": "psalm-superscription",
+            "display_title": "Psalm Superscription Sermon",
+            "service_date": "2026-01-09",
+            "scripture_ranges": [[19051000, 19051002]],
+            "url": "/i",
+        },
+    ]
+    for index in range(25):
+        docs.append(
+            {
+                "slug": f"extra-overlap-{index}",
+                "display_title": f"Extra Overlap {index}",
+                "service_date": f"2027-01-{index + 1:02d}",
+                "scripture_ranges": [[23040001, 23040011]],
+                "url": f"/extra-{index}",
+            }
+        )
+    for doc in docs:
+        doc.setdefault("scripture_links", [])
+        doc.setdefault("topic_links", [])
+    catalog_json = json.dumps({"sermons": docs})
+    harness = (
+        r"""
+const input = {value:"", handlers:{}, addEventListener:function(type, fn){this.handlers[type]=fn;}};
+const results = {innerHTML:""};
+const audio = {preload:null, paused:true, addEventListener:function(){},
+  setAttribute:function(k,v){this[k]=v;}, getAttribute:function(k){return this[k]||null;},
+  play:function(){return {catch:function(){}}}, pause:function(){this.paused=true;}};
+globalThis.document = {
+  createElement:function(){return audio;}, addEventListener:function(){},
+  getElementById:function(id){
+    return id==="search-input"?input:(id==="search-results"?results:null);
+  }
+};
+globalThis.window = {location:{search:"?q=" + encodeURIComponent("Isaiah 40:5-10")}};
+const catalog = """
+        + catalog_json
+        + r""";
+const preacherId = catalog.sermons.findIndex(function(doc){return doc.slug==="preacher-john";});
+const gospelJohnId = catalog.sermons.findIndex(function(doc){return doc.slug==="gospel-john";});
+const firstJohnId = catalog.sermons.findIndex(function(doc){return doc.slug==="first-john";});
+globalThis.fetch = function(url){
+  let payload;
+  if (url.includes("catalog.json")) {
+    payload = catalog;
+  } else if (url.includes("search/index.json")) {
+    payload = {
+      vocabulary:{john:"aa", "3":"aa", "16":"aa"},
+      chunks:{aa:"assets/search/aa.json"},
+      documents:catalog.sermons.length
+    };
+  } else {
+    payload = {postings:{
+      john:[[preacherId,1],[gospelJohnId,1],[firstJohnId,1]],
+      "3":[[gospelJohnId,1],[firstJohnId,1]],
+      "16":[[gospelJohnId,1],[firstJohnId,1]]
+    }};
+  }
+  return Promise.resolve({ok:true,json:function(){return Promise.resolve(payload)}});
+};
+"""
+        + search_js().decode()
+        + r"""
+function wait(ms){return new Promise(function(resolve){setTimeout(resolve,ms);});}
+async function check(query, expected, forbidden) {
+  input.value = query;
+  input.handlers.input();
+  await wait(230);
+  expected.forEach(function(text){
+    if(!results.innerHTML.includes(text)) {
+      throw new Error(query+" missing "+text+": "+results.innerHTML);
+    }
+  });
+  (forbidden||[]).forEach(function(text){
+    if(results.innerHTML.includes(text)) {
+      throw new Error(query+" matched "+text+": "+results.innerHTML);
+    }
+  });
+}
+(async function(){
+  await wait(30);
+  if (!results.innerHTML.includes("Overlap A")) throw new Error("initial q missing overlap A");
+  if (!results.innerHTML.includes("Overlap B")) throw new Error("initial q missing overlap B");
+  if (results.innerHTML.includes("Other")) throw new Error("initial q matched a disjoint range");
+  if (!(results.innerHTML.indexOf("Overlap B") < results.innerHTML.indexOf("Overlap A"))) {
+    throw new Error("overlap rows are not newest first");
+  }
+  await check("Mt 11:2-3", ["Matthew Sermon"], ["Overlap A"]);
+  await check("isaiah 40:1\u201311", ["Overlap A", "Overlap B"], ["Matthew Sermon"]);
+  await check("Acts 2:14a, 22-36", ["Acts Sermon"], ["Overlap A"]);
+  await check("John", ["A sermon by John Smith"], ["Overlap A"]);
+  await check(
+    "John 3:16",
+    ["Gospel John Sermon"],
+    ["First John Sermon", "A sermon by John Smith"]
+  );
+  await check(
+    "John 3.16",
+    ["Gospel John Sermon"],
+    ["First John Sermon", "A sermon by John Smith"]
+  );
+  await check(
+    "John 3. 16",
+    ["Gospel John Sermon"],
+    ["First John Sermon", "A sermon by John Smith"]
+  );
+  await check(
+    "John 3 16",
+    ["Gospel John Sermon"],
+    ["First John Sermon", "A sermon by John Smith"]
+  );
+  await check(
+    "Psalm 51:1",
+    ["Psalm Superscription Sermon"],
+    ["Overlap A"]
+  );
+  await check("Romans", [], ["Overlap A"]);
+  console.log("overlap-search-ok");
+})().catch(function(error){ console.error(error); process.exitCode = 1; });
+"""
+    )
+    script = tmp_path / "overlap-search-harness.js"
+    script.write_text(harness)
+    completed = subprocess.run(
+        [node, str(script)], check=False, capture_output=True, text=True, timeout=10
+    )
+    assert completed.returncode == 0, completed.stderr + completed.stdout
+    assert "overlap-search-ok" in completed.stdout
+
+
+def test_latest_json_metadata_links_are_null_or_empty_without_optional_metadata(
+    tmp_path: Path,
+) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.import_external_sermons(
+        [
+            import_item(
+                title=None,
+                preacher=None,
+                occasion=None,
+                scripture=(),
+                service_date=date(2015, 3, 1),
+                url=None,
+                size=None,
+                mime=None,
+            )
+        ]
+    )
+    sermon = read_latest(store)["sermon"]
+    assert sermon["preacher_url"] is None
+    assert sermon["occasion_url"] is None
+    assert sermon["year_url"] == "https://sermons.example.org/years/2014-2015/"
+    assert sermon["scripture"] == []
+    assert sermon["scripture_links"] == []
+
+    undated = json.loads(
+        render.latest_json(
+            output.options,
+            [
+                {
+                    "publication_key": "undated",
+                    "canonical_path": "sermons/undated/x/",
+                    "metadata": {},
+                }
+            ],
+        )
+    )["sermon"]
+    assert undated["year_url"] is None
+
+
+def test_search_indexes_generated_headings() -> None:
+    from georg.modules.outputs.static_archive.search import build_chunks
+
+    _chunks, vocabulary = build_chunks(
+        [
+            {
+                "slug": "untitled",
+                "metadata": {"occasion": "Unindexed Occasion"},
+                "summary": "",
+                "transcript_markdown": "",
+            }
+        ]
+    )
+    assert "sermon" in vocabulary
+    assert "for" in vocabulary
