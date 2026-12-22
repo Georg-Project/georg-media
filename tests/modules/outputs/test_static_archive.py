@@ -2281,6 +2281,16 @@ def test_generated_search_js_functionally_matches_overlapping_ranges(tmp_path: P
             "url": "/e",
         },
     ]
+    for index in range(25):
+        docs.append(
+            {
+                "slug": f"extra-overlap-{index}",
+                "display_title": f"Extra Overlap {index}",
+                "service_date": f"2027-01-{index + 1:02d}",
+                "scripture_ranges": [[23040001, 23040011]],
+                "url": f"/extra-{index}",
+            }
+        )
     for doc in docs:
         doc.setdefault("scripture_links", [])
         doc.setdefault("topic_links", [])

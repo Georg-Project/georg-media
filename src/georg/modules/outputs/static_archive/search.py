@@ -281,7 +281,7 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
         docs.forEach(function (doc, id) {
           if (scriptureMatches(doc, scriptureQuery)) scriptureIds.push(id);
         });
-        var scriptureRows = newestFirst(scriptureIds, docs).slice(0, 20);
+        var scriptureRows = newestFirst(scriptureIds, docs);
         results.innerHTML = scriptureRows.length ?
           scriptureRows.map(function (id) { return renderEntry(docs[id]); }).join("") :
           "<li>No results.</li>";
