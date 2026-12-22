@@ -16,7 +16,7 @@ import ssl
 from dataclasses import dataclass, field
 from html import unescape
 from typing import Protocol
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import quote, urljoin, urlsplit
 
 MAX_BODY_BYTES = 512 * 1024
 FETCH_TIMEOUT = 5.0
@@ -132,9 +132,11 @@ def _fetch_once(url: str) -> tuple[int, dict[str, str], bytes]:
     port = parts.port or (443 if parts.scheme == "https" else 80)
     cls = _ValidatedHTTPSConnection if parts.scheme == "https" else _ValidatedHTTPConnection
     conn = cls(host, port, timeout=FETCH_TIMEOUT)
-    path = parts.path or "/"
+    # http.client requires an ASCII request target; quote any non-ASCII or
+    # control characters in the path and query.
+    path = quote(parts.path or "/", safe="/%:@!$&'()*+,;=-._~")
     if parts.query:
-        path += "?" + parts.query
+        path += "?" + quote(parts.query, safe="/?%:@!$&'()*+,;=-._~=")
     try:
         conn.request(
             "GET",
@@ -198,7 +200,9 @@ def _first_meta(html: str, *, prop: str | None = None, name: str | None = None) 
     match = pattern.search(html)
     if not match:
         return None
-    content = re.search(r"\bcontent\s*=\s*([\"'])(.*?)\1", match.group(0), re.IGNORECASE)
+    content = re.search(
+        r"\bcontent\s*=\s*([\"'])(.*?)\1", match.group(0), re.IGNORECASE | re.DOTALL
+    )
     return unescape(content.group(2)).strip() if content else None
 
 
