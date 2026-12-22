@@ -136,6 +136,9 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
     return [book * 1000000 + startChapter * 1000 + startVerse,
       book * 1000000 + endChapter * 1000 + endVerse];
   }
+  function validChapter(book, chapter) {
+    return chapter >= 1 && chapter <= CHAPTER_COUNTS[book - 1];
+  }
   function parseNumberedPart(book, rest) {
     if (!rest) return scriptureRange(book, 1, 1, 999, 999);
     var numbers = /^(\d+)(?::(\d+)[a-z]?)?(?:-(\d+)(?::(\d+)[a-z]?)?)?$/.exec(rest);
@@ -148,25 +151,25 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
       if (SINGLE_CHAPTER_BOOKS[book] && chapter > 1) {
         return scriptureRange(book, 1, chapter, 1, chapter);
       }
-      if (chapter > CHAPTER_COUNTS[book - 1]) return null;
+      if (!validChapter(book, chapter)) return null;
       return scriptureRange(book, chapter, 1, chapter, 999);
     }
     if (verse !== null && endChapter === null) {
-      if (chapter > CHAPTER_COUNTS[book - 1]) return null;
+      if (!validChapter(book, chapter)) return null;
       return scriptureRange(book, chapter, verse, chapter, verse);
     }
     if (endChapter === null) return null;
-    if (!SINGLE_CHAPTER_BOOKS[book] && chapter > CHAPTER_COUNTS[book - 1]) return null;
+    if (!SINGLE_CHAPTER_BOOKS[book] && !validChapter(book, chapter)) return null;
     if (SINGLE_CHAPTER_BOOKS[book] && verse !== null && chapter !== 1) return null;
     if (verse === null && endVerse === null) {
       if (SINGLE_CHAPTER_BOOKS[book]) return scriptureRange(book, 1, chapter, 1, endChapter);
-      if (endChapter > CHAPTER_COUNTS[book - 1]) return null;
+      if (!validChapter(book, endChapter)) return null;
       return scriptureRange(book, chapter, 1, endChapter, 999);
     }
     if (verse !== null && endVerse === null) {
       return scriptureRange(book, chapter, verse, chapter, endChapter);
     }
-    if (endChapter > CHAPTER_COUNTS[book - 1]) return null;
+    if (!validChapter(book, endChapter)) return null;
     if (verse === null && endVerse !== null) {
       return scriptureRange(book, chapter, 1, endChapter, endVerse);
     }
