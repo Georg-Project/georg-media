@@ -79,3 +79,11 @@ def test_encoded_ranges_cover_each_individual_reference() -> None:
 
 def test_verse_letter_suffixes_do_not_hide_comma_continuations() -> None:
     assert pairs("Acts 2:14a, 22-36") == [[44002014, 44002014], [44002022, 44002036]]
+
+
+def test_impossible_chapter_numbers_do_not_parse_as_scripture() -> None:
+    assert parse_reference("John 21") is not None
+    assert parse_reference("John 22") is None
+    assert parse_references("John 3.16") == []
+    assert parse_reference("Isaiah 40-66") is not None
+    assert parse_reference("Isaiah 40-67") is None

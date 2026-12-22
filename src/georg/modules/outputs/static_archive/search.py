@@ -16,7 +16,7 @@ import json
 from typing import Any
 
 from georg.modules.outputs.static_archive.render import display_title, effective_occasion, tokenize
-from georg.modules.outputs.static_archive.scripture import BOOK_NUMBERS
+from georg.modules.outputs.static_archive.scripture import BOOK_NUMBERS, CHAPTER_COUNTS
 
 FIELD_METADATA = 1
 """Bit set on postings from title/preacher/occasion/scripture/topic text."""
@@ -90,6 +90,7 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
   var BOOK_NUMBERS = __BOOK_NUMBERS__;
   var BOOK_KEYS = Object.keys(BOOK_NUMBERS).sort(function (a, b) { return b.length - a.length; });
   var SINGLE_CHAPTER_BOOKS = {31:true,57:true,63:true,64:true,65:true};
+  var CHAPTER_COUNTS = __CHAPTER_COUNTS__;
   function compactScripture(text) {
     return String(text)
       .replace(/[\u2010\u2011\u2012\u2013\u2014\u2212]/g, "-")
@@ -147,16 +148,22 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
       if (SINGLE_CHAPTER_BOOKS[book] && chapter > 1) {
         return scriptureRange(book, 1, chapter, 1, chapter);
       }
+      if (chapter > CHAPTER_COUNTS[book - 1]) return null;
       return scriptureRange(book, chapter, 1, chapter, 999);
     }
     if (verse !== null && endChapter === null) {
+      if (chapter > CHAPTER_COUNTS[book - 1]) return null;
       return scriptureRange(book, chapter, verse, chapter, verse);
     }
     if (endChapter === null) return null;
+    if (!SINGLE_CHAPTER_BOOKS[book] && chapter > CHAPTER_COUNTS[book - 1]) return null;
+    if (SINGLE_CHAPTER_BOOKS[book] && verse !== null && chapter !== 1) return null;
     if (verse === null && endVerse === null) {
       if (SINGLE_CHAPTER_BOOKS[book]) return scriptureRange(book, 1, chapter, 1, endChapter);
+      if (endChapter > CHAPTER_COUNTS[book - 1]) return null;
       return scriptureRange(book, chapter, 1, endChapter, 999);
     }
+    if (endChapter > CHAPTER_COUNTS[book - 1]) return null;
     if (verse !== null && endVerse === null) {
       return scriptureRange(book, chapter, verse, chapter, endChapter);
     }
@@ -346,7 +353,7 @@ def search_js() -> bytes:
     """The immutable client-side search and deferred-audio script."""
     script = SEARCH_JS_TEMPLATE.replace(
         "__BOOK_NUMBERS__", json.dumps(BOOK_NUMBERS, sort_keys=True, separators=(",", ":"))
-    )
+    ).replace("__CHAPTER_COUNTS__", json.dumps(CHAPTER_COUNTS, separators=(",", ":")))
     return script.encode()
 
 
