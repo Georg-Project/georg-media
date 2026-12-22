@@ -116,19 +116,28 @@ done
 
 echo "Georg is healthy on $NEW_IMAGE"
 
+# Pin the exact repo digest of the healthy image (falling back to $NEW_IMAGE) so
+# moving major tags like `:0` never boot an unvalidated image on restart.
+new_cid=$(compose ps -q georg-web 2>/dev/null || true)
+PINNED_IMAGE=""
+if [ -n "$new_cid" ]; then
+    PINNED_IMAGE=$(docker inspect -f '{{index .RepoDigests 0}}' "$new_cid" 2>/dev/null || true)
+fi
+PINNED_IMAGE=${PINNED_IMAGE:-$NEW_IMAGE}
+
 pin_image() {
     target=$1
     [ -f "$target" ] && [ -w "$target" ] || return 0
     tmp="${target}.upgrade.$$"
     if grep -q '^GEORG_IMAGE=' "$target" 2>/dev/null; then
-        sed "s|^GEORG_IMAGE=.*|GEORG_IMAGE=$NEW_IMAGE|" "$target" > "$tmp"
+        sed "s|^GEORG_IMAGE=.*|GEORG_IMAGE=$PINNED_IMAGE|" "$target" > "$tmp"
     else
         cat "$target" > "$tmp"
-        printf '\nGEORG_IMAGE=%s\n' "$NEW_IMAGE" >> "$tmp"
+        printf '\nGEORG_IMAGE=%s\n' "$PINNED_IMAGE" >> "$tmp"
     fi
     chmod --reference="$target" "$tmp" 2>/dev/null || true
     mv "$tmp" "$target"
-    echo "pinned GEORG_IMAGE=$NEW_IMAGE in $target"
+    echo "pinned GEORG_IMAGE=$PINNED_IMAGE in $target"
 }
 
 BOOT_ENV_FILE=${GEORG_BOOT_ENV:-/etc/georg/boot.env}
