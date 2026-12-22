@@ -2302,6 +2302,13 @@ def test_generated_search_js_functionally_matches_overlapping_ranges(tmp_path: P
             "scripture_ranges": [[62003016, 62003024]],
             "url": "/h",
         },
+        {
+            "slug": "psalm-superscription",
+            "display_title": "Psalm Superscription Sermon",
+            "service_date": "2026-01-09",
+            "scripture_ranges": [[19051000, 19051002]],
+            "url": "/i",
+        },
     ]
     for index in range(25):
         docs.append(
@@ -2406,6 +2413,11 @@ async function check(query, expected, forbidden) {
     "John 3 16",
     ["Gospel John Sermon"],
     ["First John Sermon", "A sermon by John Smith"]
+  );
+  await check(
+    "Psalm 51:1",
+    ["Psalm Superscription Sermon"],
+    ["Overlap A"]
   );
   await check("Romans", [], ["Overlap A"]);
   console.log("overlap-search-ok");

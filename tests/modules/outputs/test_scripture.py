@@ -94,3 +94,9 @@ def test_overlarge_numeric_positions_do_not_collide_across_books() -> None:
     assert pairs("John 10 16") == [[43010016, 43010016]]
     assert parse_references("John 3:1000") == []
     assert parse_reference("John 999") is not None
+
+
+def test_psalm_superscription_verse_zero_and_reversed_ranges() -> None:
+    assert pairs("Psalm 51:0-2") == [[19051000, 19051002]]
+    assert parse_references("Isaiah 41-40") == []
+    assert parse_references("John 3:16-15") == []

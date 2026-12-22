@@ -339,8 +339,20 @@ def split_scripture_references(values: object) -> list[str]:
 _REFERENCE_NUMBERS = re.compile(r"(\d+)(?::(\d+)[a-z]?)?(?:-(\d+)(?::(\d+)[a-z]?)?)?")
 
 
-def _valid_encoded_part(value: int) -> bool:
+def _valid_chapter(value: int) -> bool:
     return 1 <= value <= 999
+
+
+def _valid_verse(value: int) -> bool:
+    return 0 <= value <= 999
+
+
+def _ordered_range(
+    book: int, start_chapter: int, start_verse: int, end_chapter: int, end_verse: int
+) -> ScriptureRange | None:
+    if (end_chapter, end_verse) < (start_chapter, start_verse):
+        return None
+    return ScriptureRange(book, start_chapter, start_verse, end_chapter, end_verse)
 
 
 def _parse_numbered_part(book: int, rest: str) -> ScriptureRange | None:
@@ -351,7 +363,7 @@ def _parse_numbered_part(book: int, rest: str) -> ScriptureRange | None:
         return None
     chapter_text, verse_text, end_chapter_text, end_verse_text = numbers.groups()
     chapter = int(chapter_text)
-    if not _valid_encoded_part(chapter):
+    if not _valid_chapter(chapter):
         return None
     if verse_text is None and end_chapter_text is None:
         if book in _SINGLE_CHAPTER_BOOKS and chapter > 1:
@@ -359,34 +371,38 @@ def _parse_numbered_part(book: int, rest: str) -> ScriptureRange | None:
         return ScriptureRange(book, chapter, 1, chapter, 999)
     if verse_text is not None and end_chapter_text is None:
         verse = int(verse_text)
-        if not _valid_encoded_part(verse):
+        if not _valid_verse(verse):
             return None
         return ScriptureRange(book, chapter, verse, chapter, verse)
     if end_chapter_text is None:
         return None
     end_chapter = int(end_chapter_text)
-    if not _valid_encoded_part(end_chapter):
-        return None
     if verse_text is None and end_verse_text is None:
         if book in _SINGLE_CHAPTER_BOOKS:
-            return ScriptureRange(book, 1, chapter, 1, end_chapter)
-        return ScriptureRange(book, chapter, 1, end_chapter, 999)
+            if not _valid_verse(end_chapter):
+                return None
+            return _ordered_range(book, 1, chapter, 1, end_chapter)
+        if not _valid_chapter(end_chapter):
+            return None
+        return _ordered_range(book, chapter, 1, end_chapter, 999)
     if verse_text is not None and end_verse_text is None:
         verse = int(verse_text)
-        if not _valid_encoded_part(verse) or not _valid_encoded_part(end_chapter):
+        if not _valid_verse(verse) or not _valid_verse(end_chapter):
             return None
-        return ScriptureRange(book, chapter, verse, chapter, end_chapter)
+        return _ordered_range(book, chapter, verse, chapter, end_chapter)
+    if not _valid_chapter(end_chapter):
+        return None
     if verse_text is None and end_verse_text is not None:
         end_verse = int(end_verse_text)
-        if not _valid_encoded_part(end_verse):
+        if not _valid_verse(end_verse):
             return None
-        return ScriptureRange(book, chapter, 1, end_chapter, end_verse)
+        return _ordered_range(book, chapter, 1, end_chapter, end_verse)
     if verse_text is not None and end_verse_text is not None:
         verse = int(verse_text)
         end_verse = int(end_verse_text)
-        if not _valid_encoded_part(verse) or not _valid_encoded_part(end_verse):
+        if not _valid_verse(verse) or not _valid_verse(end_verse):
             return None
-        return ScriptureRange(book, chapter, verse, end_chapter, end_verse)
+        return _ordered_range(book, chapter, verse, end_chapter, end_verse)
     return None
 
 
@@ -413,9 +429,9 @@ def parse_reference_parts(text: str) -> list[ScriptureRange]:
                 return []
             start = int(continued_match.group(1))
             end = int(continued_match.group(2) or start)
-            if not _valid_encoded_part(start) or not _valid_encoded_part(end):
+            if not _valid_verse(start) or not _valid_verse(end):
                 return []
-            continued = ScriptureRange(book, current_chapter, start, current_chapter, end)
+            continued = _ordered_range(book, current_chapter, start, current_chapter, end)
         if continued is None:
             return []
         parsed.append(continued)

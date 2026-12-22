@@ -134,11 +134,16 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
     return references;
   }
   function scriptureRange(book, startChapter, startVerse, endChapter, endVerse) {
+    if (endChapter < startChapter ||
+        (endChapter === startChapter && endVerse < startVerse)) return null;
     return [book * 1000000 + startChapter * 1000 + startVerse,
       book * 1000000 + endChapter * 1000 + endVerse];
   }
-  function validEncodedPart(value) {
+  function validChapter(value) {
     return value >= 1 && value <= 999;
+  }
+  function validVerse(value) {
+    return value >= 0 && value <= 999;
   }
   function parseNumberedPart(book, rest) {
     if (!rest) return scriptureRange(book, 1, 1, 999, 999);
@@ -148,7 +153,7 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
     var verse = numbers[2] === undefined ? null : Number(numbers[2]);
     var endChapter = numbers[3] === undefined ? null : Number(numbers[3]);
     var endVerse = numbers[4] === undefined ? null : Number(numbers[4]);
-    if (!validEncodedPart(chapter)) return null;
+    if (!validChapter(chapter)) return null;
     if (verse === null && endChapter === null) {
       if (SINGLE_CHAPTER_BOOKS[book] && chapter > 1) {
         return scriptureRange(book, 1, chapter, 1, chapter);
@@ -156,23 +161,28 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
       return scriptureRange(book, chapter, 1, chapter, 999);
     }
     if (verse !== null && endChapter === null) {
-      if (!validEncodedPart(verse)) return null;
+      if (!validVerse(verse)) return null;
       return scriptureRange(book, chapter, verse, chapter, verse);
     }
-    if (endChapter === null || !validEncodedPart(endChapter)) return null;
+    if (endChapter === null) return null;
     if (verse === null && endVerse === null) {
-      if (SINGLE_CHAPTER_BOOKS[book]) return scriptureRange(book, 1, chapter, 1, endChapter);
+      if (SINGLE_CHAPTER_BOOKS[book]) {
+        if (!validVerse(endChapter)) return null;
+        return scriptureRange(book, 1, chapter, 1, endChapter);
+      }
+      if (!validChapter(endChapter)) return null;
       return scriptureRange(book, chapter, 1, endChapter, 999);
     }
     if (verse !== null && endVerse === null) {
-      if (!validEncodedPart(verse) || !validEncodedPart(endChapter)) return null;
+      if (!validVerse(verse) || !validVerse(endChapter)) return null;
       return scriptureRange(book, chapter, verse, chapter, endChapter);
     }
+    if (!validChapter(endChapter)) return null;
     if (verse === null && endVerse !== null) {
-      if (!validEncodedPart(endVerse)) return null;
+      if (!validVerse(endVerse)) return null;
       return scriptureRange(book, chapter, 1, endChapter, endVerse);
     }
-    if (!validEncodedPart(verse) || !validEncodedPart(endVerse)) return null;
+    if (!validVerse(verse) || !validVerse(endVerse)) return null;
     return scriptureRange(book, chapter, verse, endChapter, endVerse);
   }
   function encodedEndChapter(range) {
@@ -196,7 +206,7 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
         if (!verseList) return [];
         var start = Number(verseList[1]);
         var end = verseList[2] === undefined ? start : Number(verseList[2]);
-        if (!validEncodedPart(start) || !validEncodedPart(end)) return [];
+        if (!validVerse(start) || !validVerse(end)) return [];
         continued = scriptureRange(book, currentChapter, start, currentChapter, end);
       }
       if (!continued) return [];
