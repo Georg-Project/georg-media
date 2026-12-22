@@ -372,7 +372,8 @@ rebuilt once at the end so topic pages, listings, and `search-index.json` are up
 Useful options:
 
 - `--model` and `--base-url` select the chat model and OpenAI-compatible endpoint
-  (defaults: `gpt-4o-mini` and `https://api.openai.com/v1`).
+  (defaults: `gpt-4o-mini` and `https://api.openai.com/v1`). Endpoints must use HTTPS;
+  plain HTTP is accepted only for a loopback server such as a local LLM runtime.
 - `--api-key-env` names the environment variable containing the API key (default
   `OPENAI_API_KEY`). The key is never written to the archive or configuration.
 - `--taxonomy-file` replaces the built-in taxonomy with either a newline-separated

@@ -1034,12 +1034,14 @@ def backfill_archive_topics(
         DEFAULT_TOPIC_TAXONOMY,
         TopicClassifier,
         backfill_static_archive_topics,
+        validate_chat_base_url,
     )
 
     output = _build_static_archive_output(config, sessions, output_name)
     if chat_client is None:
         if not api_key:
             raise ConfigError("an LLM API key is required for topic backfill")
+        validate_chat_base_url(base_url)
         chat_client = ChatClient(base_url=base_url, api_key=api_key, provider="topic-backfill")
     classifier = TopicClassifier(
         chat_client,

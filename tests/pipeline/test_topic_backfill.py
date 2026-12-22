@@ -22,6 +22,7 @@ from georg.pipeline.topics import (
     filter_taxonomy_topics,
     load_taxonomy,
     parse_classification_json,
+    validate_chat_base_url,
 )
 
 
@@ -150,6 +151,16 @@ def test_default_taxonomy_is_curated_and_bounded() -> None:
     )
     assert "Grace & Justification" in DEFAULT_TOPIC_TAXONOMY
     assert "Kingdom of God" in DEFAULT_TOPIC_TAXONOMY
+
+
+def test_chat_base_url_requires_https_except_loopback() -> None:
+    validate_chat_base_url("https://api.openai.com/v1")
+    validate_chat_base_url("http://localhost:11434/v1")
+    validate_chat_base_url("http://127.0.0.1:11434/v1")
+    with pytest.raises(Exception, match="https"):
+        validate_chat_base_url("http://llm.example.org/v1")
+    with pytest.raises(Exception, match="https"):
+        validate_chat_base_url("http://192.0.2.10/v1")
 
 
 def test_taxonomy_filter_canonicalizes_rejects_and_caps() -> None:

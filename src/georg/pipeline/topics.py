@@ -3,6 +3,7 @@
 
 import copy
 import hashlib
+import ipaddress
 import json
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -10,6 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
+from urllib.parse import urlsplit
 
 from georg.core.errors import ConfigError
 from georg.llm.chat import ChatMessage, ChatResult
@@ -69,6 +71,22 @@ STATE_PREFIXES = ("_meta/sermons/", "_meta/publications/")
 
 class TopicClassificationError(Exception):
     """One sermon could not be classified into usable curated topics."""
+
+
+def validate_chat_base_url(base_url: str) -> None:
+    """Reject plaintext endpoints except loopback-only development servers."""
+    parts = urlsplit(base_url)
+    if parts.scheme == "https" and parts.netloc:
+        return
+    host = parts.hostname
+    is_loopback = host == "localhost"
+    if not is_loopback and host:
+        try:
+            is_loopback = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            is_loopback = False
+    if parts.scheme != "http" or not parts.netloc or not is_loopback:
+        raise ConfigError("topic backfill base_url must use https, or http only for loopback")
 
 
 class TopicChatClient(Protocol):
