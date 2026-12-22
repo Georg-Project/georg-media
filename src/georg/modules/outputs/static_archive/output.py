@@ -562,16 +562,19 @@ class StaticArchiveOutput:
         for item in sorted(items, key=lambda i: (i.service_date.isoformat(), i.legacy_id)):
             input_publication_key = self.import_publication_key(item.legacy_id)
             publication_key, prior = self._external_import_prior(
-                item, input_publication_key, states
+                item, input_publication_key, [*states, *planned]
             )
             slug, canonical_path = self._external_import_location(
                 item, publication_key, prior, states, planned
             )
             planned.append(
                 {
+                    "schema": STATE_SCHEMA_EXTERNAL,
                     "publication_key": publication_key,
+                    "legacy_id": item.legacy_id,
                     "slug": slug,
                     "canonical_path": canonical_path,
+                    "audio": {"external": True, "url": item.url} if item.url else None,
                 }
             )
             targets[input_publication_key] = render.sermon_url(self.options, canonical_path)

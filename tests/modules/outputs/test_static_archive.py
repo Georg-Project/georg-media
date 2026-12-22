@@ -1516,6 +1516,27 @@ def test_import_matches_existing_audio_url_when_blank_title_changes_fallback_id(
     assert states[0]["metadata"]["title"] is None
 
 
+def test_preview_and_import_coalesce_generated_url_variants_in_one_batch(
+    tmp_path: Path,
+) -> None:
+    from georg.modules.outputs.static_archive.importing import deterministic_legacy_id
+
+    store = FakeS3()
+    output = make_output(store)
+    service_date = date(2015, 3, 1)
+    url = "https://podcast-files.example.org/audio/2015-03-01-sermon.mp3"
+    titled_id = deterministic_legacy_id(service_date, "Legacy Sermon", url)
+    untitled_id = deterministic_legacy_id(service_date, None, url)
+    first = import_item(legacy_id=titled_id)
+    second = import_item(legacy_id=untitled_id, title=None)
+    targets = output.preview_external_import_targets([first, second])
+    assert len(set(targets.values())) == 1
+    output.import_external_sermons([first, second])
+    states = state_objects(store)
+    assert len(states) == 1
+    assert states[0]["metadata"]["title"] is None
+
+
 def test_generated_blank_title_update_ignores_explicit_id_sharing_audio_url(
     tmp_path: Path,
 ) -> None:
