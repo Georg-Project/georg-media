@@ -502,13 +502,16 @@ class StaticArchiveOutput:
         generated_id = deterministic_legacy_id(item.service_date, item.title, item.url)
         if prior is not None or item.url is None or item.legacy_id != generated_id:
             return publication_key, prior
+        url_digest = hashlib.sha256(item.url.encode()).hexdigest()[:10]
         matches = []
         for state in states:
             audio = state.get("audio") or {}
+            legacy_id = str(state.get("legacy_id") or "")
             if (
                 state.get("schema") == STATE_SCHEMA_EXTERNAL
                 and audio.get("external")
                 and audio.get("url") == item.url
+                and legacy_id.endswith(f"-{url_digest}")
             ):
                 matches.append(state)
         if len(matches) != 1:
