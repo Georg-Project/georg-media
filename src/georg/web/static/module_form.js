@@ -22,9 +22,16 @@
     return input ? input.value : "";
   }
 
+  // Rows hidden by provider rules are also disabled: a disabled input is never
+  // submitted, so stale values (an old endpoint, a CloudFront id) cannot shadow the
+  // new provider's setup or keep triggering invalidations.
   function setVisible(name, visible) {
     var el = row(name);
-    if (el) el.style.display = visible ? "" : "none";
+    if (!el) return;
+    el.style.display = visible ? "" : "none";
+    el.querySelectorAll("input, select, textarea").forEach(function (input) {
+      input.disabled = !visible;
+    });
   }
 
   function setSelectValue(name, value) {
