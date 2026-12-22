@@ -338,6 +338,10 @@ def split_scripture_references(values: object) -> list[str]:
 _REFERENCE_NUMBERS = re.compile(r"(\d+)(?::(\d+)[a-z]?)?(?:-(\d+)(?::(\d+)[a-z]?)?)?")
 
 
+def _valid_encoded_part(value: int) -> bool:
+    return 1 <= value <= 999
+
+
 def _parse_numbered_part(book: int, rest: str) -> ScriptureRange | None:
     if not rest:
         return ScriptureRange(book, 1, 1, 999, 999)
@@ -346,29 +350,42 @@ def _parse_numbered_part(book: int, rest: str) -> ScriptureRange | None:
         return None
     chapter_text, verse_text, end_chapter_text, end_verse_text = numbers.groups()
     chapter = int(chapter_text)
-    if chapter < 1:
+    if not _valid_encoded_part(chapter):
         return None
     if verse_text is None and end_chapter_text is None:
         if book in _SINGLE_CHAPTER_BOOKS and chapter > 1:
             return ScriptureRange(book, 1, chapter, 1, chapter)
         return ScriptureRange(book, chapter, 1, chapter, 999)
     if verse_text is not None and end_chapter_text is None:
-        return ScriptureRange(book, chapter, int(verse_text), chapter, int(verse_text))
+        verse = int(verse_text)
+        if not _valid_encoded_part(verse):
+            return None
+        return ScriptureRange(book, chapter, verse, chapter, verse)
     if end_chapter_text is None:
         return None
     end_chapter = int(end_chapter_text)
-    if end_chapter < 1:
+    if not _valid_encoded_part(end_chapter):
         return None
     if verse_text is None and end_verse_text is None:
         if book in _SINGLE_CHAPTER_BOOKS:
             return ScriptureRange(book, 1, chapter, 1, end_chapter)
         return ScriptureRange(book, chapter, 1, end_chapter, 999)
     if verse_text is not None and end_verse_text is None:
-        return ScriptureRange(book, chapter, int(verse_text), chapter, end_chapter)
+        verse = int(verse_text)
+        if not _valid_encoded_part(verse) or not _valid_encoded_part(end_chapter):
+            return None
+        return ScriptureRange(book, chapter, verse, chapter, end_chapter)
     if verse_text is None and end_verse_text is not None:
-        return ScriptureRange(book, chapter, 1, end_chapter, int(end_verse_text))
+        end_verse = int(end_verse_text)
+        if not _valid_encoded_part(end_verse):
+            return None
+        return ScriptureRange(book, chapter, 1, end_chapter, end_verse)
     if verse_text is not None and end_verse_text is not None:
-        return ScriptureRange(book, chapter, int(verse_text), end_chapter, int(end_verse_text))
+        verse = int(verse_text)
+        end_verse = int(end_verse_text)
+        if not _valid_encoded_part(verse) or not _valid_encoded_part(end_verse):
+            return None
+        return ScriptureRange(book, chapter, verse, end_chapter, end_verse)
     return None
 
 
@@ -395,6 +412,8 @@ def parse_reference_parts(text: str) -> list[ScriptureRange]:
                 return []
             start = int(continued_match.group(1))
             end = int(continued_match.group(2) or start)
+            if not _valid_encoded_part(start) or not _valid_encoded_part(end):
+                return []
             continued = ScriptureRange(book, current_chapter, start, current_chapter, end)
         if continued is None:
             return []

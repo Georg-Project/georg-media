@@ -87,3 +87,9 @@ def test_dotted_verse_notation_and_alternate_chapter_versification() -> None:
     assert pairs("John 3:16-24") == [[43003016, 43003024]]
     assert pairs("Joel 4:9-16") == [[29004009, 29004016]]
     assert parse_reference("John 0") is None
+
+
+def test_overlarge_numeric_positions_do_not_collide_across_books() -> None:
+    assert parse_references("John 10 16") == []
+    assert parse_references("John 3:1000") == []
+    assert parse_reference("John 999") is not None
