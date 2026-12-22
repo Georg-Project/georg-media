@@ -303,6 +303,34 @@ def test_partial_failure_is_resumable(monkeypatch: pytest.MonkeyPatch) -> None:
     assert len(rebuilds) == 2
 
 
+def test_backfill_never_overwrites_state_changed_during_classification(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = FakeS3()
+    output = _output(store)
+    key = _put_state(store, "sermon", _state("Original"))
+    monkeypatch.setattr(output, "rebuild", lambda: None)
+
+    class MutatingChat(FakeChatClient):
+        def complete(
+            self,
+            messages: Sequence[ChatMessage],
+            *,
+            model: str,
+            temperature: float | None = None,
+        ) -> ChatResult:
+            replacement = _state("Corrected", transcript="Corrected transcript.")
+            store.objects[key] = json.dumps(replacement).encode()
+            return super().complete(messages, model=model, temperature=temperature)
+
+    result = backfill_static_archive_topics(output, _classifier(MutatingChat()))
+    assert result.tagged == 0
+    assert result.failed == 1
+    assert "state changed during classification" in result.failures[0]
+    assert _read_state(store, key)["metadata"]["title"] == "Corrected"
+    assert _read_state(store, key)["metadata"]["topics"] == []
+
+
 def test_no_rebuild_and_corrupt_state_resilience(monkeypatch: pytest.MonkeyPatch) -> None:
     store = FakeS3()
     output = _output(store)

@@ -391,9 +391,14 @@ def backfill_static_archive_topics(
         nonlocal tagged
         if not dry_run:
             try:
+                current = _read_state(output, key)
+                if current != state:
+                    raise TopicClassificationError(
+                        "state changed during classification; rerun to classify the newer state"
+                    )
                 output._store.put(
                     key,
-                    _json_bytes(_updated_state(state, topics)),
+                    _json_bytes(_updated_state(current, topics)),
                     content_type="application/json",
                     cache_control="no-store",
                 )
