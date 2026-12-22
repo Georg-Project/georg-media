@@ -15,7 +15,7 @@ import hashlib
 import json
 from typing import Any
 
-from georg.modules.outputs.static_archive.render import effective_occasion, tokenize
+from georg.modules.outputs.static_archive.render import display_title, effective_occasion, tokenize
 from georg.modules.outputs.static_archive.scripture import BOOK_NUMBERS
 
 FIELD_METADATA = 1
@@ -370,6 +370,7 @@ def build_chunks(
             str(part)
             for part in [
                 meta.get("title") or "",
+                display_title(state)[0],
                 meta.get("preacher") or "",
                 effective_occasion(meta) or "",
                 " ".join(meta.get("scripture") or []),

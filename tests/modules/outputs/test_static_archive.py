@@ -2389,3 +2389,20 @@ def test_latest_json_metadata_links_are_null_or_empty_without_optional_metadata(
         )
     )["sermon"]
     assert undated["year_url"] is None
+
+
+def test_search_indexes_generated_headings() -> None:
+    from georg.modules.outputs.static_archive.search import build_chunks
+
+    _chunks, vocabulary = build_chunks(
+        [
+            {
+                "slug": "untitled",
+                "metadata": {"occasion": "Unindexed Occasion"},
+                "summary": "",
+                "transcript_markdown": "",
+            }
+        ]
+    )
+    assert "sermon" in vocabulary
+    assert "for" in vocabulary
