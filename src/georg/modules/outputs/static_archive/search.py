@@ -163,10 +163,10 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
       if (endChapter > CHAPTER_COUNTS[book - 1]) return null;
       return scriptureRange(book, chapter, 1, endChapter, 999);
     }
-    if (endChapter > CHAPTER_COUNTS[book - 1]) return null;
     if (verse !== null && endVerse === null) {
       return scriptureRange(book, chapter, verse, chapter, endChapter);
     }
+    if (endChapter > CHAPTER_COUNTS[book - 1]) return null;
     if (verse === null && endVerse !== null) {
       return scriptureRange(book, chapter, 1, endChapter, endVerse);
     }

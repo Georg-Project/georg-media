@@ -368,10 +368,10 @@ def _parse_numbered_part(book: int, rest: str) -> ScriptureRange | None:
         if end_chapter > CHAPTER_COUNTS[book - 1]:
             return None
         return ScriptureRange(book, chapter, 1, end_chapter, 999)
-    if end_chapter > CHAPTER_COUNTS[book - 1]:
-        return None
     if verse_text is not None and end_verse_text is None:
         return ScriptureRange(book, chapter, int(verse_text), chapter, end_chapter)
+    if end_chapter > CHAPTER_COUNTS[book - 1]:
+        return None
     if verse_text is None and end_verse_text is not None:
         return ScriptureRange(book, chapter, 1, end_chapter, int(end_verse_text))
     if verse_text is not None and end_verse_text is not None:
