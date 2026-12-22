@@ -2326,7 +2326,11 @@ globalThis.fetch = function(url){
   if (url.includes("catalog.json")) {
     payload = catalog;
   } else if (url.includes("search/index.json")) {
-    payload = {vocabulary:{john:"aa"},chunks:{aa:"assets/search/aa.json"},documents:catalog.sermons.length};
+    payload = {
+      vocabulary:{john:"aa"},
+      chunks:{aa:"assets/search/aa.json"},
+      documents:catalog.sermons.length
+    };
   } else {
     payload = {postings:{john:[[preacherId,1]]}};
   }
