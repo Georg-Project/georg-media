@@ -2280,6 +2280,14 @@ def test_generated_search_js_functionally_matches_overlapping_ranges(tmp_path: P
             "scripture_ranges": [[44002014, 44002014], [44002022, 44002036]],
             "url": "/e",
         },
+        {
+            "slug": "preacher-john",
+            "display_title": "A sermon by John Smith",
+            "preacher": "John Smith",
+            "service_date": "2026-01-06",
+            "scripture_ranges": [],
+            "url": "/f",
+        },
     ]
     for index in range(25):
         docs.append(
@@ -2312,8 +2320,16 @@ globalThis.window = {location:{search:"?q=" + encodeURIComponent("Isaiah 40:5-10
 const catalog = """
         + catalog_json
         + r""";
+const preacherId = catalog.sermons.findIndex(function(doc){return doc.slug==="preacher-john";});
 globalThis.fetch = function(url){
-  const payload = url.includes("catalog.json") ? catalog : {vocabulary:{},chunks:{},documents:4};
+  let payload;
+  if (url.includes("catalog.json")) {
+    payload = catalog;
+  } else if (url.includes("search/index.json")) {
+    payload = {vocabulary:{john:"aa"},chunks:{aa:"assets/search/aa.json"},documents:catalog.sermons.length};
+  } else {
+    payload = {postings:{john:[[preacherId,1]]}};
+  }
   return Promise.resolve({ok:true,json:function(){return Promise.resolve(payload)}});
 };
 """
@@ -2346,6 +2362,7 @@ async function check(query, expected, forbidden) {
   await check("Mt 11:2-3", ["Matthew Sermon"], ["Overlap A"]);
   await check("isaiah 40:1\u201311", ["Overlap A", "Overlap B"], ["Matthew Sermon"]);
   await check("Acts 2:14a, 22-36", ["Acts Sermon"], ["Overlap A"]);
+  await check("John", ["A sermon by John Smith"], ["Overlap A"]);
   await check("Romans", [], ["Overlap A"]);
   console.log("overlap-search-ok");
 })().catch(function(error){ console.error(error); process.exitCode = 1; });

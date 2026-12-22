@@ -273,25 +273,16 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
     results.innerHTML = "";
     if (!query.length) return;
     var scriptureQuery = parseReferences(input.value);
-    if (scriptureQuery.length) {
-      catalog().then(function (cat) {
-        if (!cat) return;
-        var docs = cat.sermons || [];
-        var scriptureIds = [];
-        docs.forEach(function (doc, id) {
-          if (scriptureMatches(doc, scriptureQuery)) scriptureIds.push(id);
-        });
-        var scriptureRows = newestFirst(scriptureIds, docs);
-        results.innerHTML = scriptureRows.length ?
-          scriptureRows.map(function (id) { return renderEntry(docs[id]); }).join("") :
-          "<li>No results.</li>";
-      });
-      return;
-    }
     Promise.all([manifest(), catalog()]).then(function (both) {
       var index = both[0], cat = both[1];
       if (!index || !cat) return;
       var docs = cat.sermons || [];
+      var scriptureIds = [];
+      if (scriptureQuery.length) {
+        docs.forEach(function (doc, id) {
+          if (scriptureMatches(doc, scriptureQuery)) scriptureIds.push(id);
+        });
+      }
       var vocab = index.vocabulary || {};
       var chunkKeys = {};
       query.forEach(function (t) {
@@ -318,8 +309,13 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
             });
           }
         });
-        if (missing) { results.innerHTML = "<li>No results.</li>"; return; }
-        var rows = newestFirst(Object.keys(common || {}).map(Number), docs).slice(0, 20);
+        var combined = {};
+        scriptureIds.forEach(function (id) { combined[id] = true; });
+        if (!missing) {
+          Object.keys(common || {}).forEach(function (id) { combined[id] = true; });
+        }
+        var rows = newestFirst(Object.keys(combined).map(Number), docs);
+        if (!scriptureQuery.length) rows = rows.slice(0, 20);
         if (!rows.length) { results.innerHTML = "<li>No results.</li>"; return; }
         results.innerHTML = rows.map(function (id) {
           return docs[id] ? renderEntry(docs[id]) : "";
