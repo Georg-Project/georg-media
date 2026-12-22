@@ -437,7 +437,18 @@ def test_extract_brand_hints_multiline_content() -> None:
         b"</head></html>"
     )
     hints = extract_brand_hints(html)
-    assert hints.church_name is not None and "Grace" in hints.church_name
+    assert hints.church_name == "Grace Community Church"
+
+
+def test_extract_brand_hints_collapses_line_breaks() -> None:
+    """Single-line inputs cannot hold line breaks; the joined words must keep
+    their separating space."""
+    html = (
+        b'<html><head><meta property="og:site_name" content="Grace\nCommunity Church">'
+        b"</head></html>"
+    )
+    hints = extract_brand_hints(html)
+    assert hints.church_name == "Grace Community Church"
 
 
 def test_fetch_once_quotes_non_ascii_paths() -> None:

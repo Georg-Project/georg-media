@@ -203,7 +203,11 @@ def _first_meta(html: str, *, prop: str | None = None, name: str | None = None) 
     content = re.search(
         r"\bcontent\s*=\s*([\"'])(.*?)\1", match.group(0), re.IGNORECASE | re.DOTALL
     )
-    return unescape(content.group(2)).strip() if content else None
+    if not content:
+        return None
+    # Single-line form inputs cannot represent line breaks: collapse them
+    # instead of letting adjacent words join when the value is pasted in.
+    return " ".join(unescape(content.group(2)).split()) or None
 
 
 def extract_brand_hints(html_bytes: bytes) -> BrandHints:
