@@ -130,6 +130,8 @@ def make_request(
     transcript: str = "We read from the Gospel today.\n\nThe crowd listened.",
     service_date: date = date(2026, 11, 1),
     scripture: tuple[str, ...] = ("John 3:16-17",),
+    occasion: str | None = None,
+    topics: tuple[str, ...] = (),
     skip: frozenset[str] = frozenset(),
 ) -> PublicationRequest:
     path = tmp_path / f"sermon-{key.split(':')[-2]}.mp3"
@@ -150,7 +152,9 @@ def make_request(
             service_date=service_date,
             scripture=scripture,
             series="Advent",
+            occasion=occasion,
             summary="A sermon about hope.",
+            extra={"topics": topics} if topics else {},
         ),
         transcript_markdown=transcript,
         files={"sermon": artifact},
@@ -576,8 +580,9 @@ def test_two_sermons_browse_pages(tmp_path: Path) -> None:
     assert "preachers/index.html" in store.objects
     assert "preachers/jane-doe/index.html" in store.objects
     assert "preachers/john-smith/index.html" in store.objects
-    assert "series/advent/index.html" in store.objects
-    assert "years/2026/index.html" in store.objects
+    assert "occasions/advent/index.html" in store.objects
+    assert "series/advent/index.html" not in store.objects
+    assert "years/2025-2026/index.html" in store.objects
     assert "scripture/index.html" in store.objects
     assert any(k.startswith("scripture/john-3-16") for k in store.objects)
     catalog = json.loads(store.objects["catalog.json"])
@@ -722,7 +727,7 @@ def test_year_correction_keeps_stable_url(tmp_path: Path) -> None:
     assert "/sermons/2026/" in (second.url or "")
 
 
-def test_browse_groups_never_merge_distinct_labels(tmp_path: Path) -> None:
+def test_preacher_whitespace_variants_merge_into_one_person(tmp_path: Path) -> None:
     store = FakeS3()
     output = make_output(store)
     output.publish(
@@ -732,18 +737,16 @@ def test_browse_groups_never_merge_distinct_labels(tmp_path: Path) -> None:
         make_request(
             tmp_path,
             key="georg:test:service-2:archive",
-            preacher="John  Smith",  # same slugify() output as "John Smith"
+            preacher="John  Smith",
             service_date=date(2026, 11, 8),
         )
     )
     preacher_pages = sorted(
         k for k in store.objects if k.startswith("preachers/") and k.count("/") == 2
     )
-    assert len(preacher_pages) == 2  # two distinct groups, one collision-suffixed
-    for key in preacher_pages:
-        page = store.objects[key].decode()
-        # Each group page lists exactly one sermon.
-        assert page.count('<ul class="sermon-list"><li>') == 1
+    assert preacher_pages == ["preachers/john-smith/index.html"]
+    page = store.objects[preacher_pages[0]].decode()
+    assert page.count('<li class="sermon-entry">') == 2
 
 
 def test_interrupted_write_restored_on_republish(tmp_path: Path) -> None:
@@ -1693,3 +1696,245 @@ def test_sermon_page_handles_audio_none() -> None:
     assert "Text only" in page
     assert "A transcript." in page
     assert "<audio" not in page
+
+
+def test_occasion_axis_prefers_occasion_and_uses_legacy_series(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(make_request(tmp_path, key="georg:test:service-1:archive"))
+    output.publish(
+        make_request(
+            tmp_path,
+            key="georg:test:service-2:archive",
+            title="Explicit Occasion Sermon",
+            occasion="Reformation Day",
+            service_date=date(2026, 10, 25),
+        )
+    )
+    assert "occasions/advent/index.html" in store.objects
+    assert "occasions/reformation-day/index.html" in store.objects
+    assert not any(key.startswith("series/") for key in store.objects)
+    home = store.objects["index.html"].decode()
+    assert ">Occasions</a>" in home
+    assert ">Series</a>" not in home
+
+
+def test_preacher_person_keys_ignore_titles_and_role_suffixes() -> None:
+    assert render.canonical_person_key("Seminarian John Example") == render.canonical_person_key(
+        "Vicar John Example"
+    )
+    assert render.canonical_person_key("Vicar Alex Example") == render.canonical_person_key(
+        "Pastor Alex Example"
+    )
+    assert render.canonical_person_key("Rev. Jordan Example") == render.canonical_person_key(
+        "Pastor Jordan Example"
+    )
+    assert render.canonical_person_key(
+        "Rev. John Smith, Associate Pastor"
+    ) == render.canonical_person_key("John Smith")
+
+
+def test_preacher_title_merging_and_index_sorting(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(
+        make_request(
+            tmp_path,
+            key="georg:test:example-seminarian:archive",
+            title="First Example Sermon",
+            preacher="Seminarian John Example",
+            service_date=date(2024, 12, 1),
+        )
+    )
+    output.publish(
+        make_request(
+            tmp_path,
+            key="georg:test:example-vicar:archive",
+            title="Second Example Sermon",
+            preacher="Vicar John Example",
+            service_date=date(2025, 12, 7),
+        )
+    )
+    output.publish(
+        make_request(
+            tmp_path,
+            key="georg:test:jane:archive",
+            title="Jane Sermon",
+            preacher="Jane Doe",
+            service_date=date(2026, 1, 4),
+        )
+    )
+    output.publish(
+        make_request(
+            tmp_path,
+            key="georg:test:john:archive",
+            title="John Sermon",
+            preacher="John Smith",
+            service_date=date(2025, 6, 1),
+        )
+    )
+    assert "preachers/john-example/index.html" in store.objects
+    index = store.objects["preachers/index.html"].decode()
+    assert "Vicar/Seminarian John Example" in index
+    assert index.index("Vicar/Seminarian John Example") < index.index("Jane Doe")
+    assert index.index("Jane Doe") < index.index("John Smith")
+    group = store.objects["preachers/john-example/index.html"].decode()
+    assert group.count('<li class="sermon-entry">') == 2
+
+
+def test_dense_home_listing_links_metadata_and_defers_audio(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(
+        make_request(
+            tmp_path,
+            occasion="First Sunday in Advent",
+            topics=("Hope",),
+            transcript="[Machine Transcription] These are the opening words of a transcript.",
+        )
+    )
+    home = store.objects["index.html"].decode()
+    assert "<audio" not in home
+    assert 'data-audio-src="https://sermons.example.org/assets/media/' in home
+    assert "preload=" not in home
+    assert 'href="years/2025-2026/index.html"' in home
+    assert 'href="preachers/jane-doe/index.html"' in home
+    assert 'href="occasions/first-sunday-in-advent/index.html"' in home
+    assert 'href="scripture/john-3-16-17/index.html"' in home
+    assert 'class="topic-chip" href="topics/hope/index.html"' in home
+    assert 'class="teaser"' in home
+    assert "Topics</a>" in home
+
+
+def test_teaser_strips_machine_notice_markdown_and_truncates_on_word_boundary() -> None:
+    state = {
+        "transcript_markdown": (
+            "[Machine Translation] **Bold** words " + ("steady rhythm " * 30) + "tail"
+        )
+    }
+    teaser = render.teaser_text(state)
+    assert teaser.startswith("Bold words steady rhythm")
+    assert "Machine Translation" not in teaser
+    assert teaser.endswith("…")
+    assert len(teaser) <= 181
+    assert not teaser[:-1].endswith("rhyt")
+
+
+def test_church_year_grouping_and_calendar_option(tmp_path: Path) -> None:
+    assert render.advent_one(2025) == date(2025, 11, 30)
+    assert render.church_year_for(date(2025, 11, 29)) == "2024-2025"
+    assert render.church_year_for(date(2025, 11, 30)) == "2025-2026"
+    assert render.church_year_for(date(2026, 11, 28)) == "2025-2026"
+
+    church = FakeS3()
+    make_output(church).publish(make_request(tmp_path))
+    assert "years/2025-2026/index.html" in church.objects
+    year_page_html = church.objects["years/2025-2026/index.html"].decode()
+    assert "<h1>2025\u201326</h1>" in year_page_html
+
+    calendar = FakeS3()
+    make_output(calendar, year_grouping="calendar").publish(make_request(tmp_path))
+    assert "years/2026/index.html" in calendar.objects
+
+
+def test_redundant_title_matching_tolerates_sermon_on_and_in_of_wording() -> None:
+    assert render.redundant_title("Sermon on Third Sunday of Advent", "Third Sunday in Advent")
+    assert render.redundant_title("Sermon in Third Sunday of Advent", "Third Sunday in Advent")
+    assert render.redundant_title("Third Sunday in Advent", "Third Sunday of Advent")
+    assert not render.redundant_title("Law and Gospel", "Third Sunday in Advent")
+
+
+def test_redundant_legacy_title_normalized_to_none_on_import(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.import_external_sermons(
+        [
+            import_item(
+                title="Sermon for Third Sunday of Advent",
+                occasion="Third Sunday in Advent",
+                url=None,
+                size=None,
+                mime=None,
+            )
+        ]
+    )
+    state = state_objects(store)[0]
+    assert state["metadata"]["title"] is None
+    assert state["slug"].startswith("2015-03-01-third-sunday-in-advent")
+    page = store.objects[state["canonical_path"] + "index.html"].decode()
+    assert "<h1>Third Sunday in Advent</h1>" in page
+    assert "../../../occasions/third-sunday-in-advent/index.html" not in page
+    home = store.objects["index.html"].decode()
+    assert "data-audio-src" not in home
+    feed = store.objects["feed.xml"].decode()
+    assert "<title>Third Sunday in Advent</title>" not in feed  # text-only sermons are not in RSS
+
+
+def test_blank_title_falls_back_to_occasion_and_rss_title() -> None:
+    output = make_output(FakeS3())
+    state = {
+        "publication_key": "key-1",
+        "canonical_path": "sermons/2008/x/",
+        "service_date": "2008-01-01",
+        "first_published_at": "2008-01-01T12:00:00+00:00",
+        "metadata": {"title": None, "occasion": "Circumcision and Name of Jesus"},
+        "audio": {
+            "external": True,
+            "url": "https://files.example.org/a.mp3",
+            "size": 1,
+            "mime": "audio/mpeg",
+        },
+    }
+    feed = render.feed_xml(output.options, [state]).decode()
+    assert "<title>Circumcision and Name of Jesus</title>" in feed
+
+
+def test_topics_browse_pages_and_catalog_links(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(
+        make_request(
+            tmp_path,
+            key="georg:test:service-1:archive",
+            topics=("Hope", "Law and Gospel"),
+        )
+    )
+    output.publish(
+        make_request(
+            tmp_path,
+            key="georg:test:service-2:archive",
+            title="Second Sermon",
+            service_date=date(2026, 11, 8),
+            topics=("Hope",),
+        )
+    )
+    assert "topics/index.html" in store.objects
+    assert "topics/hope/index.html" in store.objects
+    assert "topics/law-and-gospel/index.html" in store.objects
+    index = store.objects["topics/index.html"].decode()
+    assert index.index("Hope") < index.index("Law and Gospel")
+    catalog = json.loads(store.objects["catalog.json"])
+    first = next(row for row in catalog["sermons"] if row["title"] == "Great Expectations")
+    assert first["topics"] == ["Hope", "Law and Gospel"]
+    assert first["topic_links"][0]["url"].endswith("/topics/hope/")
+    manifest = json.loads(store.objects["search/index.json"])
+    assert "hope" in manifest["vocabulary"]
+
+
+def test_search_js_orders_by_date_and_uses_deferred_audio(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(make_request(tmp_path))
+    script_key = next(
+        key
+        for key in store.objects
+        if key.startswith("assets/search/search-") and key.endswith(".js")
+    )
+    script = store.objects[script_key].decode()
+    assert 'document.createElement("audio")' in script
+    assert 'sharedAudio.preload = "none"' in script
+    assert 'audio.setAttribute("src", src)' in script
+    assert "dateB.localeCompare(dateA)" in script
+    assert 'class="play-button"' in script
+    assert "data-audio-src" in script
+    assert "<audio" not in store.objects["index.html"].decode()

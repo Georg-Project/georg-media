@@ -112,6 +112,7 @@ def test_import_legacy_jsonl_imports_audio_and_text_only_rows(
                     "title": "Audio sermon",
                     "url": "https://files.example.org/a.mp3",
                     "preacher": "Rev. A",
+                    "topics": ["Hope"],
                     "published_at": "2010-01-03T16:00:00Z",
                     "feed_guid": "https://legacy.example.org/audio-sermon/",
                     "source_paths": ["/sermons/audio-sermon/"],
@@ -146,6 +147,7 @@ def test_import_legacy_jsonl_imports_audio_and_text_only_rows(
     by_legacy = {state["legacy_id"]: state for state in states}
     assert by_legacy["audio-1"]["audio"]["size"] == 45678
     assert by_legacy["audio-1"]["audio"]["mime"] == "audio/mpeg"
+    assert by_legacy["audio-1"]["metadata"]["topics"] == ["Hope"]
     assert by_legacy["audio-1"]["first_published_at"] == "2010-01-03T16:00:00+00:00"
     assert by_legacy["text-1"]["audio"] is None
     assert by_legacy["text-1"]["transcript_markdown"] == "First paragraph.\n\nSecond paragraph."

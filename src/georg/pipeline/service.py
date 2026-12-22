@@ -969,6 +969,7 @@ def import_legacy_jsonl(
                 series=row.series,
                 occasion=row.occasion,
                 scripture=row.scripture,
+                topics=row.topics,
                 summary=row.summary,
                 duration_ms=row.duration_ms,
                 key=row.key,
@@ -1050,17 +1051,23 @@ def import_legacy_sermons(
             if isinstance(scripture_raw, (list, tuple)):
                 scripture = tuple(str(s) for s in scripture_raw)
             duration_raw = raw.get("duration_ms")
+            topics: tuple[str, ...] = ()
+            topics_raw = raw.get("topics")
+            if isinstance(topics_raw, (list, tuple)):
+                topics = tuple(str(topic) for topic in topics_raw)
             parsed.append(
                 ExternalSermonImport(
                     legacy_id=str(raw["legacy_id"]),
                     service_date=date.fromisoformat(str(raw["service_date"])),
-                    title=str(raw["title"]),
+                    title=str(raw["title"]) if raw.get("title") is not None else None,
                     url=str(raw["url"]) if raw.get("url") is not None else None,
                     size=size,
                     mime=str(raw["mime"]) if raw.get("mime") is not None else None,
                     preacher=str(raw["preacher"]) if raw.get("preacher") else None,
                     series=str(raw["series"]) if raw.get("series") else None,
+                    occasion=str(raw["occasion"]) if raw.get("occasion") else None,
                     scripture=scripture,
+                    topics=topics,
                     summary=str(raw["summary"]) if raw.get("summary") else None,
                     duration_ms=int(str(duration_raw)) if duration_raw is not None else None,
                     key=str(raw["key"]) if raw.get("key") else None,

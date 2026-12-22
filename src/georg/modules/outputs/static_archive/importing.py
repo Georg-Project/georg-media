@@ -285,7 +285,7 @@ class JsonlImportRow:
 
     legacy_id: str
     service_date: date
-    title: str
+    title: str | None
     url: str | None
     size: int | None
     mime: str | None
@@ -295,6 +295,7 @@ class JsonlImportRow:
     series: str | None
     occasion: str | None
     scripture: tuple[str, ...]
+    topics: tuple[str, ...]
     summary: str | None
     transcript_markdown: str | None
     published_at: datetime | None
@@ -328,6 +329,17 @@ def _json_scripture(value: object) -> tuple[str, ...]:
     raise ValueError("scripture must be a string or a list of strings")
 
 
+def _json_string_tuple(value: object, name: str) -> tuple[str, ...]:
+    if value is None or value == "":
+        return ()
+    if isinstance(value, str):
+        text = value.strip()
+        return (text,) if text else ()
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return tuple(item.strip() for item in value if item.strip())
+    raise ValueError(f"{name} must be a string or a list of strings")
+
+
 def _json_source_paths(raw: dict[str, object]) -> tuple[str, ...]:
     values: list[str] = []
     single = raw.get("source_path")
@@ -350,13 +362,14 @@ def _json_source_paths(raw: dict[str, object]) -> tuple[str, ...]:
     return tuple(cleaned)
 
 
-def deterministic_legacy_id(service_date: date, title: str, url: str | None) -> str:
+def deterministic_legacy_id(service_date: date, title: str | None, url: str | None) -> str:
     """Stable fallback id from the public audio URL, else date + title."""
     from georg.modules.outputs.static_archive import render
 
-    basis = url if url else f"{service_date.isoformat()} {title}"
+    label = title or "sermon"
+    basis = url if url else f"{service_date.isoformat()} {label}"
     digest = hashlib.sha256(basis.encode()).hexdigest()[:10]
-    return f"{render.slugify(title, 36)}-{digest}"
+    return f"{render.slugify(label, 36)}-{digest}"
 
 
 def parse_jsonl_rows(text: str) -> tuple[list[JsonlImportRow], list[str]]:
@@ -378,12 +391,11 @@ def parse_jsonl_rows(text: str) -> tuple[list[JsonlImportRow], list[str]]:
             raw: dict[str, object] = decoded
             if not isinstance(raw.get("date"), str) or not raw.get("date"):
                 raise ValueError("date is required")
-            if not isinstance(raw.get("title"), str) or not raw.get("title"):
-                raise ValueError("title is required")
+            title_raw = raw.get("title")
+            if title_raw is not None and not isinstance(title_raw, str):
+                raise ValueError("title must be a string")
             service_date = date.fromisoformat(str(raw["date"]))
-            title = str(raw["title"]).strip()
-            if not title:
-                raise ValueError("title is required")
+            title = str(title_raw).strip() if title_raw is not None else ""
             url = _optional_text(raw.get("url"), "url")
             size = _optional_int(raw.get("size"), "size")
             mime = _optional_text(raw.get("mime"), "mime")
@@ -404,7 +416,7 @@ def parse_jsonl_rows(text: str) -> tuple[list[JsonlImportRow], list[str]]:
                 JsonlImportRow(
                     legacy_id=legacy_id or deterministic_legacy_id(service_date, title, url),
                     service_date=service_date,
-                    title=title,
+                    title=title or None,
                     url=url,
                     size=size,
                     mime=mime,
@@ -414,6 +426,7 @@ def parse_jsonl_rows(text: str) -> tuple[list[JsonlImportRow], list[str]]:
                     series=_optional_text(raw.get("series"), "series"),
                     occasion=_optional_text(raw.get("occasion"), "occasion"),
                     scripture=_json_scripture(raw.get("scripture")),
+                    topics=_json_string_tuple(raw.get("topics"), "topics"),
                     summary=_optional_text(raw.get("summary"), "summary"),
                     transcript_markdown=_optional_text(
                         raw.get("transcript_markdown"), "transcript_markdown"

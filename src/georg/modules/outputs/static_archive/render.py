@@ -12,6 +12,7 @@ import json
 import re
 import unicodedata
 from dataclasses import dataclass
+from datetime import date, timedelta
 from email.utils import format_datetime
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -26,6 +27,12 @@ _MD_ITALIC = re.compile(r"(?<![\w*])\*([^*\n]+)\*(?![\w*])")
 _HEADING = re.compile(r"^(#{1,4})\s+(.*)$")
 _SLUG_UNSAFE = re.compile(r"[^a-z0-9]+")
 _DASHES = re.compile("[-\u2011\u2012\u2013\u2014\u2212]")
+_MACHINE_NOTICE = re.compile(
+    r"^\s*\[(?:machine|automated|automatic)[^\]\n]*"
+    r"(?:transcription|translation|transcript|transcribed|translated)[^\]\n]*\]\s*",
+    re.IGNORECASE,
+)
+_WORD = re.compile(r"[\w]+", re.UNICODE)
 
 
 def slugify(text: str, max_length: int = 60) -> str:
@@ -142,10 +149,385 @@ class Branding:
     logo_mime: str
     favicon_key: str | None
     favicon_mime: str
+    show_topics: bool = False
+
+
+@dataclass(frozen=True)
+class BrowseAxis:
+    """Allocated browse groups for one axis."""
+
+    groups: dict[str, list[dict[str, Any]]]
+    labels: dict[str, str]
+    ordered_keys: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class RenderContext:
+    """Canonical browse slugs shared by every page in one generation."""
+
+    preacher_slugs: dict[str, str]
+    preacher_labels: dict[str, str]
+    occasion_slugs: dict[str, str]
+    scripture_slugs: dict[str, str]
+    topic_slugs: dict[str, str]
+    year_grouping: str
+    show_topics: bool
+
+
+@dataclass(frozen=True)
+class BrowseData:
+    preachers: BrowseAxis
+    occasions: BrowseAxis
+    years: BrowseAxis
+    scripture: BrowseAxis
+    topics: BrowseAxis
+    context: RenderContext
 
 
 def esc(text: object) -> str:
     return html.escape(str(text), quote=True)
+
+
+def allocate_group_slugs(
+    base_slugs: dict[str, str], by_label: dict[str, list[dict[str, Any]]]
+) -> tuple[dict[str, list[dict[str, Any]]], dict[str, str]]:
+    """Deterministic collision-free slugs for browse groups."""
+    taken: set[str] = set()
+    groups: dict[str, list[dict[str, Any]]] = {}
+    labels: dict[str, str] = {}
+    for label in sorted(by_label):
+        slug = base_slugs[label]
+        if slug in taken:
+            slug = f"{slug}-{short_hash(label, 6)}"
+        taken.add(slug)
+        groups[slug] = by_label[label]
+        labels[slug] = label
+    return groups, labels
+
+
+def effective_occasion(meta: dict[str, Any]) -> str | None:
+    occasion = str(meta.get("occasion") or "").strip()
+    if occasion:
+        return occasion
+    series = str(meta.get("series") or "").strip()
+    return series or None
+
+
+def _comparison_form(text: str) -> str:
+    tokens = [token.lower() for token in _WORD.findall(normalize_text(text))]
+    return " ".join("of" if token in {"in", "on"} else token for token in tokens)
+
+
+def redundant_title(title: str | None, *occasions: str | None) -> bool:
+    """Whether `title` is only the occasion or a legacy auto-generated sermon title."""
+    if title is None or not title.strip():
+        return False
+    title_form = _comparison_form(title)
+    if not title_form:
+        return False
+    for occasion in occasions:
+        if occasion is None or not occasion.strip():
+            continue
+        occasion_form = _comparison_form(occasion)
+        if not occasion_form:
+            continue
+        if title_form == occasion_form:
+            return True
+        generated = title_form
+        if generated.startswith("sermon "):
+            generated = generated[len("sermon ") :]
+        for prefix in ("for ", "on ", "of "):
+            if generated.startswith(prefix):
+                generated = generated[len(prefix) :]
+                break
+        if generated == occasion_form:
+            return True
+    return False
+
+
+def _clean_optional_text(value: object) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def normalized_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
+    """Public metadata normalized for blank/redundant titles and topic lists.
+
+    Legacy `series` remains intact for compatibility; rendering treats it as the
+    occasion only when no explicit occasion exists.
+    """
+    meta = dict(metadata)
+    for field in ("title", "preacher", "series", "occasion"):
+        meta[field] = _clean_optional_text(meta.get(field))
+    if redundant_title(meta.get("title"), meta.get("occasion"), meta.get("series")):
+        meta["title"] = None
+    raw_topics = meta.get("topics") or ()
+    topics: list[str] = []
+    if isinstance(raw_topics, str):
+        raw_topics = (raw_topics,)
+    if isinstance(raw_topics, (list, tuple)):
+        for value in raw_topics:
+            topic = _clean_optional_text(value)
+            if topic and topic not in topics:
+                topics.append(topic)
+    meta["topics"] = topics
+    if isinstance(meta.get("scripture"), str):
+        meta["scripture"] = [meta["scripture"]]
+    elif isinstance(meta.get("scripture"), tuple):
+        meta["scripture"] = list(meta["scripture"])
+    elif not isinstance(meta.get("scripture"), list):
+        meta["scripture"] = []
+    return meta
+
+
+def normalize_state(state: dict[str, Any]) -> dict[str, Any]:
+    """A shallow state copy with normalized public metadata."""
+    normalized = dict(state)
+    normalized["metadata"] = normalized_metadata(dict(state.get("metadata") or {}))
+    return normalized
+
+
+def _title_parts(text: str) -> tuple[list[str], str]:
+    """Split leading ecclesiastical titles from a person name."""
+    value = " ".join(text.split())
+    value = re.sub(
+        r",\s*(?:(?:senior|associate|assistant|lead)\s+)?"
+        r"(?:pastor|vicar|deaconess|deacon|chaplain|bishop|president|professor)\b[^,]*$",
+        "",
+        value,
+        flags=re.IGNORECASE,
+    ).strip()
+    alternatives = (
+        ("rev. dr.", "Rev. Dr."),
+        ("rev.", "Rev."),
+        ("pastor", "Pastor"),
+        ("pr.", "Pr."),
+        ("vicar", "Vicar"),
+        ("seminarian", "Seminarian"),
+        ("dr.", "Dr."),
+        ("deaconess", "Deaconess"),
+        ("deacon", "Deacon"),
+        ("chaplain", "Chaplain"),
+        ("bishop", "Bishop"),
+        ("president", "President"),
+        ("prof.", "Prof."),
+    )
+    titles: list[str] = []
+    rest = value
+    while rest:
+        lowered = rest.lower()
+        matched = False
+        for prefix, canonical in alternatives:
+            if lowered.startswith(prefix + " "):
+                titles.append(canonical)
+                rest = rest[len(prefix) + 1 :].strip()
+                matched = True
+                break
+        if not matched:
+            break
+    return titles, rest or value
+
+
+def split_preacher_name(preacher: str) -> tuple[list[str], str]:
+    """Canonical ecclesiastical titles and bare person-name part."""
+    return _title_parts(preacher)
+
+
+def canonical_person_key(preacher: str) -> str:
+    """Stable case/decorator-insensitive key used to merge one person's titles."""
+    _titles, bare = split_preacher_name(preacher)
+    tokens = [token.lower() for token in _WORD.findall(normalize_text(bare))]
+    return " ".join(tokens) or normalize_text(preacher).strip()
+
+
+def _date_order(value: object) -> int:
+    try:
+        return date.fromisoformat(str(value)).toordinal()
+    except ValueError:
+        return 0
+
+
+def _latest_order(states: list[dict[str, Any]]) -> int:
+    return max((_date_order(state.get("service_date")) for state in states), default=0)
+
+
+def _ordered_browse_axis(
+    groups: dict[str, list[dict[str, Any]]],
+    labels: dict[str, str],
+    *,
+    mode: str,
+    sort_names: dict[str, str] | None = None,
+) -> BrowseAxis:
+    keys = tuple(groups)
+    if mode == "count_recent_name":
+        ordered = sorted(
+            keys,
+            key=lambda key: (
+                -len(groups[key]),
+                -_latest_order(groups[key]),
+                (sort_names or {}).get(key, labels[key]).lower(),
+                (sort_names or {}).get(key, labels[key]),
+                labels[key].lower(),
+                labels[key],
+            ),
+        )
+    elif mode == "count_name":
+        ordered = sorted(
+            keys, key=lambda key: (-len(groups[key]), labels[key].lower(), labels[key])
+        )
+    elif mode == "year":
+        ordered = sorted(keys, key=lambda key: (-int(key[:4] or 0), key))
+    else:
+        ordered = sorted(keys, key=lambda key: (labels[key].lower(), labels[key]))
+    return BrowseAxis(groups=groups, labels=labels, ordered_keys=tuple(ordered))
+
+
+def build_browse_data(states: list[dict[str, Any]], options: StaticArchiveOptions) -> BrowseData:
+    """Canonical merged browse data shared by shell pages, listings, catalog, and search."""
+    normalized_states = [normalize_state(state) for state in states]
+
+    person_buckets: dict[str, dict[str, Any]] = {}
+    for state in normalized_states:
+        meta = state.get("metadata") or {}
+        raw = meta.get("preacher")
+        if not raw:
+            continue
+        canonical = canonical_person_key(str(raw))
+        bucket = person_buckets.setdefault(
+            canonical,
+            {"states": [], "raws": set(), "titles": {}, "bare_names": set()},
+        )
+        bucket["states"].append(state)
+        bucket["raws"].add(str(raw))
+        titles, bare = split_preacher_name(str(raw))
+        if bare:
+            bucket["bare_names"].add(bare)
+        for title in titles:
+            current = bucket["titles"].get(title, 0)
+            bucket["titles"][title] = max(current, _date_order(state.get("service_date")))
+
+    person_by_label: dict[str, list[dict[str, Any]]] = {}
+    person_base_slugs: dict[str, str] = {}
+    person_info: dict[str, tuple[str, str]] = {}
+    for canonical in sorted(person_buckets):
+        bucket = person_buckets[canonical]
+        bare_names = sorted(bucket["bare_names"], key=lambda name: (str(name).lower(), str(name)))
+        bare = str(bare_names[0]).strip() if bare_names else canonical.title()
+        titles = sorted(
+            bucket["titles"],
+            key=lambda title: (-int(bucket["titles"][title]), title),
+        )
+        display = f"{'/'.join(titles)} {bare}" if titles else bare
+        person_by_label[display] = list(bucket["states"])
+        person_base_slugs[display] = slugify(canonical or bare)
+        person_info[canonical] = (display, canonical)
+    preacher_groups, preacher_labels = allocate_group_slugs(person_base_slugs, person_by_label)
+    preacher_slugs: dict[str, str] = {}
+    preacher_display_by_slug: dict[str, str] = {}
+    preacher_sort_names: dict[str, str] = {}
+    label_to_slug = {label: slug for slug, label in preacher_labels.items()}
+    for canonical, (display, _bare_key) in person_info.items():
+        slug = label_to_slug[display]
+        preacher_display_by_slug[slug] = display
+        preacher_sort_names[slug] = canonical
+        for raw in person_buckets[canonical]["raws"]:
+            preacher_slugs[str(raw)] = slug
+    preachers = _ordered_browse_axis(
+        preacher_groups,
+        preacher_labels,
+        mode="count_recent_name",
+        sort_names=preacher_sort_names,
+    )
+
+    occasions_by_label: dict[str, list[dict[str, Any]]] = {}
+    topics_by_label: dict[str, list[dict[str, Any]]] = {}
+    scripture_by_label: dict[str, list[dict[str, Any]]] = {}
+    year_groups: dict[str, list[dict[str, Any]]] = {}
+    for state in normalized_states:
+        meta = state.get("metadata") or {}
+        occasion = effective_occasion(meta)
+        if occasion:
+            occasions_by_label.setdefault(occasion, []).append(state)
+        for topic in meta.get("topics") or ():
+            topics_by_label.setdefault(str(topic), []).append(state)
+        for ref in meta.get("scripture") or ():
+            scripture_by_label.setdefault(normalize_scripture(str(ref)), []).append(state)
+        key = year_key_for_iso(str(state.get("service_date") or ""), options.year_grouping)
+        if key:
+            year_groups.setdefault(key, []).append(state)
+
+    occasion_groups, occasion_labels = allocate_group_slugs(
+        {label: slugify(label) for label in sorted(occasions_by_label)}, occasions_by_label
+    )
+    occasions = _ordered_browse_axis(occasion_groups, occasion_labels, mode="name")
+    topic_groups, topic_labels = allocate_group_slugs(
+        {label: slugify(label) for label in sorted(topics_by_label)}, topics_by_label
+    )
+    topics = _ordered_browse_axis(topic_groups, topic_labels, mode="count_name")
+    scripture_groups, scripture_labels = allocate_group_slugs(
+        {label: scripture_key(label) for label in sorted(scripture_by_label)}, scripture_by_label
+    )
+    scripture = _ordered_browse_axis(scripture_groups, scripture_labels, mode="name")
+    year_labels = {key: year_label(key, options.year_grouping) for key in sorted(year_groups)}
+    years = BrowseAxis(
+        groups=year_groups,
+        labels=year_labels,
+        ordered_keys=tuple(sorted(year_groups, key=lambda key: (-int(key[:4] or 0), key))),
+    )
+
+    context = RenderContext(
+        preacher_slugs=preacher_slugs,
+        preacher_labels=preacher_display_by_slug,
+        occasion_slugs={label: slug for slug, label in occasion_labels.items()},
+        scripture_slugs={label: slug for slug, label in scripture_labels.items()},
+        topic_slugs={label: slug for slug, label in topic_labels.items()},
+        year_grouping=options.year_grouping,
+        show_topics=bool(topic_groups),
+    )
+    return BrowseData(
+        preachers=preachers,
+        occasions=occasions,
+        years=years,
+        scripture=scripture,
+        topics=topics,
+        context=context,
+    )
+
+
+def advent_one(year: int) -> date:
+    """First Sunday in Advent: the Sunday between November 27 and December 3."""
+    november_27 = date(year, 11, 27)
+    return november_27 + timedelta(days=(6 - november_27.weekday()) % 7)
+
+
+def church_year_for(day: date) -> str:
+    """Church year `YYYY-YYYY` beginning on the First Sunday in Advent."""
+    if day >= advent_one(day.year):
+        return f"{day.year}-{day.year + 1}"
+    return f"{day.year - 1}-{day.year}"
+
+
+def year_key_for_iso(value: str, grouping: str) -> str | None:
+    if len(value) < 4 or not value[:4].isdigit():
+        return None
+    if grouping == "calendar":
+        return value[:4]
+    try:
+        day = date.fromisoformat(value[:10])
+    except ValueError:
+        return value[:4]
+    return church_year_for(day)
+
+
+def year_label(key: str, grouping: str) -> str:
+    if grouping == "church":
+        match = re.fullmatch(r"(\d{4})-(\d{4})", key)
+        if match:
+            end = int(match.group(2))
+            return f"{match.group(1)}\u2013{end % 100:02d}"
+    return key
 
 
 def page_shell(
@@ -180,16 +562,21 @@ def page_shell(
             f'href="{root}{esc(branding.favicon_key)}">'
         )
     robots = '<meta name="robots" content="noindex">\n' if noindex else ""
+    topics_nav = f'<a href="{root}topics/index.html">Topics</a>' if branding.show_topics else ""
     nav = (
         f'<nav class="site-nav">'
         f'<a href="{root}index.html">Sermons</a>'
         f'<a href="{root}preachers/index.html">Preachers</a>'
-        f'<a href="{root}series/index.html">Series</a>'
+        f'<a href="{root}occasions/index.html">Occasions</a>'
         f'<a href="{root}years/index.html">Years</a>'
         f'<a href="{root}scripture/index.html">Scripture</a>'
+        f"{topics_nav}"
         f'<a href="{root}search/index.html">Search</a>'
         f"</nav>"
     )
+    script = ""
+    if branding.search_js_key:
+        script = f'<script src="{root}{esc(branding.search_js_key)}" defer></script>'
     document = f"""<!DOCTYPE html>
 <html lang="{esc(options.feed_language)}">
 <head>
@@ -198,6 +585,7 @@ def page_shell(
 {robots}<title>{esc(title)} — {esc(options.archive_title)}</title>
 <link rel="stylesheet" href="{root}{esc(branding.theme_css_key)}">
 {favicon}
+{script}
 </head>
 <body>
 <header class="site-header">
@@ -224,6 +612,10 @@ def audio_url(options: StaticArchiveOptions, audio_key: str) -> str:
     return f"{options.base}/{audio_key}"
 
 
+def browse_url(options: StaticArchiveOptions, kind: str, key: str) -> str:
+    return f"{options.base}/{kind}/{key}/"
+
+
 def audio_src(options: StaticArchiveOptions, audio: dict[str, Any]) -> str | None:
     """The public audio URL of one state's audio object.
 
@@ -237,27 +629,108 @@ def audio_src(options: StaticArchiveOptions, audio: dict[str, Any]) -> str | Non
     return audio_url(options, str(key)) if key else None
 
 
+def _formatted_date(value: str) -> str:
+    try:
+        day = date.fromisoformat(value[:10])
+    except ValueError:
+        return value
+    return f"{day.strftime('%B')} {day.day}, {day.year}"
+
+
+def display_title(state: dict[str, Any]) -> tuple[str, bool]:
+    """Public heading and whether it is the occasion (and therefore not metadata)."""
+    meta = normalized_metadata(dict(state.get("metadata") or {}))
+    title = meta.get("title")
+    occasion = effective_occasion(meta)
+    if title and not redundant_title(title, occasion, meta.get("series")):
+        return str(title), False
+    if occasion:
+        return occasion, True
+    scripture = meta.get("scripture") or []
+    if scripture:
+        return str(scripture[0]), False
+    if state.get("service_date"):
+        return _formatted_date(str(state["service_date"])), False
+    return "Sermon", False
+
+
+def _metadata_href(root: str, kind: str, key: str) -> str:
+    return f"{root}{kind}/{key}/index.html"
+
+
+def _context_for_state(
+    state: dict[str, Any], options: StaticArchiveOptions, context: RenderContext | None
+) -> RenderContext:
+    if context is not None:
+        return context
+    return build_browse_data([state], options).context
+
+
+def _preacher_link(raw: object, root: str, context: RenderContext) -> str:
+    value = str(raw)
+    slug = context.preacher_slugs.get(value) or slugify(canonical_person_key(value))
+    label = context.preacher_labels.get(slug, value)
+    return f'<a href="{esc(_metadata_href(root, "preachers", slug))}">{esc(label)}</a>'
+
+
+def _occasion_link(value: object, root: str, context: RenderContext) -> str:
+    label = str(value)
+    slug = context.occasion_slugs.get(label) or slugify(label)
+    return f'<a href="{esc(_metadata_href(root, "occasions", slug))}">{esc(label)}</a>'
+
+
+def _scripture_link(value: object, root: str, context: RenderContext) -> str:
+    label = str(value)
+    normalized = normalize_scripture(label)
+    slug = context.scripture_slugs.get(normalized) or scripture_key(label)
+    return f'<a href="{esc(_metadata_href(root, "scripture", slug))}">{esc(label)}</a>'
+
+
+def _topic_link(value: object, root: str, context: RenderContext) -> str:
+    label = str(value)
+    slug = context.topic_slugs.get(label) or slugify(label)
+    href = esc(_metadata_href(root, "topics", slug))
+    return f'<a class="topic-chip" href="{href}">{esc(label)}</a>'
+
+
+def _date_link(value: object, root: str, context: RenderContext) -> str:
+    text = str(value)
+    key = year_key_for_iso(text, context.year_grouping)
+    if key:
+        return f'<a href="{esc(_metadata_href(root, "years", key))}">{esc(text)}</a>'
+    return esc(text)
+
+
 def sermon_page(
     options: StaticArchiveOptions,
     branding: Branding,
     state: dict[str, Any],
+    context: RenderContext | None = None,
 ) -> bytes:
+    state = normalize_state(state)
     meta = state["metadata"]
-    title = meta.get("title") or "Untitled sermon"
+    title, occasion_is_heading = display_title(state)
+    context = _context_for_state(state, options, context)
+    root = "../../../"
     details: list[str] = []
     if state.get("service_date"):
-        details.append(esc(state["service_date"]))
+        details.append(_date_link(state["service_date"], root, context))
     if meta.get("preacher"):
-        details.append(esc(meta["preacher"]))
-    if meta.get("series"):
-        details.append(esc(meta["series"]))
-    if meta.get("occasion"):
-        details.append(esc(meta["occasion"]))
+        details.append(_preacher_link(meta["preacher"], root, context))
+    occasion = effective_occasion(meta)
+    if occasion and not occasion_is_heading:
+        details.append(_occasion_link(occasion, root, context))
     meta_line = f'<p class="meta">{" · ".join(details)}</p>' if details else ""
     scripture = ""
     if meta.get("scripture"):
-        refs = "".join(f"<li>{esc(ref)}</li>" for ref in meta["scripture"])
+        refs = "".join(
+            f"<li>{_scripture_link(ref, root, context)}</li>" for ref in meta["scripture"]
+        )
         scripture = f"<h3>Scripture</h3>\n<ul>{refs}</ul>"
+    topics = ""
+    if meta.get("topics"):
+        chips = "".join(_topic_link(topic, root, context) for topic in meta["topics"])
+        topics = f'<p class="topic-chips">{chips}</p>'
     audio = state.get("audio")
     player = ""
     if audio:
@@ -277,7 +750,7 @@ def sermon_page(
         rendered = markdown_html(state["transcript_markdown"])
         transcript = f'<section class="transcript"><h2>Transcript</h2>\n{rendered}</section>'
     body = (
-        f"<article>\n<h1>{esc(title)}</h1>\n{meta_line}\n{summary}\n{scripture}\n"
+        f"<article>\n<h1>{esc(title)}</h1>\n{meta_line}\n{topics}\n{summary}\n{scripture}\n"
         f"{player}\n{transcript}\n</article>"
     )
     return page_shell(options, branding, title=title, body=body, depth=3)
@@ -297,20 +770,118 @@ def tombstone_page(
     return page_shell(options, branding, title=title, body=body, depth=3, noindex=True)
 
 
-def _sermon_link(state: dict[str, Any], root: str) -> str:
-    title = (state.get("metadata") or {}).get("title") or "Untitled sermon"
-    return f'<a href="{root}{esc(state["canonical_path"])}index.html">{esc(title)}</a>'
+def strip_machine_notice(text: str) -> str:
+    previous = None
+    cleaned = text
+    while previous != cleaned:
+        previous = cleaned
+        cleaned = _MACHINE_NOTICE.sub("", cleaned, count=1)
+    return cleaned
 
 
-def _sermon_entries(states: list[dict[str, Any]], root: str) -> str:
+_MD_LINK_TEXT = re.compile(r"\[([^\]]+)\]\([^)\s]+\)")
+
+
+def plain_text(markdown: str) -> str:
+    """Transcript Markdown reduced to plain paragraphs (links become their labels)."""
+    text = _MD_LINK_TEXT.sub(r"\1", markdown)
+    text = re.sub(r"[*_#`]+", "", text)
+    paragraphs = [" ".join(block.split()) for block in re.split(r"\n\s*\n", text.strip())]
+    return "\n\n".join(p for p in paragraphs if p)
+
+
+def teaser_text(state: dict[str, Any], length: int = 180) -> str:
+    """Plain-text teaser of summary or transcript, without machine-transcript notices."""
+    source = state.get("summary") or state.get("transcript_markdown") or ""
+    text = plain_text(strip_machine_notice(str(source)))
+    text = " ".join(text.split())
+    if len(text) <= length:
+        return text
+    cut = text[:length].rstrip()
+    if " " in cut:
+        cut = cut.rsplit(" ", 1)[0]
+    return cut.rstrip(" .,;:") + "…"
+
+
+def _play_button(options: StaticArchiveOptions, state: dict[str, Any], title: str) -> str:
+    audio = state.get("audio")
+    if not audio:
+        return ""
+    src = audio_src(options, audio)
+    if not src:
+        return ""
+    return (
+        f'<button type="button" class="play-button" data-audio-src="{esc(src)}" '
+        f'aria-label="Play {esc(title)}">Play</button>'
+    )
+
+
+def sermon_entry_html(
+    options: StaticArchiveOptions,
+    state: dict[str, Any],
+    root: str,
+    context: RenderContext | None = None,
+) -> str:
+    """One dense, linked sermon row shared by home, browse pages, and search parity."""
+    state = normalize_state(state)
+    meta = state["metadata"]
+    context = _context_for_state(state, options, context)
+    title, occasion_is_heading = display_title(state)
+    href = f"{root}{state['canonical_path']}index.html"
+    details: list[str] = []
+    if state.get("service_date"):
+        details.append(_date_link(state["service_date"], root, context))
+    if meta.get("preacher"):
+        details.append(_preacher_link(meta["preacher"], root, context))
+    occasion = effective_occasion(meta)
+    if occasion and not occasion_is_heading:
+        details.append(_occasion_link(occasion, root, context))
+    if meta.get("scripture"):
+        details.extend(_scripture_link(ref, root, context) for ref in meta["scripture"])
+    details_html = f'<p class="meta entry-meta">{" · ".join(details)}</p>' if details else ""
+    teaser = teaser_text(state)
+    teaser_html = f'<p class="teaser">{esc(teaser)}</p>' if teaser else ""
+    topics_html = ""
+    if meta.get("topics"):
+        topics_html = (
+            '<p class="topic-chips">'
+            + "".join(_topic_link(topic, root, context) for topic in meta["topics"])
+            + "</p>"
+        )
+    return (
+        '<li class="sermon-entry">'
+        '<div class="entry-main">'
+        f"{_play_button(options, state, title)}"
+        '<div class="entry-text">'
+        f'<h2 class="entry-title"><a href="{esc(href)}">{esc(title)}</a></h2>'
+        f"{details_html}{teaser_html}{topics_html}"
+        "</div></div></li>"
+    )
+
+
+def _sermon_entries(
+    states: list[dict[str, Any]],
+    root: str,
+    options: StaticArchiveOptions | None = None,
+    context: RenderContext | None = None,
+) -> str:
     items = []
-    for state in sorted(
+    ordered = sorted(
         states, key=lambda s: (s.get("service_date") or "", s.get("slug") or ""), reverse=True
-    ):
-        meta = state.get("metadata") or {}
-        bits = [b for b in (state.get("service_date"), meta.get("preacher")) if b]
-        detail = f' <span class="meta">{esc(" · ".join(bits))}</span>' if bits else ""
-        items.append(f"<li>{_sermon_link(state, root)}{detail}</li>")
+    )
+    if options is not None and context is None:
+        context = build_browse_data(ordered, options).context
+    for state in ordered:
+        if options is None:
+            # Backward-compatible minimal rendering for direct internal callers.
+            meta = state.get("metadata") or {}
+            title = meta.get("title") or "Untitled sermon"
+            bits = [b for b in (state.get("service_date"), meta.get("preacher")) if b]
+            detail = f' <span class="meta">{esc(" · ".join(bits))}</span>' if bits else ""
+            href = f"{root}{esc(state['canonical_path'])}index.html"
+            items.append(f'<li><a href="{href}">{esc(title)}</a>{detail}</li>')
+        else:
+            items.append(sermon_entry_html(options, state, root, context))
     return f'<ul class="sermon-list">{"".join(items)}</ul>' if items else "<p>No sermons yet.</p>"
 
 
@@ -318,8 +889,9 @@ def home_page(
     options: StaticArchiveOptions,
     branding: Branding,
     states: list[dict[str, Any]],
+    context: RenderContext | None = None,
 ) -> bytes:
-    body = f"<h1>{esc(options.archive_title)}</h1>\n{_sermon_entries(states, '')}"
+    body = f"<h1>{esc(options.archive_title)}</h1>\n{_sermon_entries(states, '', options, context)}"
     return page_shell(options, branding, title=options.archive_title, body=body)
 
 
@@ -331,23 +903,25 @@ def browse_index_page(
     groups: dict[str, list[dict[str, Any]]],
     labels: dict[str, str],
     depth: int,
+    heading: str | None = None,
+    ordered_keys: tuple[str, ...] | None = None,
 ) -> bytes:
     """Index of browse groups (e.g. all preachers), or one group's sermons."""
     root = "../" * depth
-    if labels:
-        items = "".join(
-            f'<li><a href="{root}{kind}/{esc(key)}/index.html">{esc(label)}</a>'
-            f' <span class="meta">({len(groups[key])})</span></li>'
-            for key, label in sorted(labels.items(), key=lambda kv: kv[1].lower())
-        )
-        body = (
-            f"<h1>{esc(kind.capitalize())}</h1>\n<ul>{items}</ul>"
-            if items
-            else (f"<h1>{esc(kind.capitalize())}</h1>\n<p>No entries yet.</p>")
-        )
-    else:
-        body = f"<h1>{esc(kind.capitalize())}</h1>\n<p>No entries yet.</p>"
-    return page_shell(options, branding, title=kind.capitalize(), body=body, depth=depth)
+    title_text = heading or kind.capitalize()
+    keys = ordered_keys or tuple(sorted(labels, key=lambda key: (labels[key].lower(), labels[key])))
+    items = "".join(
+        f'<li><a href="{root}{kind}/{esc(key)}/index.html">{esc(labels[key])}</a>'
+        f' <span class="meta">({len(groups[key])})</span></li>'
+        for key in keys
+        if key in labels
+    )
+    body = (
+        f"<h1>{esc(title_text)}</h1>\n<ul>{items}</ul>"
+        if items
+        else (f"<h1>{esc(title_text)}</h1>\n<p>No entries yet.</p>")
+    )
+    return page_shell(options, branding, title=title_text, body=body, depth=depth)
 
 
 def browse_group_page(
@@ -356,8 +930,9 @@ def browse_group_page(
     *,
     title: str,
     states: list[dict[str, Any]],
+    context: RenderContext | None = None,
 ) -> bytes:
-    body = f"<h1>{esc(title)}</h1>\n{_sermon_entries(states, '../../')}"
+    body = f"<h1>{esc(title)}</h1>\n{_sermon_entries(states, '../../', options, context)}"
     return page_shell(options, branding, title=title, body=body, depth=2)
 
 
@@ -367,40 +942,89 @@ def year_page(
     *,
     year: str,
     states: list[dict[str, Any]],
+    context: RenderContext | None = None,
 ) -> bytes:
-    body = f"<h1>{esc(year)}</h1>\n{_sermon_entries(states, '../../')}"
+    body = f"<h1>{esc(year)}</h1>\n{_sermon_entries(states, '../../', options, context)}"
     return page_shell(options, branding, title=year, body=body, depth=2)
 
 
 def search_page(options: StaticArchiveOptions, branding: Branding) -> bytes:
-    script = ""
-    if branding.search_js_key:
-        script = f'<script src="../{esc(branding.search_js_key)}" defer></script>'
     body = (
         "<h1>Search</h1>\n"
         '<label for="search-input">Search sermons</label>\n'
         '<input id="search-input" type="search" autocomplete="off">\n'
-        '<ul id="search-results"></ul>\n'
-        f"{script}"
+        '<ul id="search-results" class="sermon-list"></ul>\n'
     )
     return page_shell(options, branding, title="Search", body=body, depth=1)
 
 
-def catalog_json(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> bytes:
+def _absolute_browse_url(options: StaticArchiveOptions, kind: str, key: str) -> str:
+    return browse_url(options, kind, key)
+
+
+def catalog_json(
+    options: StaticArchiveOptions,
+    states: list[dict[str, Any]],
+    context: RenderContext | None = None,
+) -> bytes:
+    browse = build_browse_data(states, options)
+    context = context or browse.context
     sermons = []
-    for state in sorted(states, key=lambda s: s.get("slug") or ""):
-        meta = state.get("metadata") or {}
+    for original in sorted(states, key=lambda s: s.get("slug") or ""):
+        state = normalize_state(original)
+        meta = state["metadata"]
         audio = state.get("audio") or {}
+        title, _uses_occasion = display_title(state)
+        preacher_url = None
+        if meta.get("preacher"):
+            preacher_url = _absolute_browse_url(
+                options,
+                "preachers",
+                context.preacher_slugs.get(str(meta["preacher"]))
+                or slugify(canonical_person_key(str(meta["preacher"]))),
+            )
+        occasion = effective_occasion(meta)
+        occasion_url = (
+            _absolute_browse_url(
+                options, "occasions", context.occasion_slugs.get(occasion) or slugify(occasion)
+            )
+            if occasion
+            else None
+        )
+        year_key = year_key_for_iso(str(state.get("service_date") or ""), context.year_grouping)
+        scripture_links = []
+        for ref in meta.get("scripture") or ():
+            normalized = normalize_scripture(str(ref))
+            key = context.scripture_slugs.get(normalized) or scripture_key(str(ref))
+            scripture_links.append(
+                {"label": str(ref), "url": _absolute_browse_url(options, "scripture", key)}
+            )
+        topic_links = []
+        for topic in meta.get("topics") or ():
+            key = context.topic_slugs.get(str(topic)) or slugify(str(topic))
+            topic_links.append(
+                {"label": str(topic), "url": _absolute_browse_url(options, "topics", key)}
+            )
         sermons.append(
             {
                 "slug": state.get("slug"),
                 "url": sermon_url(options, state["canonical_path"]),
                 "title": meta.get("title"),
+                "display_title": title,
                 "preacher": meta.get("preacher"),
+                "preacher_url": preacher_url,
                 "series": meta.get("series"),
-                "occasion": meta.get("occasion"),
+                "occasion": occasion,
+                "occasion_url": occasion_url,
                 "scripture": list(meta.get("scripture") or []),
+                "scripture_links": scripture_links,
+                "topics": list(meta.get("topics") or []),
+                "topic_links": topic_links,
+                "teaser": teaser_text(state),
                 "service_date": state.get("service_date"),
+                "year_url": (
+                    _absolute_browse_url(options, "years", year_key) if year_key else None
+                ),
                 "duration_ms": audio.get("duration_ms"),
                 "audio_url": audio_src(options, audio) if audio else None,
             }
@@ -422,12 +1046,21 @@ def feed_xml(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> byt
     ordered = sorted(
         states, key=lambda s: (s.get("service_date") or "", s.get("slug") or ""), reverse=True
     )
-    for state in ordered:
-        meta = state.get("metadata") or {}
+    for original in ordered:
+        state = normalize_state(original)
+        meta = state["metadata"]
         audio = state.get("audio")
         if not audio:
             continue
-        item_title = xml_escape(str(meta.get("title") or "Untitled sermon"))
+        item_heading, _uses_occasion = display_title(state)
+        occasion = effective_occasion(meta)
+        if meta.get("title"):
+            item_heading = str(meta["title"])
+        elif occasion:
+            item_heading = occasion
+        elif state.get("service_date"):
+            item_heading = f"Sermon — {state['service_date']}"
+        item_title = xml_escape(item_heading)
         link = xml_escape(sermon_url(options, state["canonical_path"]))
         enclosure_url = audio_src(options, audio)
         if not enclosure_url:
@@ -504,17 +1137,6 @@ def robots_txt() -> bytes:
     return b"User-agent: *\nDisallow: /_meta/\n"
 
 
-_MD_LINK_TEXT = re.compile(r"\[([^\]]+)\]\([^)\s]+\)")
-
-
-def plain_text(markdown: str) -> str:
-    """Transcript Markdown reduced to plain paragraphs (links become their labels)."""
-    text = _MD_LINK_TEXT.sub(r"\1", markdown)
-    text = re.sub(r"[*_#`]+", "", text)
-    paragraphs = [" ".join(block.split()) for block in re.split(r"\n\s*\n", text.strip())]
-    return "\n\n".join(p for p in paragraphs if p)
-
-
 def latest_json(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> bytes:
     """`latest.json`: the single newest published sermon for embedding widgets."""
     ordered = sorted(
@@ -524,16 +1146,19 @@ def latest_json(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> 
     )
     sermon: dict[str, Any] | None = None
     if ordered:
-        state = ordered[0]
-        meta = state.get("metadata") or {}
+        state = normalize_state(ordered[0])
+        meta = state["metadata"]
         audio = state.get("audio") or {}
         sermon = {
             "publication_key": state.get("publication_key"),
             "slug": state.get("slug"),
             "title": meta.get("title"),
+            "display_title": display_title(state)[0],
             "date": state.get("service_date"),
             "preacher": meta.get("preacher"),
             "series": meta.get("series"),
+            "occasion": effective_occasion(meta),
+            "topics": list(meta.get("topics") or []),
             "scripture": list(meta.get("scripture") or []),
             "summary": state.get("summary"),
             "description": state.get("summary"),
@@ -543,7 +1168,7 @@ def latest_json(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> 
                 round(audio["duration_ms"] / 1000) if audio.get("duration_ms") else None
             ),
             "transcript": (
-                plain_text(state["transcript_markdown"])
+                plain_text(strip_machine_notice(state["transcript_markdown"]))
                 if state.get("transcript_markdown")
                 else None
             ),
