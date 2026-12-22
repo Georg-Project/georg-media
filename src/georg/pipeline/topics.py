@@ -316,7 +316,7 @@ def _state_label(key: str, state: dict[str, Any]) -> str:
     return str(title) if isinstance(title, str) and title.strip() else key.rsplit("/", 1)[-1]
 
 
-def _updated_state(state: dict[str, Any], topics: Sequence[str]) -> dict[str, Any]:
+def _updated_state(state: dict[str, Any], topics: Sequence[str], now: datetime) -> dict[str, Any]:
     updated = copy.deepcopy(state)
     metadata = updated.get("metadata")
     if not isinstance(metadata, dict):
@@ -326,7 +326,7 @@ def _updated_state(state: dict[str, Any], topics: Sequence[str]) -> dict[str, An
         updated["metadata"] = dict(metadata)
         metadata = updated["metadata"]
     metadata["topics"] = list(topics)
-    updated["updated_at"] = datetime.now(UTC).isoformat()
+    updated["updated_at"] = now.astimezone(UTC).isoformat()
     if "content_hash" in updated:
         content = {
             key: value
@@ -426,7 +426,7 @@ def backfill_static_archive_topics(
                     )
                 output._store.put(
                     key,
-                    _json_bytes(_updated_state(current, topics)),
+                    _json_bytes(_updated_state(current, topics, output._clock())),
                     content_type="application/json",
                     cache_control="no-store",
                 )
