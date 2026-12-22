@@ -196,8 +196,8 @@ def _first_meta(html: str, *, prop: str | None = None, name: str | None = None) 
     match = pattern.search(html)
     if not match:
         return None
-    content = re.search(r"\bcontent\s*=\s*[\"']([^\"']+)[\"']", match.group(0), re.IGNORECASE)
-    return unescape(content.group(1)).strip() if content else None
+    content = re.search(r"\bcontent\s*=\s*([\"'])(.*?)\1", match.group(0), re.IGNORECASE)
+    return unescape(content.group(2)).strip() if content else None
 
 
 def extract_brand_hints(html_bytes: bytes) -> BrandHints:
