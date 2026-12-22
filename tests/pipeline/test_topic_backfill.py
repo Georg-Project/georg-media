@@ -122,6 +122,7 @@ def _state(
         "metadata": {"title": title, "topics": list(topics), "scripture": ["John 3:16"]},
         "summary": summary,
         "transcript_markdown": transcript,
+        "updated_at": "2010-01-03T00:00:00+00:00",
         "content_hash": "old",
     }
 
@@ -132,6 +133,18 @@ def _put_state(
     key = f"{prefix}/{name}.json"
     store.objects[key] = json.dumps(state).encode()
     return key
+
+
+def _put_build_manifest(store: FakeS3, built_at: str) -> None:
+    store.objects["_meta/build.json"] = json.dumps(
+        {
+            "schema": 1,
+            "generator": "georg.static_archive",
+            "built_at": built_at,
+            "objects": {},
+            "complete": True,
+        }
+    ).encode()
 
 
 def _read_state(store: FakeS3, key: str) -> dict[str, Any]:
@@ -230,7 +243,6 @@ def test_backfill_skips_tagged_and_empty_and_rebuilds_once(
     assert result.failed == 0
     assert result.rebuilt is True
     assert rebuilds == [1]
-    assert "_meta/topic-backfill.json" not in store.objects
     assert _read_state(store, untagged)["metadata"]["topics"] == ["Faith"]
     assert _read_state(store, untagged)["content_hash"] != "old"
 
@@ -377,17 +389,18 @@ def test_no_rebuild_and_corrupt_state_resilience(monkeypatch: pytest.MonkeyPatch
     assert result.tagged == 1
     assert result.failed == 1
     assert result.rebuilt is False
-    assert "_meta/topic-backfill.json" not in store.objects
     assert _read_state(store, key)["metadata"]["topics"] == ["Faith"]
 
 
-def test_interrupted_rebuild_resumes_from_pending_marker(
+def test_interrupted_rebuild_resumes_when_state_is_newer_than_build(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     store = FakeS3()
     output = _output(store)
-    _put_state(store, "tagged", _state("Tagged", topics=["Faith"]))
-    store.objects["_meta/topic-backfill.json"] = b'{"schema":1,"pending_rebuild":true}'
+    state = _state("Tagged", topics=["Faith"])
+    state["updated_at"] = "2010-01-04T00:00:00+00:00"
+    _put_state(store, "tagged", state)
+    _put_build_manifest(store, "2010-01-03T12:00:00+00:00")
     rebuilds: list[str] = []
     monkeypatch.setattr(output, "rebuild", lambda: rebuilds.append("rebuild"))
 
@@ -398,7 +411,23 @@ def test_interrupted_rebuild_resumes_from_pending_marker(
     assert result.tagged == 0
     assert result.rebuilt is True
     assert rebuilds == ["rebuild"]
-    assert "_meta/topic-backfill.json" not in store.objects
+
+
+def test_up_to_date_already_tagged_archive_does_not_rebuild(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = FakeS3()
+    output = _output(store)
+    _put_state(store, "tagged", _state("Tagged", topics=["Faith"]))
+    _put_build_manifest(store, "2010-01-03T12:00:00+00:00")
+    monkeypatch.setattr(output, "rebuild", lambda: pytest.fail("rebuild called"))
+
+    result = backfill_static_archive_topics(output, _classifier(FakeChatClient()))
+
+    assert result.scanned == 1
+    assert result.skipped_already_tagged == 1
+    assert result.tagged == 0
+    assert result.rebuilt is False
 
 
 def test_publications_state_prefix_fallback(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -68,9 +68,6 @@ TRANSCRIPT_EXCERPT_CHARS = 6_000
 STATE_PREFIXES = ("_meta/sermons/", "_meta/publications/")
 """Preferred current convention first, with the pre-migration convention as fallback."""
 
-PENDING_REBUILD_KEY = "_meta/topic-backfill.json"
-"""Archive-state marker making an interrupted post-write rebuild resumable."""
-
 
 class TopicClassificationError(Exception):
     """One sermon could not be classified into usable curated topics."""
@@ -340,6 +337,33 @@ def _updated_state(state: dict[str, Any], topics: Sequence[str]) -> dict[str, An
     return updated
 
 
+def _parse_timestamp(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def _rebuild_pending(
+    output: "StaticArchiveOutput", records: Sequence[tuple[str, dict[str, Any]]]
+) -> bool:
+    """Whether any sermon state is newer than the last completed archive build."""
+    built_at = _parse_timestamp(output._read_build_manifest().get("built_at"))
+    if built_at is None:
+        return False
+    updated = [
+        timestamp
+        for _, state in records
+        if (timestamp := _parse_timestamp(state.get("updated_at"))) is not None
+    ]
+    return bool(updated) and max(updated) > built_at
+
+
 def backfill_static_archive_topics(
     output: "StaticArchiveOutput",
     classifier: TopicClassifier,
@@ -362,8 +386,6 @@ def backfill_static_archive_topics(
         raise ValueError("concurrency must be at least 1")
 
     keys = _state_keys(output)
-    pending_key = output._key(PENDING_REBUILD_KEY)
-    pending_rebuild = output._store.head(pending_key) is not None
     records: list[tuple[str, dict[str, Any]]] = []
     failures: list[str] = []
     for key in keys:
@@ -371,6 +393,7 @@ def backfill_static_archive_topics(
             records.append((key, _read_state(output, key)))
         except TopicClassificationError as exc:
             failures.append(f"{key}: {exc}")
+    pending_rebuild = _rebuild_pending(output, records)
 
     skipped_already_tagged = 0
     skipped_empty = 0
@@ -392,20 +415,6 @@ def backfill_static_archive_topics(
         if progress is not None:
             progress(message)
 
-    def mark_rebuild_pending() -> None:
-        nonlocal pending_rebuild
-        if dry_run or no_rebuild or pending_rebuild:
-            return
-        output._store.put(
-            pending_key,
-            _json_bytes(
-                {"schema": 1, "pending_rebuild": True, "updated_at": datetime.now(UTC).isoformat()}
-            ),
-            content_type="application/json",
-            cache_control="no-store",
-        )
-        pending_rebuild = True
-
     def complete_one(key: str, state: dict[str, Any], topics: tuple[str, ...]) -> None:
         nonlocal tagged
         if not dry_run:
@@ -415,7 +424,6 @@ def backfill_static_archive_topics(
                     raise TopicClassificationError(
                         "state changed during classification; rerun to classify the newer state"
                     )
-                mark_rebuild_pending()
                 output._store.put(
                     key,
                     _json_bytes(_updated_state(current, topics)),
@@ -464,10 +472,6 @@ def backfill_static_archive_topics(
     rebuilt = False
     if (tagged or pending_rebuild) and not dry_run and not no_rebuild:
         output.rebuild()
-        try:
-            output._store.delete(pending_key)
-        except Exception as exc:
-            failures.append(f"rebuild completion marker: {exc}")
         rebuilt = True
         note("archive rebuilt")
     return TopicBackfillResult(
