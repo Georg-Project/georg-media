@@ -491,6 +491,27 @@ class StaticArchiveOutput:
         target = render.slugify(self.name, max_length=40)
         return f"georg:{church}:legacy-import:{legacy_id}:{target}"
 
+    def _external_import_prior(
+        self, item: ExternalSermonImport, publication_key: str, states: list[dict[str, Any]]
+    ) -> tuple[str, dict[str, Any] | None]:
+        """Exact prior state, or the unique already-imported state for the same audio URL."""
+        prior = self._read_state(publication_key)
+        if prior is not None or item.url is None:
+            return publication_key, prior
+        matches = []
+        for state in states:
+            audio = state.get("audio") or {}
+            if (
+                state.get("schema") == STATE_SCHEMA_EXTERNAL
+                and audio.get("external")
+                and audio.get("url") == item.url
+            ):
+                matches.append(state)
+        if len(matches) != 1:
+            return publication_key, None
+        matched = matches[0]
+        return str(matched["publication_key"]), matched
+
     def _external_import_location(
         self,
         item: ExternalSermonImport,
@@ -532,8 +553,10 @@ class StaticArchiveOutput:
         planned: list[dict[str, Any]] = []
         targets: dict[str, str] = {}
         for item in sorted(items, key=lambda i: (i.service_date.isoformat(), i.legacy_id)):
-            publication_key = self.import_publication_key(item.legacy_id)
-            prior = self._read_state(publication_key)
+            input_publication_key = self.import_publication_key(item.legacy_id)
+            publication_key, prior = self._external_import_prior(
+                item, input_publication_key, states
+            )
             slug, canonical_path = self._external_import_location(
                 item, publication_key, prior, states, planned
             )
@@ -544,7 +567,7 @@ class StaticArchiveOutput:
                     "canonical_path": canonical_path,
                 }
             )
-            targets[publication_key] = render.sermon_url(self.options, canonical_path)
+            targets[input_publication_key] = render.sermon_url(self.options, canonical_path)
         return targets
 
     def import_external_sermons(self, items: list[ExternalSermonImport]) -> list[ExternalRef]:
@@ -563,7 +586,7 @@ class StaticArchiveOutput:
         written: list[dict[str, Any]] = []
         for item in sorted(items, key=lambda i: (i.service_date.isoformat(), i.legacy_id)):
             publication_key = self.import_publication_key(item.legacy_id)
-            prior = self._read_state(publication_key)
+            publication_key, prior = self._external_import_prior(item, publication_key, states)
             slug, canonical_path = self._external_import_location(
                 item, publication_key, prior, states, written
             )
@@ -589,7 +612,7 @@ class StaticArchiveOutput:
                 "schema": STATE_SCHEMA_EXTERNAL,
                 "state": "published",
                 "publication_key": publication_key,
-                "legacy_id": item.legacy_id,
+                "legacy_id": str((prior or {}).get("legacy_id") or item.legacy_id),
                 "slug": slug,
                 "canonical_path": canonical_path,
                 "service_date": item.service_date.isoformat(),

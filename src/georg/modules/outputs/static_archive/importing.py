@@ -362,12 +362,19 @@ def _json_source_paths(raw: dict[str, object]) -> tuple[str, ...]:
     return tuple(cleaned)
 
 
-def deterministic_legacy_id(service_date: date, title: str | None, url: str | None) -> str:
-    """Stable fallback id from the public audio URL, else date + title."""
+def deterministic_legacy_id(
+    service_date: date, title: str | None, url: str | None, fingerprint: str | None = None
+) -> str:
+    """Stable fallback id from the public audio URL, else date + title or row fingerprint."""
     from georg.modules.outputs.static_archive import render
 
     label = title or "sermon"
-    basis = url if url else f"{service_date.isoformat()} {label}"
+    if url:
+        basis = url
+    elif title or fingerprint is None:
+        basis = f"{service_date.isoformat()} {label}"
+    else:
+        basis = fingerprint
     digest = hashlib.sha256(basis.encode()).hexdigest()[:10]
     return f"{render.slugify(label, 36)}-{digest}"
 
@@ -412,9 +419,11 @@ def parse_jsonl_rows(text: str) -> tuple[list[JsonlImportRow], list[str]]:
             published_raw = _optional_text(raw.get("published_at"), "published_at")
             published_at = datetime.fromisoformat(published_raw) if published_raw else None
             legacy_id = _optional_text(raw.get("legacy_id"), "legacy_id")
+            fingerprint = json.dumps(raw, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
             rows.append(
                 JsonlImportRow(
-                    legacy_id=legacy_id or deterministic_legacy_id(service_date, title, url),
+                    legacy_id=legacy_id
+                    or deterministic_legacy_id(service_date, title, url, fingerprint),
                     service_date=service_date,
                     title=title or None,
                     url=url,

@@ -448,6 +448,16 @@ def test_parse_jsonl_blank_title_is_allowed() -> None:
     assert rows[0].topics == ("Light",)
 
 
+def test_parse_jsonl_blank_same_day_rows_get_distinct_fallback_ids() -> None:
+    text = (
+        '{"date":"2011-01-02","title":"","occasion":"Morning"}\n'
+        '{"date":"2011-01-02","title":"","occasion":"Evening"}\n'
+    )
+    rows, errors = parse_jsonl_rows(text)
+    assert errors == []
+    assert rows[0].legacy_id != rows[1].legacy_id
+
+
 def test_parse_jsonl_deterministic_legacy_id_fallback() -> None:
     text = '{"date":"2011-01-02","title":"Same Title"}\n' * 2
     rows, errors = parse_jsonl_rows(text)

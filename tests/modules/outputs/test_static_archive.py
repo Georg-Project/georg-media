@@ -1485,6 +1485,26 @@ def test_import_external_sermon(tmp_path: Path) -> None:
     assert latest["sermon"]["audio_bytes"] == 24_117_248
 
 
+def test_import_matches_existing_audio_url_when_blank_title_changes_fallback_id(
+    tmp_path: Path,
+) -> None:
+    from georg.modules.outputs.static_archive.importing import deterministic_legacy_id
+
+    store = FakeS3()
+    output = make_output(store)
+    service_date = date(2015, 3, 1)
+    url = "https://podcast-files.example.org/audio/2015-03-01-sermon.mp3"
+    titled_id = deterministic_legacy_id(service_date, "Legacy Sermon", url)
+    untitled_id = deterministic_legacy_id(service_date, None, url)
+    assert titled_id != untitled_id
+    output.import_external_sermons([import_item(legacy_id=titled_id)])
+    output.import_external_sermons([import_item(legacy_id=untitled_id, title=None)])
+    states = state_objects(store)
+    assert len(states) == 1
+    assert states[0]["legacy_id"] == titled_id
+    assert states[0]["metadata"]["title"] is None
+
+
 def test_external_duration_omitted_when_unknown(tmp_path: Path) -> None:
     store = FakeS3()
     output = make_output(store)
