@@ -213,34 +213,41 @@ def effective_occasion(meta: dict[str, Any]) -> str | None:
     return series or None
 
 
-def _comparison_form(text: str) -> str:
+def _comparison_form(text: str, *, tolerate_prepositions: bool = False) -> str:
     tokens = [token.lower() for token in _WORD.findall(normalize_text(text))]
-    return " ".join("of" if token in {"in", "on"} else token for token in tokens)
+    if tolerate_prepositions:
+        tokens = ["of" if token in {"in", "on"} else token for token in tokens]
+    return " ".join(tokens)
 
 
 def redundant_title(title: str | None, *occasions: str | None) -> bool:
     """Whether `title` is only the occasion or a legacy auto-generated sermon title."""
     if title is None or not title.strip():
         return False
-    title_form = _comparison_form(title)
-    if not title_form:
+    exact_title = _comparison_form(title)
+    if not exact_title:
         return False
+    tolerant_title = _comparison_form(title, tolerate_prepositions=True)
     for occasion in occasions:
         if occasion is None or not occasion.strip():
             continue
-        occasion_form = _comparison_form(occasion)
+        exact_occasion = _comparison_form(occasion)
+        if exact_occasion and exact_title == exact_occasion:
+            return True
+        occasion_form = _comparison_form(occasion, tolerate_prepositions=True)
         if not occasion_form:
             continue
-        if title_form == occasion_form:
-            return True
-        generated = title_form
+        generated = tolerant_title
+        generated_form = False
         if generated.startswith("sermon "):
             generated = generated[len("sermon ") :]
+            generated_form = True
         for prefix in ("for ", "on ", "of "):
             if generated.startswith(prefix):
                 generated = generated[len(prefix) :]
+                generated_form = True
                 break
-        if generated == occasion_form:
+        if generated_form and generated == occasion_form:
             return True
     return False
 

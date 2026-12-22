@@ -1840,7 +1840,9 @@ def test_church_year_grouping_and_calendar_option(tmp_path: Path) -> None:
 def test_redundant_title_matching_tolerates_sermon_on_and_in_of_wording() -> None:
     assert render.redundant_title("Sermon on Third Sunday of Advent", "Third Sunday in Advent")
     assert render.redundant_title("Sermon in Third Sunday of Advent", "Third Sunday in Advent")
-    assert render.redundant_title("Third Sunday in Advent", "Third Sunday of Advent")
+    assert render.redundant_title("Third Sunday in Advent", "third sunday in advent")
+    assert not render.redundant_title("Third Sunday in Advent", "Third Sunday of Advent")
+    assert not render.redundant_title("Life in Christ", "Life of Christ")
     assert not render.redundant_title("Law and Gospel", "Third Sunday in Advent")
 
 
