@@ -1,6 +1,6 @@
 [project]
 name = "georg"
-version = "0.1.13"
+version = "0.1.14"
 description = "Self-hosted processing of worship-service recordings into publishable sermons"
 readme = "README.md"
 license = "AGPL-3.0-only"
