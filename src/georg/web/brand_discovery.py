@@ -12,6 +12,7 @@ import http.client
 import ipaddress
 import re
 import socket
+import ssl
 from dataclasses import dataclass, field
 from html import unescape
 from typing import Protocol
@@ -113,13 +114,14 @@ def _connect_validated(host: str, port: int, timeout: float) -> socket.socket:
 
 class _ValidatedHTTPConnection(http.client.HTTPConnection):
     def connect(self) -> None:
-        self.sock = _connect_validated(self.host, self.port, self.timeout)
+        self.sock = _connect_validated(self.host, self.port, self.timeout or FETCH_TIMEOUT)
 
 
 class _ValidatedHTTPSConnection(http.client.HTTPSConnection):
     def connect(self) -> None:
-        raw = _connect_validated(self.host, self.port, self.timeout)
-        self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
+        raw = _connect_validated(self.host, self.port, self.timeout or FETCH_TIMEOUT)
+        context = ssl.create_default_context()
+        self.sock = context.wrap_socket(raw, server_hostname=self.host)
 
 
 def _fetch_once(url: str) -> tuple[int, dict[str, str], bytes]:
