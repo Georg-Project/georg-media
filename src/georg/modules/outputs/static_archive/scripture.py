@@ -224,7 +224,7 @@ _SINGLE_CHAPTER_BOOKS = frozenset(
 
 
 def _compact(text: str) -> str:
-    dotted_verses = re.sub(r"(?<=\d)\.(?=\d)", ":", text)
+    dotted_verses = re.sub(r"(?<=\d)\s*\.\s*(?=\d)", ":", text)
     normalized = _DASHES.sub("-", dotted_verses).lower()
     return "".join(char for char in normalized if char.isalnum() or char in ":-+,")
 

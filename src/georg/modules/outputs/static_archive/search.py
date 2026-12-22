@@ -92,7 +92,7 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
   var SINGLE_CHAPTER_BOOKS = {31:true,57:true,63:true,64:true,65:true};
   function compactScripture(text) {
     return String(text)
-      .replace(/(\d)\.(\d)/g, "$1:$2")
+      .replace(/(\d)\s*\.\s*(\d)/g, "$1:$2")
       .replace(/[\u2010\u2011\u2012\u2013\u2014\u2212]/g, "-")
       .toLowerCase()
       .replace(/[^a-z0-9:\-+,]/g, "");

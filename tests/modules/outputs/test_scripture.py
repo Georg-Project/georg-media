@@ -83,6 +83,7 @@ def test_verse_letter_suffixes_do_not_hide_comma_continuations() -> None:
 
 def test_dotted_verse_notation_and_alternate_chapter_versification() -> None:
     assert pairs("John 3.16") == [[43003016, 43003016]]
+    assert pairs("John 3. 16") == [[43003016, 43003016]]
     assert pairs("John 3:16-24") == [[43003016, 43003024]]
     assert pairs("Joel 4:9-16") == [[29004009, 29004016]]
     assert parse_reference("John 0") is None
