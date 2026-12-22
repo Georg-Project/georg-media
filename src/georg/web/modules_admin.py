@@ -69,6 +69,7 @@ BRANDING_FIELDS: frozenset[str] = frozenset(
         "feed_language",
         "feed_owner_email",
         "feed_migration_mode",
+        "year_grouping",
     }
 )
 

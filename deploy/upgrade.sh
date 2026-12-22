@@ -115,4 +115,24 @@ done
 [ "$i" -lt 60 ] || rollback
 
 echo "Georg is healthy on $NEW_IMAGE"
-echo "pin it with GEORG_IMAGE=$NEW_IMAGE in $ENV_FILE to survive plain 'compose up'"
+
+pin_image() {
+    target=$1
+    [ -f "$target" ] && [ -w "$target" ] || return 0
+    tmp="${target}.upgrade.$$"
+    if grep -q '^GEORG_IMAGE=' "$target" 2>/dev/null; then
+        sed "s|^GEORG_IMAGE=.*|GEORG_IMAGE=$NEW_IMAGE|" "$target" > "$tmp"
+    else
+        cat "$target" > "$tmp"
+        printf '\nGEORG_IMAGE=%s\n' "$NEW_IMAGE" >> "$tmp"
+    fi
+    chmod --reference="$target" "$tmp" 2>/dev/null || true
+    mv "$tmp" "$target"
+    echo "pinned GEORG_IMAGE=$NEW_IMAGE in $target"
+}
+
+BOOT_ENV_FILE=${GEORG_BOOT_ENV:-/etc/georg/boot.env}
+pin_image "$ENV_FILE"
+if [ "$BOOT_ENV_FILE" != "$ENV_FILE" ]; then
+    pin_image "$BOOT_ENV_FILE"
+fi
