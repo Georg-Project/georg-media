@@ -1505,6 +1505,23 @@ def test_import_matches_existing_audio_url_when_blank_title_changes_fallback_id(
     assert states[0]["metadata"]["title"] is None
 
 
+def test_import_keeps_distinct_explicit_ids_sharing_audio_url(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    first = import_item(legacy_id="explicit-first", title="First Explicit")
+    second = import_item(
+        legacy_id="explicit-second",
+        title="Second Explicit",
+        service_date=date(2015, 3, 8),
+    )
+    targets = output.preview_external_import_targets([first, second])
+    assert len(set(targets.values())) == 2
+    output.import_external_sermons([first, second])
+    states = state_objects(store)
+    assert len(states) == 2
+    assert {state["legacy_id"] for state in states} == {"explicit-first", "explicit-second"}
+
+
 def test_external_duration_omitted_when_unknown(tmp_path: Path) -> None:
     store = FakeS3()
     output = make_output(store)

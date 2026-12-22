@@ -32,7 +32,10 @@ from georg.core.config import OutputConfig, resolve_secret
 from georg.core.errors import ConfigError, ModuleError
 from georg.core.types import ArtifactRef, ExternalRef, PublicationRequest
 from georg.modules.outputs.static_archive import render, search
-from georg.modules.outputs.static_archive.importing import is_audio_key
+from georg.modules.outputs.static_archive.importing import (
+    deterministic_legacy_id,
+    is_audio_key,
+)
 from georg.modules.outputs.static_archive.options import StaticArchiveOptions
 from georg.modules.outputs.static_archive.storage import (
     Invalidator,
@@ -496,7 +499,8 @@ class StaticArchiveOutput:
     ) -> tuple[str, dict[str, Any] | None]:
         """Exact prior state, or the unique already-imported state for the same audio URL."""
         prior = self._read_state(publication_key)
-        if prior is not None or item.url is None:
+        generated_id = deterministic_legacy_id(item.service_date, item.title, item.url)
+        if prior is not None or item.url is None or item.legacy_id != generated_id:
             return publication_key, prior
         matches = []
         for state in states:
