@@ -328,3 +328,31 @@ def test_discover_brand_endpoint_offline(
         "/admin/inputs-outputs/discover-brand", data={"csrf_token": token, "url": ""}
     )
     assert empty.status_code == 400
+
+
+def test_parse_error_preserves_later_fields() -> None:
+    """Regression test: a malformed value in one field must not reset the fields after
+    it — every other submitted value round-trips through the re-rendered form."""
+    from georg.web.module_forms import parse_form_options
+
+    form = {
+        "opt_provider": "custom",
+        "opt_bucket": "kept-bucket",
+        "opt_base_url": "https://sermons.example.org",
+        "opt_church_name": "Grace",
+        "opt_archive_title": "Sermons",
+        "opt_accent": "not-a-color",
+        "opt_feed_owner_email": "kept@example.org",
+    }
+    options, _, _, err, field_errors = parse_form_options("static_archive", form)
+    assert err
+    assert "accent" in field_errors
+    # Fields submitted after the broken one are still parsed, not dropped.
+    assert options.get("feed_owner_email") == "kept@example.org"
+    assert options.get("church_name") == "Grace"
+
+
+def test_extract_brand_hints_apostrophe_in_double_quotes() -> None:
+    html = b'<html><head><meta property="og:site_name" content="St. Paul\'s Church"></head></html>'
+    hints = extract_brand_hints(html)
+    assert hints.church_name == "St. Paul's Church"

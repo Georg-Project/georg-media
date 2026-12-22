@@ -340,7 +340,8 @@ def parse_form_options(
         raw = str(form.get(field_key, "")).strip()
 
         if raw.startswith("dbsecret:"):
-            return fail(f"{spec.label} cannot contain a database secret reference.", spec.name)
+            field_errors[spec.name] = f"{spec.label} cannot contain a database secret reference."
+            continue
 
         if spec.is_secret:
             clear_flag = bool(form.get(f"clear_{spec.name}"))
@@ -356,7 +357,8 @@ def parse_form_options(
                     options[spec.name] = spec.default
                 continue
             if is_env_ref_input(raw):
-                return fail(ENV_REF_FORM_ERROR, spec.name)
+                field_errors[spec.name] = ENV_REF_FORM_ERROR
+                continue
             new_secrets[spec.name] = raw
             options[spec.name] = DB_SECRET_PLACEHOLDER
             continue
@@ -370,9 +372,13 @@ def parse_form_options(
                 try:
                     parsed_json = json.loads(raw)
                 except json.JSONDecodeError as exc:
-                    return fail(f"{spec.label} must be valid JSON ({exc.msg}).", spec.name)
+                    field_errors[spec.name] = f"{spec.label} must be valid JSON ({exc.msg})."
+                    options[spec.name] = raw
+                    continue
                 if not isinstance(parsed_json, dict):
-                    return fail(f"{spec.label} must be a JSON object.", spec.name)
+                    field_errors[spec.name] = f"{spec.label} must be a JSON object."
+                    options[spec.name] = raw
+                    continue
                 options[spec.name] = parsed_json
         elif spec.kind == "strings":
             items = [line.strip() for line in re.split(r"[\n,]", raw) if line.strip()]
@@ -390,12 +396,14 @@ def parse_form_options(
             try:
                 options[spec.name] = int(raw)
             except ValueError:
-                return fail(f"{spec.label} must be a whole number.", spec.name)
+                field_errors[spec.name] = f"{spec.label} must be a whole number."
+                options[spec.name] = raw
         elif spec.kind == "float":
             try:
                 options[spec.name] = float(raw)
             except ValueError:
-                return fail(f"{spec.label} must be a number.", spec.name)
+                field_errors[spec.name] = f"{spec.label} must be a number."
+                options[spec.name] = raw
         else:
             options[spec.name] = raw
 
@@ -404,6 +412,19 @@ def parse_form_options(
     for field in HIDDEN_FIELDS.get(module_type, frozenset()):
         if field in existing and field not in options:
             options[field] = existing[field]
+
+    # A field that failed to parse keeps its raw text for re-display, so the model
+    # validation below cannot run; every other field was still parsed, which keeps
+    # untouched settings intact when the form is re-rendered and resubmitted.
+    if field_errors:
+        first_field, first_message = next(iter(field_errors.items()))
+        return (
+            options,
+            new_secrets,
+            clear_secrets,
+            f"{first_field}: {first_message}",
+            dict(field_errors),
+        )
 
     # Validate with the module's Pydantic options model (dummy non-empty value for placeholders).
     to_validate = dict(options)
