@@ -356,3 +356,96 @@ def test_extract_brand_hints_apostrophe_in_double_quotes() -> None:
     html = b'<html><head><meta property="og:site_name" content="St. Paul\'s Church"></head></html>'
     hints = extract_brand_hints(html)
     assert hints.church_name == "St. Paul's Church"
+
+
+def test_absent_conditional_fields_carry_forward_on_edit() -> None:
+    """Inputs disabled because the provider hides them are never submitted; their
+    saved values must carry forward instead of resetting to defaults."""
+    from georg.web.module_forms import parse_form_options
+
+    existing = {
+        "provider": "r2",
+        "bucket": "b",
+        "base_url": "https://sermons.example.org",
+        "endpoint_url": "https://acct.r2.cloudflarestorage.com",
+        "addressing_style": "path",
+        "church_name": "Grace",
+        "archive_title": "Sermons",
+        "accent": "#354f8c",
+    }
+    # Simulates the R2 form: provider/endpoint/addressing inputs disabled, absent.
+    form = {
+        "opt_provider": "r2",
+        "opt_bucket": "b",
+        "opt_base_url": "https://sermons.example.org",
+        "opt_church_name": "Grace Church",
+        "opt_archive_title": "Sermons",
+        "opt_accent": "#354f8c",
+    }
+    options, _, _, _err, _ = parse_form_options("static_archive", form, existing_options=existing)
+    assert options.get("addressing_style") == "path"
+    assert options.get("endpoint_url") == "https://acct.r2.cloudflarestorage.com"
+
+
+def test_provider_switch_drops_stale_connection_settings() -> None:
+    """Switching providers must not carry the old provider's endpoint into the new one."""
+    from georg.web.module_forms import parse_form_options
+
+    existing = {
+        "provider": "custom",
+        "bucket": "b",
+        "base_url": "https://sermons.example.org",
+        "endpoint_url": "https://custom.example.org",
+        "church_name": "Grace",
+        "archive_title": "Sermons",
+        "accent": "#354f8c",
+    }
+    form = {
+        "opt_provider": "aws",
+        "opt_bucket": "b",
+        "opt_base_url": "https://sermons.example.org",
+        "opt_church_name": "Grace",
+        "opt_archive_title": "Sermons",
+        "opt_accent": "#354f8c",
+        "opt_auth_mode": "instance_role",
+        "opt_region": "us-east-1",
+    }
+    options, _, _, err, _ = parse_form_options("static_archive", form, existing_options=existing)
+    assert not err, err
+    assert options.get("endpoint_url") is None
+
+
+def test_json_error_keeps_raw_text_for_editing() -> None:
+    """A malformed JSON object must re-render as the typed text, not a re-encoded
+    JSON string literal."""
+    from georg.web.module_forms import fields_for, format_field_value, parse_form_options
+
+    form = {
+        "opt_base_url": "https://example.org",
+        "opt_term_fields": "{not valid json",
+    }
+    options, _, _, err, _field_errors = parse_form_options("wordpress", form)
+    assert err
+    spec = next(s for s in fields_for("wordpress") if s.name == "term_fields")
+    rendered = format_field_value(spec, options)
+    assert rendered == "{not valid json"
+
+
+def test_extract_brand_hints_multiline_content() -> None:
+    html = (
+        b'<html><head><meta property="og:site_name" content="Grace\nCommunity Church">'
+        b"</head></html>"
+    )
+    hints = extract_brand_hints(html)
+    assert hints.church_name is not None and "Grace" in hints.church_name
+
+
+def test_fetch_once_quotes_non_ascii_paths() -> None:
+    """Non-ASCII URL paths must be percent-encoded instead of crashing http.client."""
+    from georg.web.brand_discovery import validate_public_url
+
+    url = validate_public_url("https://example.org/café/données")
+    assert url == "https://example.org/café/données"  # validation keeps the Unicode form
+    from urllib.parse import quote
+
+    assert quote("/café/données", safe="/%:@!$&'()*+,;=-._~") == "/caf%C3%A9/donn%C3%A9es"

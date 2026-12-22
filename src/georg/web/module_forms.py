@@ -292,6 +292,8 @@ def format_field_value(spec: FieldSpec, options: Mapping[str, Any]) -> Any:
         return ""
     value = options.get(spec.name, spec.default)
     if spec.kind == "json":
+        if isinstance(value, str):
+            return value
         return json.dumps(value if value is not None else {}, indent=2)
     if spec.kind == "strings":
         if isinstance(value, list | tuple):
@@ -338,6 +340,29 @@ def parse_form_options(
         field_key = f"opt_{spec.name}"
         present = field_key in form
         raw = str(form.get(field_key, "")).strip()
+
+        # Inputs in provider-hidden rows are disabled and never submitted: that is a
+        # UI accommodation, not an intent to clear, so an existing value carries
+        # forward exactly like a read-only field's. The exception is a provider
+        # switch: storage connection settings from the old provider must not shadow
+        # the new one (a custom endpoint would otherwise make AWS setup impossible).
+        if not present and spec.name in existing:
+            provider_connection_fields = {
+                "endpoint_url",
+                "region",
+                "addressing_style",
+                "cloudfront_distribution_id",
+            }
+            provider_changed = (
+                spec.name in provider_connection_fields
+                and str(form.get("opt_provider", "")).strip()
+                != str(existing.get("provider", "")).strip()
+            )
+            if provider_changed:
+                options[spec.name] = None
+            else:
+                options[spec.name] = existing[spec.name]
+            continue
 
         if raw.startswith("dbsecret:"):
             field_errors[spec.name] = f"{spec.label} cannot contain a database secret reference."
