@@ -408,6 +408,7 @@ def test_parse_jsonl_text_only_full_metadata() -> None:
     line = (
         '{"date":"2010-05-02","title":"Text Only","preacher":"Rev. B",'
         '"series":"Easter","occasion":"Morning","scripture":["John 1:1","Psalm 23"],'
+        '"topics":["Resurrection","Hope"],'
         '"summary":"Summary","transcript_markdown":"First paragraph.\\n\\nSecond paragraph.",'
         '"published_at":"2010-05-02T15:00:00Z","feed_guid":"https://legacy.example.org/sermons/text-only/",'
         '"source_paths":["/sermons/text-only/"],"legacy_id":"legacy-1"}'
@@ -418,6 +419,7 @@ def test_parse_jsonl_text_only_full_metadata() -> None:
     row = rows[0]
     assert row.url is None and row.size is None and row.mime is None
     assert row.scripture == ("John 1:1", "Psalm 23")
+    assert row.topics == ("Resurrection", "Hope")
     assert row.transcript_markdown == "First paragraph.\n\nSecond paragraph."
     assert row.published_at is not None
     assert row.feed_guid == "https://legacy.example.org/sermons/text-only/"
@@ -434,6 +436,26 @@ def test_parse_jsonl_audio_fields_and_durations() -> None:
     assert rows[0].duration_ms == 3_723_000
     assert rows[0].size == 123
     assert rows[0].source_paths == ("/old/audio/",)
+
+
+def test_parse_jsonl_blank_title_is_allowed() -> None:
+    rows, errors = parse_jsonl_rows(
+        '{"date":"2011-01-02","title":"","occasion":"Epiphany","topics":"Light"}\n'
+    )
+    assert errors == []
+    assert rows[0].title is None
+    assert rows[0].occasion == "Epiphany"
+    assert rows[0].topics == ("Light",)
+
+
+def test_parse_jsonl_blank_same_day_rows_get_distinct_fallback_ids() -> None:
+    text = (
+        '{"date":"2011-01-02","title":"","occasion":"Morning"}\n'
+        '{"date":"2011-01-02","title":"","occasion":"Evening"}\n'
+    )
+    rows, errors = parse_jsonl_rows(text)
+    assert errors == []
+    assert rows[0].legacy_id != rows[1].legacy_id
 
 
 def test_parse_jsonl_deterministic_legacy_id_fallback() -> None:

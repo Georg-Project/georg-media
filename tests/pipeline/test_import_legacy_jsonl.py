@@ -11,7 +11,7 @@ from sqlalchemy import Engine
 from georg.core.config import GeorgConfig
 from georg.db.engine import session_factory
 from georg.modules.outputs.static_archive import output as output_module
-from georg.pipeline.service import import_legacy_jsonl
+from georg.pipeline.service import import_legacy_jsonl, import_legacy_sermons
 
 
 class FakeS3:
@@ -112,6 +112,7 @@ def test_import_legacy_jsonl_imports_audio_and_text_only_rows(
                     "title": "Audio sermon",
                     "url": "https://files.example.org/a.mp3",
                     "preacher": "Rev. A",
+                    "topics": ["Hope"],
                     "published_at": "2010-01-03T16:00:00Z",
                     "feed_guid": "https://legacy.example.org/audio-sermon/",
                     "source_paths": ["/sermons/audio-sermon/"],
@@ -146,6 +147,7 @@ def test_import_legacy_jsonl_imports_audio_and_text_only_rows(
     by_legacy = {state["legacy_id"]: state for state in states}
     assert by_legacy["audio-1"]["audio"]["size"] == 45678
     assert by_legacy["audio-1"]["audio"]["mime"] == "audio/mpeg"
+    assert by_legacy["audio-1"]["metadata"]["topics"] == ["Hope"]
     assert by_legacy["audio-1"]["first_published_at"] == "2010-01-03T16:00:00+00:00"
     assert by_legacy["text-1"]["audio"] is None
     assert by_legacy["text-1"]["transcript_markdown"] == "First paragraph.\n\nSecond paragraph."
@@ -185,3 +187,31 @@ def test_import_legacy_jsonl_rejects_malformed_row_before_writes(
             head_fn=fake_head,
         )
     assert archive_store.objects == {}
+
+
+def test_legacy_admin_reimport_preserves_topics_when_field_is_omitted(
+    engine: Engine, tmp_path: Path, archive_store: FakeS3
+) -> None:
+    base_item = {
+        "legacy_id": "audio-1",
+        "service_date": "2010-01-03",
+        "title": "Audio sermon",
+        "url": "https://files.example.org/a.mp3",
+        "size": 45678,
+        "mime": "audio/mpeg",
+    }
+    sessions = session_factory(engine)
+    import_legacy_sermons(
+        _config(tmp_path), sessions, "archive", [{**base_item, "topics": ["Hope"]}]
+    )
+    import_legacy_sermons(
+        _config(tmp_path), sessions, "archive", [{**base_item, "title": "Corrected title"}]
+    )
+    states = [
+        json.loads(raw)
+        for key, raw in archive_store.objects.items()
+        if key.startswith("_meta/publications/")
+    ]
+    assert len(states) == 1
+    assert states[0]["metadata"]["title"] == "Corrected title"
+    assert states[0]["metadata"]["topics"] == ["Hope"]

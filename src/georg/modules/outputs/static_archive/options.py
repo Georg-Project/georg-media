@@ -120,6 +120,13 @@ class StaticArchiveOptions(BaseModel):
     )
     allow_insecure_base_url: bool = False
     """Allow an http:// base_url (local testing only)."""
+    year_grouping: Literal["church", "calendar"] = Field(
+        default="church",
+        description=(
+            "Group the Years browse pages by the Church Year beginning on the First "
+            "Sunday in Advent, or by calendar year."
+        ),
+    )
 
     @field_validator("prefix")
     @classmethod

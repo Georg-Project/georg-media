@@ -65,9 +65,11 @@ MANAGED_KEY_PREFIXES = (
     "assets/",
     "sermons/",
     "preachers/",
-    "series/",
+    "series/",  # legacy generations are still inside the managed cleanup boundary
+    "occasions/",
     "years/",
     "scripture/",
+    "topics/",
     "search/",
     "connection-probe-",
 )

@@ -7,24 +7,84 @@ chunks selected by a stable hash of each term. The mutable short-TTL manifest at
 `search/index.json` maps shard names to chunk keys plus a `vocabulary` lookup from
 term to shard, so the client needs no SHA-256 implementation and old clients never
 mix generations. The client downloads only the manifest and the chunks for its query
-terms, intersects document ids locally, and ranks metadata matches above transcript
-matches. There is no server-side component and no external dependency.
+terms, intersects document ids locally, and orders matching sermons newest first.
+There is no server-side component and no external dependency.
 """
 
 import hashlib
 import json
 from typing import Any
 
-from georg.modules.outputs.static_archive.render import tokenize
+from georg.modules.outputs.static_archive.render import effective_occasion, tokenize
 
 FIELD_METADATA = 1
-"""Bit set on postings from title/preacher/series/scripture text."""
+"""Bit set on postings from title/preacher/occasion/scripture/topic text."""
 FIELD_TRANSCRIPT = 2
 """Bit set on postings from transcript/summary text."""
 
-SEARCH_JS = r"""/* Georg static archive client-side search (vanilla JS, no dependencies). */
+SEARCH_JS = r"""/* Georg static archive client-side search and deferred audio playback. */
 (function () {
   "use strict";
+
+  /* One shared audio element for every compact listing row. Its src is assigned
+     only after an explicit Play click, so listing pages download no audio bytes. */
+  var sharedAudio = null;
+  var currentButton = null;
+  function resetButton(button) {
+    if (!button) return;
+    button.classList.remove("playing");
+    button.textContent = "Play";
+    var base = button.getAttribute("data-base-label");
+    if (base) button.setAttribute("aria-label", base);
+  }
+  function player() {
+    if (!sharedAudio) {
+      sharedAudio = document.createElement("audio");
+      sharedAudio.preload = "none";
+      sharedAudio.addEventListener("ended", function () {
+        resetButton(currentButton);
+        currentButton = null;
+      });
+    }
+    return sharedAudio;
+  }
+  document.addEventListener("click", function (event) {
+    var target = event.target;
+    if (target && target.nodeType === 3) target = target.parentNode;
+    if (!target || !target.closest) return;
+    var button = target.closest(".play-button[data-audio-src]");
+    if (!button) return;
+    event.preventDefault();
+    var audio = player();
+    if (!button.getAttribute("data-base-label")) {
+      button.setAttribute("data-base-label", button.getAttribute("aria-label") || "Play sermon");
+    }
+    if (currentButton === button && !audio.paused) {
+      audio.pause();
+      resetButton(button);
+      currentButton = null;
+      return;
+    }
+    if (currentButton && currentButton !== button) {
+      audio.pause();
+      resetButton(currentButton);
+    }
+    var src = button.getAttribute("data-audio-src");
+    if (audio.getAttribute("src") !== src) audio.setAttribute("src", src);
+    currentButton = button;
+    button.classList.add("playing");
+    button.textContent = "Pause";
+    button.setAttribute(
+      "aria-label",
+      (button.getAttribute("data-base-label") || "Play sermon").replace(/^Play/, "Pause")
+    );
+    var played = audio.play();
+    if (played && played.catch) played.catch(function () {
+      resetButton(button);
+      currentButton = null;
+    });
+  });
+
   var input = document.getElementById("search-input");
   var results = document.getElementById("search-results");
   if (!input || !results) return;
@@ -51,6 +111,33 @@ SEARCH_JS = r"""/* Georg static archive client-side search (vanilla JS, no depen
       return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
     });
   }
+  function link(url, label) {
+    if (!url) return escapeHtml(label || "");
+    return '<a href="' + escapeHtml(url) + '">' + escapeHtml(label || "") + '</a>';
+  }
+  function renderEntry(doc) {
+    var title = doc.display_title || doc.title || doc.occasion || doc.service_date || "Sermon";
+    var details = [];
+    if (doc.service_date) details.push(link(doc.year_url, doc.service_date));
+    if (doc.preacher) details.push(link(doc.preacher_url, doc.preacher));
+    if (doc.occasion && doc.occasion !== title) details.push(link(doc.occasion_url, doc.occasion));
+    (doc.scripture_links || []).forEach(function (ref) {
+      details.push(link(ref.url, ref.label));
+    });
+    var play = doc.audio_url ?
+      '<button type="button" class="play-button" data-audio-src="' + escapeHtml(doc.audio_url) +
+      '" aria-label="Play ' + escapeHtml(title) + '">Play</button>' : "";
+    var teaser = doc.teaser ? '<p class="teaser">' + escapeHtml(doc.teaser) + '</p>' : "";
+    var topics = (doc.topic_links || []).map(function (topic) {
+      return '<a class="topic-chip" href="' + escapeHtml(topic.url) + '">' +
+        escapeHtml(topic.label) + '</a>';
+    }).join("");
+    return '<li class="sermon-entry"><div class="entry-main">' + play +
+      '<div class="entry-text"><h2 class="entry-title">' + link(doc.url, title) + '</h2>' +
+      (details.length ? '<p class="meta entry-meta">' + details.join(" · ") + '</p>' : "") +
+      teaser + (topics ? '<p class="topic-chips">' + topics + '</p>' : "") +
+      '</div></div></li>';
+  }
   var timer = null;
   function runSearch() {
     var query = terms(input.value);
@@ -68,22 +155,15 @@ SEARCH_JS = r"""/* Georg static archive client-side search (vanilla JS, no depen
       return Promise.all(Object.keys(chunkKeys).map(function (k) {
         return fetchJson(root + k);
       })).then(function (chunks) {
-        var scores = {};
         var missing = false;
         var common = null;
         query.forEach(function (t) {
           var seen = {};
           chunks.forEach(function (chunk) {
             if (!chunk || !chunk.postings || !chunk.postings[t]) return;
-            chunk.postings[t].forEach(function (p) {
-              if (seen[p[0]]) return;
-              seen[p[0]] = true;
-              var weight = (p[1] & 1) ? 10 : 1;
-              scores[p[0]] = (scores[p[0]] || 0) + weight;
-            });
+            chunk.postings[t].forEach(function (p) { seen[p[0]] = true; });
           });
           if (!Object.keys(seen).length) missing = true;
-          /* AND semantics: a sermon must match every query term. */
           if (common === null) {
             common = seen;
           } else {
@@ -93,22 +173,16 @@ SEARCH_JS = r"""/* Georg static archive client-side search (vanilla JS, no depen
           }
         });
         if (missing) { results.innerHTML = "<li>No results.</li>"; return; }
-        Object.keys(scores).forEach(function (doc) {
-          if (!common || !common[doc]) delete scores[doc];
-        });
         var docs = cat.sermons || [];
-        var rows = Object.keys(scores).map(Number).sort(function (a, b) {
-          return scores[b] - scores[a];
+        var rows = Object.keys(common || {}).map(Number).sort(function (a, b) {
+          var da = docs[a] || {}, db = docs[b] || {};
+          var dateA = da.service_date || "", dateB = db.service_date || "";
+          if (dateA !== dateB) return dateB.localeCompare(dateA);
+          return String(da.slug || "").localeCompare(String(db.slug || ""));
         }).slice(0, 20);
         if (!rows.length) { results.innerHTML = "<li>No results.</li>"; return; }
         results.innerHTML = rows.map(function (id) {
-          var doc = docs[id];
-          if (!doc) return "";
-          var meta = [doc.service_date, doc.preacher].filter(Boolean).join(" · ");
-          return '<li><a href="' + escapeHtml(doc.url) + '">' +
-            escapeHtml(doc.title || "Untitled sermon") + "</a>" +
-            (meta ? ' <span class="meta">' + escapeHtml(meta) + "</span>" : "") +
-            "</li>";
+          return docs[id] ? renderEntry(docs[id]) : "";
         }).join("");
       });
     });
@@ -122,7 +196,7 @@ SEARCH_JS = r"""/* Georg static archive client-side search (vanilla JS, no depen
 
 
 def search_js() -> bytes:
-    """The immutable client-side search script."""
+    """The immutable client-side search and deferred-audio script."""
     return SEARCH_JS.encode()
 
 
@@ -149,9 +223,9 @@ def build_chunks(
             for part in [
                 meta.get("title") or "",
                 meta.get("preacher") or "",
-                meta.get("series") or "",
-                meta.get("occasion") or "",
+                effective_occasion(meta) or "",
                 " ".join(meta.get("scripture") or []),
+                " ".join(meta.get("topics") or []),
             ]
         )
         transcript_text = " ".join(

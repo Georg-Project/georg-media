@@ -20,7 +20,7 @@ import urllib.error
 import urllib.request
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -32,7 +32,10 @@ from georg.core.config import OutputConfig, resolve_secret
 from georg.core.errors import ConfigError, ModuleError
 from georg.core.types import ArtifactRef, ExternalRef, PublicationRequest
 from georg.modules.outputs.static_archive import render, search
-from georg.modules.outputs.static_archive.importing import is_audio_key
+from georg.modules.outputs.static_archive.importing import (
+    deterministic_legacy_id,
+    is_audio_key,
+)
 from georg.modules.outputs.static_archive.options import StaticArchiveOptions
 from georg.modules.outputs.static_archive.storage import (
     Invalidator,
@@ -140,7 +143,7 @@ class ExternalSermonImport:
     legacy_id: str
     """Stable identifier of the legacy object, e.g. its bucket key or URL slug."""
     service_date: date
-    title: str
+    title: str | None = None
     url: str | None = None
     """Canonical public audio URL, captured immutably at import time."""
     size: int | None = None
@@ -149,6 +152,7 @@ class ExternalSermonImport:
     series: str | None = None
     occasion: str | None = None
     scripture: tuple[str, ...] = ()
+    topics: tuple[str, ...] = ()
     summary: str | None = None
     duration_ms: int | None = None
     key: str | None = None
@@ -165,24 +169,6 @@ class LegacyAudioObject:
     key: str
     size: int | None
     """Byte length from HEAD, or None when the object could not be probed."""
-
-
-def _allocate_group_slugs(
-    base_slugs: dict[str, str], by_label: dict[str, list[dict[str, Any]]]
-) -> tuple[dict[str, list[dict[str, Any]]], dict[str, str]]:
-    """Deterministic collision-free slugs for browse groups: distinct labels never share
-    a group even when they slugify identically; collisions gain a stable hash suffix."""
-    taken: set[str] = set()
-    groups: dict[str, list[dict[str, Any]]] = {}
-    labels: dict[str, str] = {}
-    for label in sorted(by_label):
-        slug = base_slugs[label]
-        if slug in taken:
-            slug = f"{slug}-{render.short_hash(label, 6)}"
-        taken.add(slug)
-        groups[slug] = by_label[label]
-        labels[slug] = label
-    return groups, labels
 
 
 class StaticArchiveOutput:
@@ -281,7 +267,7 @@ class StaticArchiveOutput:
                 log.warning("%s: skipping corrupt state object %r", self.name, key)
                 continue
             if isinstance(state, dict) and state.get("schema") in READABLE_STATE_SCHEMAS:
-                states.append(state)
+                states.append(render.normalize_state(state))
         return states
 
     def find_existing(self, publication_key: str) -> ExternalRef | None:
@@ -314,8 +300,17 @@ class StaticArchiveOutput:
         return data
 
     def _allocate_slug(self, request: PublicationRequest, states: list[dict[str, Any]]) -> str:
-        title = request.metadata.title or "sermon"
-        base = f"{request.service_date.isoformat()}-{render.slugify(title, max_length=40)}"
+        metadata = render.normalized_metadata(
+            {
+                "title": request.metadata.title,
+                "occasion": request.metadata.occasion,
+                "series": request.metadata.series,
+            }
+        )
+        title = (
+            metadata.get("title") or metadata.get("occasion") or metadata.get("series") or "sermon"
+        )
+        base = f"{request.service_date.isoformat()}-{render.slugify(str(title), max_length=40)}"
         taken = {
             s.get("slug") for s in states if s.get("publication_key") != request.publication_key
         }
@@ -366,13 +361,16 @@ class StaticArchiveOutput:
             "slug": slug,
             "canonical_path": canonical_path,
             "service_date": (meta.service_date or request.service_date).isoformat(),
-            "metadata": {
-                "title": merged.get("title"),
-                "preacher": merged.get("preacher"),
-                "series": merged.get("series"),
-                "occasion": merged.get("occasion"),
-                "scripture": list(merged.get("scripture") or ()),
-            },
+            "metadata": render.normalized_metadata(
+                {
+                    "title": merged.get("title"),
+                    "preacher": merged.get("preacher"),
+                    "series": merged.get("series"),
+                    "occasion": merged.get("occasion"),
+                    "scripture": list(merged.get("scripture") or ()),
+                    "topics": list(merged.get("topics") or ()),
+                }
+            ),
             "summary": merged.get("summary"),
             "transcript_markdown": merged.get("transcript_markdown"),
             "audio": {
@@ -405,12 +403,21 @@ class StaticArchiveOutput:
     ) -> dict[str, Any]:
         """Current public fields, with reviewer-skipped fields kept from the prior state."""
         meta = request.metadata
+        extra_topics = meta.extra.get("topics") or ()
+        topics: tuple[str, ...]
+        if isinstance(extra_topics, str):
+            topics = (extra_topics,)
+        elif isinstance(extra_topics, (list, tuple)):
+            topics = tuple(str(topic) for topic in extra_topics)
+        else:
+            topics = ()
         current: dict[str, Any] = {
             "title": meta.title,
             "preacher": meta.preacher,
             "series": meta.series,
             "occasion": meta.occasion,
             "scripture": tuple(meta.scripture),
+            "topics": topics,
             "summary": meta.summary,
             "transcript_markdown": request.transcript_markdown,
         }
@@ -423,13 +430,14 @@ class StaticArchiveOutput:
             "series": old_meta.get("series"),
             "occasion": old_meta.get("occasion"),
             "scripture": tuple(old_meta.get("scripture") or ()),
+            "topics": tuple(old_meta.get("topics") or ()),
             "summary": prior.get("summary"),
             "transcript_markdown": prior.get("transcript_markdown"),
         }
         for field in request.skip:
             if field in current:
                 current[field] = old.get(field)
-        return current
+        return render.normalized_metadata(current)
 
     # ----- external audio import (ADR 0007 §3) ------------------------------
 
@@ -486,6 +494,32 @@ class StaticArchiveOutput:
         target = render.slugify(self.name, max_length=40)
         return f"georg:{church}:legacy-import:{legacy_id}:{target}"
 
+    def _external_import_prior(
+        self, item: ExternalSermonImport, publication_key: str, states: list[dict[str, Any]]
+    ) -> tuple[str, dict[str, Any] | None]:
+        """Exact prior state, or the unique already-imported state for the same audio URL."""
+        prior = self._read_state(publication_key)
+        generated_id = deterministic_legacy_id(item.service_date, item.title, item.url)
+        if prior is not None or item.url is None or item.legacy_id != generated_id:
+            return publication_key, prior
+        url_digest = hashlib.sha256(item.url.encode()).hexdigest()[:10]
+        matches = []
+        for state in states:
+            audio = state.get("audio") or {}
+            legacy_id = str(state.get("legacy_id") or "")
+            if (
+                state.get("schema") == STATE_SCHEMA_EXTERNAL
+                and audio.get("external")
+                and audio.get("url") == item.url
+                and legacy_id.endswith(f"-{url_digest}")
+            ):
+                matches.append(state)
+        unique_matches = {str(match.get("publication_key") or ""): match for match in matches}
+        if len(unique_matches) != 1:
+            return publication_key, None
+        matched = next(iter(unique_matches.values()))
+        return str(matched["publication_key"]), matched
+
     def _external_import_location(
         self,
         item: ExternalSermonImport,
@@ -501,7 +535,16 @@ class StaticArchiveOutput:
             for state in (*states, *planned)
             if state.get("publication_key") != publication_key
         }
-        base = f"{item.service_date.isoformat()}-{render.slugify(item.title, 40)}"
+        normalized = render.normalized_metadata(
+            {"title": item.title, "occasion": item.occasion, "series": item.series}
+        )
+        title_basis = (
+            normalized.get("title")
+            or normalized.get("occasion")
+            or normalized.get("series")
+            or "sermon"
+        )
+        base = f"{item.service_date.isoformat()}-{render.slugify(str(title_basis), 40)}"
         slug = base
         if slug in taken:
             slug = f"{base}-{render.short_hash(publication_key, 6)}"
@@ -518,19 +561,24 @@ class StaticArchiveOutput:
         planned: list[dict[str, Any]] = []
         targets: dict[str, str] = {}
         for item in sorted(items, key=lambda i: (i.service_date.isoformat(), i.legacy_id)):
-            publication_key = self.import_publication_key(item.legacy_id)
-            prior = self._read_state(publication_key)
+            input_publication_key = self.import_publication_key(item.legacy_id)
+            publication_key, prior = self._external_import_prior(
+                item, input_publication_key, [*states, *planned]
+            )
             slug, canonical_path = self._external_import_location(
                 item, publication_key, prior, states, planned
             )
             planned.append(
                 {
+                    "schema": STATE_SCHEMA_EXTERNAL,
                     "publication_key": publication_key,
+                    "legacy_id": item.legacy_id,
                     "slug": slug,
                     "canonical_path": canonical_path,
+                    "audio": {"external": True, "url": item.url} if item.url else None,
                 }
             )
-            targets[publication_key] = render.sermon_url(self.options, canonical_path)
+            targets[input_publication_key] = render.sermon_url(self.options, canonical_path)
         return targets
 
     def import_external_sermons(self, items: list[ExternalSermonImport]) -> list[ExternalRef]:
@@ -549,7 +597,7 @@ class StaticArchiveOutput:
         written: list[dict[str, Any]] = []
         for item in sorted(items, key=lambda i: (i.service_date.isoformat(), i.legacy_id)):
             publication_key = self.import_publication_key(item.legacy_id)
-            prior = self._read_state(publication_key)
+            publication_key, prior = self._external_import_prior(item, publication_key, states)
             slug, canonical_path = self._external_import_location(
                 item, publication_key, prior, states, written
             )
@@ -575,19 +623,22 @@ class StaticArchiveOutput:
                 "schema": STATE_SCHEMA_EXTERNAL,
                 "state": "published",
                 "publication_key": publication_key,
-                "legacy_id": item.legacy_id,
+                "legacy_id": str((prior or {}).get("legacy_id") or item.legacy_id),
                 "slug": slug,
                 "canonical_path": canonical_path,
                 "service_date": item.service_date.isoformat(),
-                "metadata": {
-                    "title": item.title,
-                    "preacher": item.preacher,
-                    "series": item.series,
-                    "occasion": item.occasion
-                    if item.occasion is not None
-                    else ((prior or {}).get("metadata") or {}).get("occasion"),
-                    "scripture": list(item.scripture),
-                },
+                "metadata": render.normalized_metadata(
+                    {
+                        "title": item.title,
+                        "preacher": item.preacher,
+                        "series": item.series,
+                        "occasion": item.occasion
+                        if item.occasion is not None
+                        else ((prior or {}).get("metadata") or {}).get("occasion"),
+                        "scripture": list(item.scripture),
+                        "topics": list(item.topics),
+                    }
+                ),
                 "summary": item.summary,
                 "transcript_markdown": item.transcript_markdown
                 if item.transcript_markdown is not None
@@ -690,6 +741,8 @@ class StaticArchiveOutput:
                     "title": meta.get("title"),
                     "preacher": meta.get("preacher"),
                     "series": meta.get("series"),
+                    "occasion": meta.get("occasion"),
+                    "topics": list(meta.get("topics") or ()),
                     "scripture": "; ".join(meta.get("scripture") or ()) or None,
                     "summary": state.get("summary"),
                     "page_url": render.sermon_url(self.options, str(state.get("canonical_path")))
@@ -749,14 +802,16 @@ class StaticArchiveOutput:
 
     def _generation(self, states: list[dict[str, Any]]) -> dict[str, Generated]:
         """The complete proposed object set, prefix-relative, minus audio."""
-        branding, objects = self._branding()
-        published = [s for s in states if s.get("state") == "published"]
+        base_branding, objects = self._branding()
+        published = [render.normalize_state(s) for s in states if s.get("state") == "published"]
         withdrawn = [s for s in states if s.get("state") == "withdrawn"]
+        browse = render.build_browse_data(published, self.options)
+        branding = replace(base_branding, show_topics=browse.context.show_topics)
 
         for state in sorted(published, key=lambda s: s.get("slug") or ""):
             path = state["canonical_path"] + "index.html"
             objects[path] = Generated(
-                render.sermon_page(self.options, branding, state),
+                render.sermon_page(self.options, branding, state, browse.context),
                 CONTENT_TYPES[".html"],
                 immutable=False,
             )
@@ -769,94 +824,45 @@ class StaticArchiveOutput:
             )
 
         objects["index.html"] = Generated(
-            render.home_page(self.options, branding, published),
+            render.home_page(self.options, branding, published, browse.context),
             CONTENT_TYPES[".html"],
             immutable=False,
         )
 
-        # Browse pages: preachers, series, years, scripture.
-        for kind, field in (("preachers", "preacher"), ("series", "series")):
-            by_label: dict[str, list[dict[str, Any]]] = {}
-            for state in published:
-                value = (state.get("metadata") or {}).get(field)
-                if value:
-                    by_label.setdefault(str(value), []).append(state)
-            groups, labels = _allocate_group_slugs(
-                {label: render.slugify(label) for label in sorted(by_label)}, by_label
-            )
+        axes = (
+            ("preachers", browse.preachers, "Preachers"),
+            ("occasions", browse.occasions, "Occasions"),
+            ("years", browse.years, "Years"),
+            ("scripture", browse.scripture, "Scripture"),
+            ("topics", browse.topics, "Topics"),
+        )
+        for kind, axis, heading in axes:
             objects[f"{kind}/index.html"] = Generated(
                 render.browse_index_page(
-                    self.options, branding, kind=kind, groups=groups, labels=labels, depth=1
+                    self.options,
+                    branding,
+                    kind=kind,
+                    groups=axis.groups,
+                    labels=axis.labels,
+                    depth=1,
+                    heading=heading,
+                    ordered_keys=axis.ordered_keys,
                 ),
                 CONTENT_TYPES[".html"],
                 immutable=False,
             )
-            for key in sorted(groups):
+            for key in sorted(axis.groups):
                 objects[f"{kind}/{key}/index.html"] = Generated(
                     render.browse_group_page(
-                        self.options, branding, title=labels[key], states=groups[key]
+                        self.options,
+                        branding,
+                        title=axis.labels[key],
+                        states=axis.groups[key],
+                        context=browse.context,
                     ),
                     CONTENT_TYPES[".html"],
                     immutable=False,
                 )
-
-        year_groups: dict[str, list[dict[str, Any]]] = {}
-        for state in published:
-            day = state.get("service_date") or ""
-            if len(day) >= 4:
-                year_groups.setdefault(day[:4], []).append(state)
-        year_labels = {year: year for year in year_groups}
-        objects["years/index.html"] = Generated(
-            render.browse_index_page(
-                self.options,
-                branding,
-                kind="years",
-                groups=year_groups,
-                labels=year_labels,
-                depth=1,
-            ),
-            CONTENT_TYPES[".html"],
-            immutable=False,
-        )
-        for year in sorted(year_groups):
-            objects[f"years/{year}/index.html"] = Generated(
-                render.year_page(self.options, branding, year=year, states=year_groups[year]),
-                CONTENT_TYPES[".html"],
-                immutable=False,
-            )
-
-        scripture_by_label: dict[str, list[dict[str, Any]]] = {}
-        for state in published:
-            for ref in (state.get("metadata") or {}).get("scripture") or ():
-                normalized = render.normalize_scripture(str(ref))
-                scripture_by_label.setdefault(normalized, []).append(state)
-        scripture_groups, scripture_labels = _allocate_group_slugs(
-            {label: render.scripture_key(label) for label in sorted(scripture_by_label)},
-            scripture_by_label,
-        )
-        objects["scripture/index.html"] = Generated(
-            render.browse_index_page(
-                self.options,
-                branding,
-                kind="scripture",
-                groups=scripture_groups,
-                labels=scripture_labels,
-                depth=1,
-            ),
-            CONTENT_TYPES[".html"],
-            immutable=False,
-        )
-        for key in sorted(scripture_groups):
-            objects[f"scripture/{key}/index.html"] = Generated(
-                render.browse_group_page(
-                    self.options,
-                    branding,
-                    title=scripture_labels[key],
-                    states=scripture_groups[key],
-                ),
-                CONTENT_TYPES[".html"],
-                immutable=False,
-            )
 
         # Search: immutable chunks + mutable manifest and page.
         chunks, vocabulary = search.build_chunks(published)
@@ -876,7 +882,7 @@ class StaticArchiveOutput:
         )
 
         objects["catalog.json"] = Generated(
-            render.catalog_json(self.options, published),
+            render.catalog_json(self.options, published, browse.context),
             CONTENT_TYPES[".json"],
             immutable=False,
         )
@@ -1049,7 +1055,9 @@ class StaticArchiveOutput:
         def order(rel: str) -> int:
             if rel.startswith("sermons/"):
                 return 0
-            if rel.startswith(("preachers/", "series/", "years/", "scripture/")):
+            if rel.startswith(
+                ("preachers/", "series/", "occasions/", "years/", "scripture/", "topics/")
+            ):
                 return 1
             return 2
 
