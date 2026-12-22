@@ -5,7 +5,7 @@ import copy
 import logging
 import mimetypes
 import shutil
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -21,7 +21,7 @@ from georg.core.contracts import (
     MediaInputSource,
     OutputTarget,
 )
-from georg.core.errors import ModuleError, PublicationConflictError
+from georg.core.errors import ConfigError, ModuleError, PublicationConflictError
 from georg.core.types import (
     ArtifactRef,
     ExternalRef,
@@ -61,6 +61,7 @@ from georg.storage.local import LocalStore
 if TYPE_CHECKING:
     from georg.modules.outputs.static_archive.importing import HttpHead
     from georg.modules.outputs.static_archive.output import StaticArchiveOutput
+    from georg.pipeline.topics import TopicBackfillResult, TopicChatClient
 
 log = logging.getLogger(__name__)
 
@@ -1007,6 +1008,53 @@ def import_legacy_jsonl(
         archive_base=output.options.base,
         target_urls=target_urls,
         source_paths={row.legacy_id: row.source_paths for row in rows},
+    )
+
+
+def backfill_archive_topics(
+    config: GeorgConfig,
+    sessions: sessionmaker[Session],
+    output_name: str,
+    *,
+    api_key: str | None = None,
+    model: str = "gpt-4o-mini",
+    base_url: str = "https://api.openai.com/v1",
+    taxonomy: Sequence[str] | None = None,
+    limit: int | None = None,
+    force: bool = False,
+    dry_run: bool = False,
+    no_rebuild: bool = False,
+    concurrency: int = 1,
+    chat_client: "TopicChatClient | None" = None,
+    progress: Callable[[str], None] | None = None,
+) -> "TopicBackfillResult":
+    """Backfill curated topics in one static archive's published sermon states."""
+    from georg.llm.chat import ChatClient
+    from georg.pipeline.topics import (
+        DEFAULT_TOPIC_TAXONOMY,
+        TopicClassifier,
+        backfill_static_archive_topics,
+    )
+
+    output = _build_static_archive_output(config, sessions, output_name)
+    if chat_client is None:
+        if not api_key:
+            raise ConfigError("an LLM API key is required for topic backfill")
+        chat_client = ChatClient(base_url=base_url, api_key=api_key, provider="topic-backfill")
+    classifier = TopicClassifier(
+        chat_client,
+        model=model,
+        taxonomy=taxonomy or DEFAULT_TOPIC_TAXONOMY,
+    )
+    return backfill_static_archive_topics(
+        output,
+        classifier,
+        limit=limit,
+        force=force,
+        dry_run=dry_run,
+        no_rebuild=no_rebuild,
+        concurrency=concurrency,
+        progress=progress,
     )
 
 

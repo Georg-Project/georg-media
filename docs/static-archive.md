@@ -349,6 +349,45 @@ root, and `--legacy-feed-path` maps one legacy feed path to `{base_url}/feed.xml
 The CSV is only a mapping; configure the actual permanent redirects in the legacy
 site's web server or CDN.
 
+### Backfilling curated topics with an LLM
+
+Imported and previously published sermons can be tagged for the archive's **Topics**
+browse pages and search index with the offline-resumable command:
+
+```sh
+OPENAI_API_KEY=... georg backfill-topics --output archive --config /etc/georg/georg.toml
+```
+
+The command scans the output's stored sermon state objects (`_meta/sermons/*.json`,
+with legacy `_meta/publications/*.json` archives read for migration compatibility) and
+sends each untagged sermon's title, occasion, scripture, summary, and at most the first
+6,000 transcript characters to an OpenAI-compatible chat endpoint. The model must choose
+one to four labels from Georg's closed curated taxonomy; invented labels are discarded
+and a response with no valid taxonomy label is counted as that sermon's failure rather
+than written. Each successful state-object update is written immediately,
+so stopping or interrupting a large run leaves completed sermons tagged and re-running
+the command resumes after them. When at least one sermon is newly tagged, the archive is
+rebuilt once at the end so topic pages, listings, and `search-index.json` are updated.
+
+Useful options:
+
+- `--model` and `--base-url` select the chat model and OpenAI-compatible endpoint
+  (defaults: `gpt-4o-mini` and `https://api.openai.com/v1`).
+- `--api-key-env` names the environment variable containing the API key (default
+  `OPENAI_API_KEY`). The key is never written to the archive or configuration.
+- `--taxonomy-file` replaces the built-in taxonomy with either a newline-separated
+  file or a JSON list of strings. Matching is case-insensitive, but stored topics use
+  the file's canonical spelling.
+- `--limit N` classifies at most `N` eligible sermons, useful for a small first batch.
+- `--force` reclassifies sermons that already have topics.
+- `--dry-run` reports what would be tagged without writing states or rebuilding.
+- `--no-rebuild` writes state updates without regenerating the public archive.
+- `--concurrency N` runs up to `N` classification requests in parallel (default 4).
+
+The final summary reports scanned, already-tagged, empty, tagged, failed, and rebuilt
+counts. Sermons with neither transcript nor summary text are skipped. Individual LLM or
+malformed-response failures do not stop the batch; fix the cause and re-run the command.
+
 ### Exporting WordPress ChurchThemes sermons
 
 `contrib/export_wp_ctc_sermons.php` is a generic, read-only PHP CLI exporter for

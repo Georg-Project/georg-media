@@ -300,6 +300,56 @@ def _import_legacy(args: argparse.Namespace) -> int:
     return 0
 
 
+def _backfill_topics(args: argparse.Namespace) -> int:
+    from georg.core.errors import ConfigError
+    from georg.db.engine import session_factory
+    from georg.pipeline.service import backfill_archive_topics
+    from georg.pipeline.topics import DEFAULT_TOPIC_TAXONOMY, load_taxonomy
+
+    config, engine = _open(args)
+    config = _with_saved_settings(config, engine)
+    if args.taxonomy_file is not None:
+        taxonomy = load_taxonomy(args.taxonomy_file)
+    else:
+        taxonomy = DEFAULT_TOPIC_TAXONOMY
+    if args.limit is not None and args.limit < 1:
+        raise ConfigError("--limit must be positive")
+    if args.concurrency < 1:
+        raise ConfigError("--concurrency must be at least 1")
+    api_key = os.environ.get(args.api_key_env)
+    if not api_key:
+        raise ConfigError(f"environment variable {args.api_key_env} is not set")
+    result = backfill_archive_topics(
+        config,
+        session_factory(engine),
+        args.output,
+        api_key=api_key,
+        model=args.model,
+        base_url=args.base_url,
+        taxonomy=taxonomy,
+        limit=args.limit,
+        force=args.force,
+        dry_run=args.dry_run,
+        no_rebuild=args.no_rebuild,
+        concurrency=args.concurrency,
+        progress=print,
+    )
+    print(
+        "summary: "
+        f"scanned={result.scanned} "
+        f"skipped_already_tagged={result.skipped_already_tagged} "
+        f"skipped_empty={result.skipped_empty} "
+        f"tagged={result.tagged} "
+        f"failed={result.failed} "
+        f"rebuilt={'yes' if result.rebuilt else 'no'}"
+    )
+    if result.failures:
+        print("failures:", file=sys.stderr)
+        for failure in result.failures:
+            print(f"  {failure}", file=sys.stderr)
+    return 1 if result.failed else 0
+
+
 def _cleanup(args: argparse.Namespace) -> int:
     from georg.core.config import RetentionConfig
     from georg.db.engine import session_factory
@@ -1013,6 +1063,48 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run", action="store_true", help="validate without writing archive storage"
     )
     import_legacy.set_defaults(handler=_import_legacy)
+
+    backfill_topics = commands.add_parser(
+        "backfill-topics",
+        help="tag static-archive sermons with curated LLM topics",
+        description="Classify eligible sermons already published in one static_archive "
+        "output into a closed curated topic taxonomy. Each state object is updated as "
+        "soon as it is classified, so interrupted runs resume cleanly. See "
+        "docs/static-archive.md.",
+    )
+    backfill_topics.add_argument("--output", required=True, help="static_archive output name")
+    backfill_topics.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    backfill_topics.add_argument("--model", default="gpt-4o-mini")
+    backfill_topics.add_argument("--base-url", default="https://api.openai.com/v1")
+    backfill_topics.add_argument(
+        "--api-key-env",
+        default="OPENAI_API_KEY",
+        help="environment variable containing the API key (default: OPENAI_API_KEY)",
+    )
+    backfill_topics.add_argument(
+        "--taxonomy-file",
+        type=Path,
+        help="newline-separated or JSON-list replacement for the curated taxonomy",
+    )
+    backfill_topics.add_argument(
+        "--limit", type=int, help="maximum number of eligible sermons to classify"
+    )
+    backfill_topics.add_argument(
+        "--force", action="store_true", help="reclassify sermons that already have topics"
+    )
+    backfill_topics.add_argument(
+        "--dry-run", action="store_true", help="classify and report without writing or rebuilding"
+    )
+    backfill_topics.add_argument(
+        "--no-rebuild", action="store_true", help="write topics without rebuilding the archive"
+    )
+    backfill_topics.add_argument(
+        "--concurrency",
+        type=int,
+        default=4,
+        help="parallel classification requests (default: 4)",
+    )
+    backfill_topics.set_defaults(handler=_backfill_topics)
 
     work = commands.add_parser("worker", help="run queued jobs")
     work.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
