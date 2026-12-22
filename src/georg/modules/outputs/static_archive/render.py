@@ -560,7 +560,7 @@ def page_shell(
     if options.church_url and safe_href(options.church_url):
         church_link = (
             f'<a class="church-link" href="{esc(options.church_url)}">'
-            f"Back to {esc(options.church_name)}</a>"
+            f"← Back to {esc(options.church_name)}</a>"
         )
     favicon = ""
     if branding.favicon_key:
@@ -581,6 +581,9 @@ def page_shell(
         f'<a href="{root}search/index.html">Search</a>'
         f"</nav>"
     )
+    header_branding = ""
+    if logo or church_link:
+        header_branding = f'<div class="header-branding">{logo}{church_link}</div>'
     script = ""
     if branding.search_js_key:
         script = f'<script src="{root}{esc(branding.search_js_key)}" defer></script>'
@@ -596,9 +599,7 @@ def page_shell(
 </head>
 <body>
 <header class="site-header">
-<div class="branding">{logo}<div><strong>{esc(options.archive_title)}</strong><br>
-<span class="meta">{esc(options.church_name)}</span></div></div>
-{church_link}
+{header_branding}
 {nav}
 </header>
 <main>

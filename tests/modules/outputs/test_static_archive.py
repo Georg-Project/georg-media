@@ -1840,6 +1840,36 @@ def test_preacher_title_merging_and_index_sorting(tmp_path: Path) -> None:
     assert group.count('<li class="sermon-entry">') == 2
 
 
+def test_header_centers_optional_logo_back_link_and_nav(tmp_path: Path) -> None:
+    logo = tmp_path / "logo.png"
+    logo.write_bytes(b"\x89PNG\r\n\x1a\nfake logo")
+    store = FakeS3()
+    output = make_output(
+        store,
+        logo_path=str(logo),
+        church_url="https://church.example.org",
+    )
+    output.publish(make_request(tmp_path))
+    home = store.objects["index.html"].decode()
+    assert '<div class="header-branding">' in home
+    assert "<strong>Sermon Archive</strong>" not in home
+    assert '<span class="meta">Example Church</span>' not in home
+    assert "← Back to Example Church" in home
+    assert home.index('class="logo"') < home.index("← Back to Example Church")
+    assert home.index("← Back to Example Church") < home.index('class="site-nav"')
+    theme_key = next(
+        key for key in store.objects if key.startswith("assets/theme/") and key.endswith(".css")
+    )
+    theme = store.objects[theme_key].decode()
+    assert "justify-content: center;" in theme
+    assert "flex-direction: column;" in theme
+
+    plain_store = FakeS3()
+    make_output(plain_store).publish(make_request(tmp_path))
+    plain_home = plain_store.objects["index.html"].decode()
+    assert '<div class="header-branding">' not in plain_home
+
+
 def test_dense_home_listing_links_metadata_and_defers_audio(tmp_path: Path) -> None:
     store = FakeS3()
     output = make_output(store)
