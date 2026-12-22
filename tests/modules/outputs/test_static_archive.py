@@ -1531,6 +1531,13 @@ def test_preview_and_import_coalesce_generated_url_variants_in_one_batch(
     second = import_item(legacy_id=untitled_id, title=None)
     targets = output.preview_external_import_targets([first, second])
     assert len(set(targets.values())) == 1
+
+    existing_store = FakeS3()
+    existing_output = make_output(existing_store)
+    existing_output.import_external_sermons([first])
+    existing_targets = existing_output.preview_external_import_targets([first, second])
+    assert len(set(existing_targets.values())) == 1
+
     output.import_external_sermons([first, second])
     states = state_objects(store)
     assert len(states) == 1

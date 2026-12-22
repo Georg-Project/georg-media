@@ -514,9 +514,10 @@ class StaticArchiveOutput:
                 and legacy_id.endswith(f"-{url_digest}")
             ):
                 matches.append(state)
-        if len(matches) != 1:
+        unique_matches = {str(match.get("publication_key") or ""): match for match in matches}
+        if len(unique_matches) != 1:
             return publication_key, None
-        matched = matches[0]
+        matched = next(iter(unique_matches.values()))
         return str(matched["publication_key"]), matched
 
     def _external_import_location(
