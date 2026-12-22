@@ -8,13 +8,14 @@ resolving to public IPs, no redirects to private hosts, a short timeout, and a
 small body cap. All network access is injectable so tests run fully offline.
 """
 
+import http.client
 import ipaddress
 import re
 import socket
 from dataclasses import dataclass, field
 from html import unescape
 from typing import Protocol
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 MAX_BODY_BYTES = 512 * 1024
 FETCH_TIMEOUT = 5.0
@@ -83,57 +84,103 @@ def validate_public_url(url: str) -> str:
     return url
 
 
-def _host_is_public(hostname: str) -> bool:
+def _connect_validated(host: str, port: int, timeout: float) -> socket.socket:
+    """Connect to `host` using only public IPs: private/loopback/link-local answers are
+    never even attempted, so DNS answers mixing public and private records cannot steer
+    the connection onto an internal service."""
     try:
-        infos = socket.getaddrinfo(hostname, None)
-    except OSError:
-        return False
-    return any(_is_public_ip(str(info[4][0])) for info in infos)
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise BrandFetchError("The website address does not resolve.") from exc
+    last_error: OSError | None = None
+    attempted = False
+    for family, stype, proto, _canon, sockaddr in infos:
+        if not _is_public_ip(str(sockaddr[0])):
+            continue
+        attempted = True
+        sock = socket.socket(family, stype, proto)
+        sock.settimeout(timeout)
+        try:
+            sock.connect(sockaddr)
+            return sock
+        except OSError as exc:
+            last_error = exc
+            sock.close()
+    if not attempted:
+        raise BrandFetchError("The website address does not resolve to a public host.")
+    raise BrandFetchError("Could not reach the website.") from last_error
+
+
+class _ValidatedHTTPConnection(http.client.HTTPConnection):
+    def connect(self) -> None:
+        self.sock = _connect_validated(self.host, self.port, self.timeout)
+
+
+class _ValidatedHTTPSConnection(http.client.HTTPSConnection):
+    def connect(self) -> None:
+        raw = _connect_validated(self.host, self.port, self.timeout)
+        self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
+
+
+def _fetch_once(url: str) -> tuple[int, dict[str, str], bytes]:
+    """One validated HTTP GET; the body is capped at MAX_BODY_BYTES as it is read."""
+    parts = urlsplit(url)
+    host = parts.hostname
+    assert host is not None
+    port = parts.port or (443 if parts.scheme == "https" else 80)
+    cls = _ValidatedHTTPSConnection if parts.scheme == "https" else _ValidatedHTTPConnection
+    conn = cls(host, port, timeout=FETCH_TIMEOUT)
+    path = parts.path or "/"
+    if parts.query:
+        path += "?" + parts.query
+    try:
+        conn.request(
+            "GET",
+            path,
+            headers={
+                "Host": host if parts.port is None else f"{host}:{port}",
+                "User-Agent": "GeorgBrandDiscovery/1.0",
+                "Accept": "text/html",
+                "Connection": "close",
+            },
+        )
+        response = conn.getresponse()
+        headers = {k.lower(): v for k, v in response.getheaders()}
+        body = response.read(MAX_BODY_BYTES + 1)[:MAX_BODY_BYTES]
+        return response.status, headers, body
+    except (OSError, http.client.HTTPException) as exc:
+        raise BrandFetchError("Could not reach the website.") from exc
+    finally:
+        conn.close()
 
 
 def default_fetcher(url: str) -> bytes:
-    """SSRF-aware fetch: public hosts only, no redirects to private hosts, short
-    timeout, and a hard cap on the body size actually read."""
-    import httpx
-
-    parts = urlsplit(url)
-    assert parts.hostname is not None
-    if not _host_is_public(parts.hostname):
-        raise BrandFetchError("The website address does not resolve to a public host.")
-
-    with httpx.Client(
-        timeout=FETCH_TIMEOUT,
-        follow_redirects=False,
-        headers={"User-Agent": "GeorgBrandDiscovery/1.0"},
-    ) as client:
-        current = url
-        for _ in range(5):
-            try:
-                response = client.get(current)
-            except httpx.HTTPError as exc:
-                raise BrandFetchError("Could not reach the website.") from exc
-            if response.is_redirect:
-                location = response.headers.get("location", "")
-                if not location:
-                    raise BrandFetchError("The website redirected nowhere usable.")
-                redirected = validate_public_url(str(response.url.join(location)))
-                redir_host = urlsplit(redirected).hostname
-                if redir_host is None or not _host_is_public(redir_host):
-                    raise BrandFetchError("The website redirects to a private address.")
-                current = redirected
-                continue
-            if response.status_code != 200:
-                raise BrandFetchError(f"The website answered with status {response.status_code}.")
-            chunks: list[bytes] = []
-            total = 0
-            for chunk in response.iter_bytes(16384):
-                total += len(chunk)
-                if total > MAX_BODY_BYTES:
-                    chunks.append(chunk[: len(chunk) - (total - MAX_BODY_BYTES)])
-                    break
-                chunks.append(chunk)
-            return b"".join(chunks)
-        raise BrandFetchError("The website redirected too many times.")
+    """SSRF-aware fetch: connects only to validated public IPs, re-validates every
+    redirect target, uses a short timeout, and caps the body actually read."""
+    current = url
+    for _ in range(5):
+        parts = urlsplit(current)
+        host = parts.hostname
+        if host is None:
+            raise BrandFetchError("That is not a valid URL.")
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            pass
+        else:
+            if not _is_public_ip(host):
+                raise BrandFetchError("That address is not a public website.")
+        status, headers, body = _fetch_once(current)
+        if status in (301, 302, 303, 307, 308):
+            location = headers.get("location", "")
+            if not location:
+                raise BrandFetchError("The website redirected nowhere usable.")
+            current = validate_public_url(urljoin(current, location))
+            continue
+        if status != 200:
+            raise BrandFetchError(f"The website answered with status {status}.")
+        return body
+    raise BrandFetchError("The website redirected too many times.")
 
 
 def _first_meta(html: str, *, prop: str | None = None, name: str | None = None) -> str | None:
