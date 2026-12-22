@@ -108,6 +108,11 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
     var matched = bookMatch(text);
     return !!(matched && (!matched[1] || /^[0-9]/.test(matched[1])));
   }
+  function isWholeBookQuery(text) {
+    return Object.prototype.hasOwnProperty.call(
+      BOOK_NUMBERS, compactScripture(String(text).trim())
+    );
+  }
   function splitReferenceText(text) {
     var references = [];
     String(text).split(";").forEach(function (semicolonPart) {
@@ -311,7 +316,8 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
         });
         var combined = {};
         scriptureIds.forEach(function (id) { combined[id] = true; });
-        if (!missing) {
+        var includeKeywords = !scriptureQuery.length || isWholeBookQuery(input.value);
+        if (!missing && includeKeywords) {
           Object.keys(common || {}).forEach(function (id) { combined[id] = true; });
         }
         var rows = newestFirst(Object.keys(combined).map(Number), docs);

@@ -2288,6 +2288,20 @@ def test_generated_search_js_functionally_matches_overlapping_ranges(tmp_path: P
             "scripture_ranges": [],
             "url": "/f",
         },
+        {
+            "slug": "gospel-john",
+            "display_title": "Gospel John Sermon",
+            "service_date": "2026-01-07",
+            "scripture_ranges": [[43003016, 43003018]],
+            "url": "/g",
+        },
+        {
+            "slug": "first-john",
+            "display_title": "First John Sermon",
+            "service_date": "2026-01-08",
+            "scripture_ranges": [[62003016, 62003024]],
+            "url": "/h",
+        },
     ]
     for index in range(25):
         docs.append(
@@ -2321,18 +2335,24 @@ const catalog = """
         + catalog_json
         + r""";
 const preacherId = catalog.sermons.findIndex(function(doc){return doc.slug==="preacher-john";});
+const gospelJohnId = catalog.sermons.findIndex(function(doc){return doc.slug==="gospel-john";});
+const firstJohnId = catalog.sermons.findIndex(function(doc){return doc.slug==="first-john";});
 globalThis.fetch = function(url){
   let payload;
   if (url.includes("catalog.json")) {
     payload = catalog;
   } else if (url.includes("search/index.json")) {
     payload = {
-      vocabulary:{john:"aa"},
+      vocabulary:{john:"aa", "3":"aa", "16":"aa"},
       chunks:{aa:"assets/search/aa.json"},
       documents:catalog.sermons.length
     };
   } else {
-    payload = {postings:{john:[[preacherId,1]]}};
+    payload = {postings:{
+      john:[[preacherId,1],[gospelJohnId,1],[firstJohnId,1]],
+      "3":[[gospelJohnId,1],[firstJohnId,1]],
+      "16":[[gospelJohnId,1],[firstJohnId,1]]
+    }};
   }
   return Promise.resolve({ok:true,json:function(){return Promise.resolve(payload)}});
 };
@@ -2367,6 +2387,11 @@ async function check(query, expected, forbidden) {
   await check("isaiah 40:1\u201311", ["Overlap A", "Overlap B"], ["Matthew Sermon"]);
   await check("Acts 2:14a, 22-36", ["Acts Sermon"], ["Overlap A"]);
   await check("John", ["A sermon by John Smith"], ["Overlap A"]);
+  await check(
+    "John 3:16",
+    ["Gospel John Sermon"],
+    ["First John Sermon", "A sermon by John Smith"]
+  );
   await check("Romans", [], ["Overlap A"]);
   console.log("overlap-search-ok");
 })().catch(function(error){ console.error(error); process.exitCode = 1; });
