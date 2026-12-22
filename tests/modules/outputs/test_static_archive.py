@@ -2189,7 +2189,7 @@ def test_search_js_contains_scripture_overlap_and_query_parameter_support(
     assert "rangesOverlap" in script
     assert "scripture_ranges" in script
     assert "URLSearchParams(window.location.search)" in script
-    assert "newestFirst(scriptureIds, docs)" in script
+    assert "scriptureIds.push(id)" in script
 
 
 def test_generated_search_js_passes_node_syntax_check(tmp_path: Path) -> None:
