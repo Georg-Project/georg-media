@@ -361,7 +361,7 @@ def _rebuild_pending(
         for _, state in records
         if (timestamp := _parse_timestamp(state.get("updated_at"))) is not None
     ]
-    return bool(updated) and max(updated) > built_at
+    return bool(updated) and max(updated) >= built_at
 
 
 def backfill_static_archive_topics(
