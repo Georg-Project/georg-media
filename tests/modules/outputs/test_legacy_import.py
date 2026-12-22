@@ -8,7 +8,6 @@ from collections.abc import Callable
 from datetime import UTC, date, datetime
 
 import pytest
-from test_static_archive import FakeS3, fixed_clock
 
 from georg.core.config import OutputConfig
 from georg.core.errors import ModuleError
@@ -26,6 +25,8 @@ from georg.modules.outputs.static_archive.output import (
     ExternalSermonImport,
     StaticArchiveOutput,
 )
+
+from .test_static_archive import FakeS3, fixed_clock
 
 
 def make_output(store: FakeS3, **options: object) -> StaticArchiveOutput:
