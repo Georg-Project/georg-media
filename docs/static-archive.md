@@ -93,7 +93,16 @@ Add it under **Admin → Inputs & Outputs → Add output → Static sermon archi
   name, archive title, and a link back to your main website. SVG logos are not
   supported: SVG can carry active content, so uploads are validated as raster images
   only. Text colors are checked for WCAG contrast; impossible combinations are rejected
-  and borderline ones produce a warning.
+  and borderline ones produce a warning. The **Discover from main website** button next
+  to the church URL fetches the public website and offers best-effort hints for the
+  church name, archive title, and accent color; it only ever fills empty fields, never
+  overwrites anything you typed, and the fetch is restricted to public http(s) hosts.
+- **Advanced settings**: less common options (key prefix, timezone, addressing style,
+  CloudFront distribution id, rendition, theme color overrides, font preset, podcast
+  feed details, legacy base URL, favicon) are collapsed under an expandable section so
+  the essential setup stays short. The section opens by itself when a value inside it
+  needs correction. Fields that do not apply to the chosen storage provider (such as
+  region for Cloudflare R2 or CloudFront for B2/MinIO) hide automatically.
 
 Saving branding, theme, or church metadata queues a lightweight **archive rebuild**:
 pages, the theme stylesheet, the feed, and search indexes are regenerated without

@@ -307,19 +307,27 @@ def parse_form_options(
     form: Mapping[str, Any],
     *,
     existing_options: Mapping[str, Any] | None = None,
-) -> tuple[dict[str, Any], dict[str, str], list[str], str | None]:
+) -> tuple[dict[str, Any], dict[str, str], list[str], str | None, dict[str, str]]:
     """Parse and validate form fields for `module_type`.
 
-    Returns `(options, new_secrets, clear_secrets, error_message)`.
+    Returns `(options, new_secrets, clear_secrets, error_message, field_errors)`.
     """
     model = options_model_for(module_type)
     if model is None:
-        return {}, {}, [], f"Unknown module type {module_type!r}."
+        return {}, {}, [], f"Unknown module type {module_type!r}.", {}
 
     existing = dict(existing_options or {})
     options: dict[str, Any] = {}
     new_secrets: dict[str, str] = {}
     clear_secrets: list[str] = []
+    field_errors: dict[str, str] = {}
+
+    def fail(
+        message: str, field: str | None = None
+    ) -> tuple[dict[str, Any], dict[str, str], list[str], str, dict[str, str]]:
+        if field:
+            field_errors[field] = message
+        return options, new_secrets, clear_secrets, message, dict(field_errors)
 
     for spec in fields_for(module_type):
         if spec.read_only:
@@ -332,7 +340,7 @@ def parse_form_options(
         raw = str(form.get(field_key, "")).strip()
 
         if raw.startswith("dbsecret:"):
-            return {}, {}, [], f"{spec.label} cannot contain a database secret reference."
+            return fail(f"{spec.label} cannot contain a database secret reference.", spec.name)
 
         if spec.is_secret:
             clear_flag = bool(form.get(f"clear_{spec.name}"))
@@ -348,7 +356,7 @@ def parse_form_options(
                     options[spec.name] = spec.default
                 continue
             if is_env_ref_input(raw):
-                return {}, {}, [], ENV_REF_FORM_ERROR
+                return fail(ENV_REF_FORM_ERROR, spec.name)
             new_secrets[spec.name] = raw
             options[spec.name] = DB_SECRET_PLACEHOLDER
             continue
@@ -362,9 +370,9 @@ def parse_form_options(
                 try:
                     parsed_json = json.loads(raw)
                 except json.JSONDecodeError as exc:
-                    return {}, {}, [], f"{spec.label} must be valid JSON ({exc.msg})."
+                    return fail(f"{spec.label} must be valid JSON ({exc.msg}).", spec.name)
                 if not isinstance(parsed_json, dict):
-                    return {}, {}, [], f"{spec.label} must be a JSON object."
+                    return fail(f"{spec.label} must be a JSON object.", spec.name)
                 options[spec.name] = parsed_json
         elif spec.kind == "strings":
             items = [line.strip() for line in re.split(r"[\n,]", raw) if line.strip()]
@@ -382,12 +390,12 @@ def parse_form_options(
             try:
                 options[spec.name] = int(raw)
             except ValueError:
-                return {}, {}, [], f"{spec.label} must be a whole number."
+                return fail(f"{spec.label} must be a whole number.", spec.name)
         elif spec.kind == "float":
             try:
                 options[spec.name] = float(raw)
             except ValueError:
-                return {}, {}, [], f"{spec.label} must be a number."
+                return fail(f"{spec.label} must be a number.", spec.name)
         else:
             options[spec.name] = raw
 
@@ -405,10 +413,30 @@ def parse_form_options(
     try:
         validated = model.model_validate(to_validate).model_dump(mode="json")
     except ValidationError as exc:
+        # Map every validation error onto its field so the form can highlight each
+        # offending input; cross-field model errors (empty loc) attach by field names
+        # mentioned in the message, and whatever cannot be attributed stays in the
+        # top alert only.
+        for error in exc.errors():
+            loc = ".".join(str(p) for p in error.get("loc", ()))
+            msg = error.get("msg", str(exc))
+            field = loc.split(".", 1)[0] if loc else ""
+            if not field:
+                names = sorted(
+                    (spec.name for spec in fields_for(module_type)),
+                    key=len,
+                    reverse=True,
+                )
+                field = next(
+                    (name for name in names if re.search(rf"\b{re.escape(name)}\b", msg)),
+                    "",
+                )
+            if field and field not in field_errors:
+                field_errors[field] = msg
         first = exc.errors()[0]
         loc = ".".join(str(p) for p in first.get("loc", ()))
         msg = first.get("msg", str(exc))
-        return {}, {}, [], f"{loc}: {msg}" if loc else msg
+        return fail(f"{loc}: {msg}" if loc else msg, None)
 
     # Restore placeholders and omit plaintext secrets from options_json.
     for field in MODULE_SECRET_FIELDS.get(module_type, ()):
@@ -452,8 +480,8 @@ def parse_form_options(
                     and kept.startswith(SECRET_PREFIX)
                     and field not in new_secrets
                 ):
-                    return {}, {}, [], HOST_SWAP_ERROR
-    return validated, new_secrets, clear_secrets, None
+                    return fail(HOST_SWAP_ERROR, field)
+    return validated, new_secrets, clear_secrets, None, field_errors
 
 
 def build_candidate_for_test(

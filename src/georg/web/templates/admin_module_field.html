@@ -1,0 +1,56 @@
+{% set err = field_errors.get(spec.name) %}
+<tr class="field-row{% if err %} field-error{% endif %}" data-field="{{ spec.name }}">
+  <th scope="row"><label for="f-{{ spec.name }}">{{ spec.label }}</label>{% if spec.required %}<span class="hint">*</span>{% endif %}</th>
+  <td>
+    {% if spec.read_only %}
+    <code>{{ item.value }}</code> <span class="hint">(server-only)</span>
+    {% elif spec.is_secret %}
+    <div><span class="badge">{{ item.secret_status }}</span></div>
+    {% if spec.kind == "secret_textarea" %}
+    <textarea id="f-{{ spec.name }}" name="opt_{{ spec.name }}" rows="4" cols="48" autocomplete="off" placeholder="{{ 'Leave blank to keep current secret, or paste new value' if mode == 'edit' else 'Paste value' }}"></textarea>
+    {% else %}
+    <input id="f-{{ spec.name }}" type="password" name="opt_{{ spec.name }}" size="42" autocomplete="new-password" placeholder="{{ 'Leave blank to keep current secret, or enter new value' if mode == 'edit' else 'Enter value' }}">
+    {% endif %}
+    {% if mode == "edit" and item.secret_status != "Not set" %}
+    <div><label class="hint"><input type="checkbox" name="clear_{{ spec.name }}" value="1"> Clear stored secret</label></div>
+    {% endif %}
+    {% elif spec.name in ("accent","background","surface","text","muted_text") %}
+    <input type="color" class="color-picker" data-for="f-{{ spec.name }}" value="{{ item.value if item.value else '#000000' }}" aria-label="{{ spec.label }} color picker">
+    <input id="f-{{ spec.name }}" type="text" name="opt_{{ spec.name }}" value="{{ item.value }}" size="10" pattern="#[0-9a-fA-F]{6}" class="color-text" data-picker-for="f-{{ spec.name }}">
+    {% elif spec.name == "feed_language" %}
+    {% set common_languages = ["en","en-us","en-gb","es","es-mx","es-es","de","fr","pt","pt-br","it","nl","zh","zh-cn","ko","ja"] %}
+    <select id="f-{{ spec.name }}" name="opt_{{ spec.name }}">
+      {% for lang in common_languages %}<option value="{{ lang }}"{% if item.value == lang %} selected{% endif %}>{{ lang }}</option>{% endfor %}
+      {% if item.value and item.value not in common_languages %}<option value="{{ item.value }}" selected>{{ item.value }}</option>{% endif %}
+    </select>
+    {% elif spec.kind == "bool" %}
+    <select id="f-{{ spec.name }}" name="opt_{{ spec.name }}">
+      <option value="true"{% if item.value == true %} selected{% endif %}>yes</option>
+      <option value="false"{% if item.value == false %} selected{% endif %}>no</option>
+    </select>
+    {% elif spec.kind == "choice" %}
+    <select id="f-{{ spec.name }}" name="opt_{{ spec.name }}">
+      {% if spec.nullable %}<option value=""{% if item.value in (none, "") %} selected{% endif %}>(default)</option>{% endif %}
+      {% for c in spec.choices %}<option value="{{ c }}"{% if item.value == c %} selected{% endif %}>{{ spec.choice_labels[loop.index0] if spec.choice_labels else c }}</option>{% endfor %}
+    </select>
+    {% elif spec.kind == "json" %}
+    <textarea id="f-{{ spec.name }}" name="opt_{{ spec.name }}" rows="3" cols="42">{{ item.value }}</textarea>
+    <div class="hint">JSON object, e.g. <code>{}</code>.</div>
+    {% elif spec.kind == "strings" %}
+    <textarea id="f-{{ spec.name }}" name="opt_{{ spec.name }}" rows="2" cols="42">{{ item.value }}</textarea>
+    <div class="hint">One per line or comma-separated.</div>
+    {% elif spec.kind == "int" %}
+    <input id="f-{{ spec.name }}" type="number" step="1" name="opt_{{ spec.name }}" value="{{ item.value }}">
+    {% elif spec.kind == "float" %}
+    <input id="f-{{ spec.name }}" type="number" step="any" name="opt_{{ spec.name }}" value="{{ item.value }}">
+    {% else %}
+    <input id="f-{{ spec.name }}" type="text" name="opt_{{ spec.name }}" value="{{ item.value }}" size="42">
+    {% endif %}
+    {% if spec.name == "church_url" and module_type == "static_archive" %}
+    <button type="button" class="small" id="discover-brand-btn" data-url-input="f-church_url">Discover from main website</button>
+    <span id="discover-brand-result" class="hint" aria-live="polite"></span>
+    {% endif %}
+    {% if err %}<div class="error" role="alert">{{ err }}</div>{% endif %}
+    {% if spec.help_text %}<div class="hint">{{ spec.help_text }}</div>{% endif %}
+  </td>
+</tr>

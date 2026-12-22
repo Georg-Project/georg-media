@@ -54,6 +54,11 @@ There is exactly one storage implementation (the existing `ObjectStore`/`Boto3Ob
 | `minio` | church's own URL | typically `us-east-1` or as configured | path addressing often required |
 | `custom` | free text | free text | escape hatch for other S3-compatible stores |
 
+Because the access-key-only providers can never use an instance role, `auth_mode`
+defaults to `access_key` when the provider is `r2`, `backblaze`, or `minio` and no
+explicit `auth_mode` is configured; `aws` and `custom` keep the `instance_role`
+default of ADR 0006. The setup form applies the same conditional logic interactively.
+
 #### 1.2 R2 client specifics
 
 When the effective endpoint is R2, `default_store()` must:

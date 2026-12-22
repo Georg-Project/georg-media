@@ -154,6 +154,8 @@ class StaticArchiveOptions(BaseModel):
         provider = values.get("provider") or "custom"
         if provider == "r2":
             values["region"] = "auto"
+        if provider in ("r2", "backblaze", "minio") and "auth_mode" not in values:
+            values["auth_mode"] = "access_key"
         if provider == "minio" and values.get("addressing_style") in (None, ""):
             values["addressing_style"] = "path"
         return values

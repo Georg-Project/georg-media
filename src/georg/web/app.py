@@ -80,6 +80,7 @@ from georg.web.forms import (
     format_hms,
     format_tenths,
     parse_edit,
+    title_repeats_occasion,
 )
 from georg.web.oidc_auth import (
     OIDC_AUTH_METHOD_KEY,
@@ -1362,6 +1363,7 @@ def create_app(
             "current_source_part_refs": ServiceRepository.included_part_refs(service),
             "errors": [],
             "polled": False,
+            "title_repeats_occasion": title_repeats_occasion,
         }
 
     @app.get("/sermons/{sermon_id}", response_class=HTMLResponse)

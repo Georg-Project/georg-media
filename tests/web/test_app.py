@@ -1817,3 +1817,44 @@ def test_dashboard_names_the_service_of_render_and_publish_jobs(env: Env) -> Non
     assert html.count("SPX 11.01.26") >= 2  # recent services plus both jobs
     processing = html[html.index("Processing") : html.index("Recent services")]
     assert processing.count("SPX 11.01.26") == 2
+
+
+def test_title_repeat_hint_hidden_for_distinct_title(env: Env) -> None:
+    _login(env)
+    html = env.client.get(f"/sermons/{env.sermon_id}").text
+    assert 'id="title-repeat-hint"' in html
+    match = re.search(r'<p class="hint" id="title-repeat-hint"[^>]*>', html)
+    assert match and "hidden" in match.group(0)
+
+
+def test_title_repeat_hint_shown_when_title_restates_occasion(env: Env) -> None:
+    with session_factory(env.engine).begin() as s:
+        sermons = SermonRepository(s)
+        revision = sermons.current_revision(env.sermon_id)
+        assert revision is not None
+        sermons.add_revision(
+            env.sermon_id,
+            author="system",
+            boundaries=BOUNDS,
+            metadata=SermonMetadata(title="Sermon for Easter", occasion="Easter", preacher="Eric"),
+            transcript_markdown="x",
+            field_origins={},
+        )
+    _login(env)
+    html = env.client.get(f"/sermons/{env.sermon_id}").text
+    match = re.search(r'<p class="hint" id="title-repeat-hint"[^>]*>', html)
+    assert match and "hidden" not in match.group(0)
+    assert "Leave blank" in html
+
+
+def test_title_repeats_occasion_matching() -> None:
+    from georg.web.forms import title_repeats_occasion
+
+    assert title_repeats_occasion("Easter", "Easter")
+    assert title_repeats_occasion("sermon for easter", "Easter")
+    assert title_repeats_occasion("Sermon on the Mount", "", "the mount")
+    assert title_repeats_occasion("Advent", "", "Advent")
+    assert not title_repeats_occasion("He is Risen", "Easter")
+    assert not title_repeats_occasion("", "Easter")
+    assert not title_repeats_occasion("Easter People", "Easter")
+    assert not title_repeats_occasion("Sermon for Easter Sunday", "Easter")
