@@ -138,3 +138,9 @@ details.mono code { display: block; white-space: pre-wrap; word-break: break-all
 }
 
 .archive-copy { max-width: 42rem; }
+tr.field-error th, tr.field-error td { background: #fbeaea; }
+tr.field-error input, tr.field-error textarea, tr.field-error select { border-color: #a4161a; }
+input.color-picker { width: 2.4rem; height: 1.8rem; padding: 0; border: 1px solid var(--line); vertical-align: middle; }
+input.color-text { width: 8ch; font-family: var(--mono); }
+details.advanced-settings { margin: .5rem 0; }
+details.advanced-settings > summary { cursor: pointer; font-weight: 600; padding: .3rem 0; }

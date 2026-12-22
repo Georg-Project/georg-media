@@ -246,6 +246,7 @@ def register_module_routes(
         transcript: bool = False,
         has_ciphertext: bool = False,
         error: str | None = None,
+        field_errors: dict[str, str] | None = None,
     ) -> HTMLResponse:
         opts = options or {}
         box_ok = _secrets_key_configured()
@@ -288,9 +289,34 @@ def register_module_routes(
             }
             for spec in specs
         ]
+        advanced_field_names: tuple[str, ...] = (
+            "prefix",
+            "timezone",
+            "addressing_style",
+            "cloudfront_distribution_id",
+            "rendition",
+            "background",
+            "surface",
+            "text",
+            "muted_text",
+            "font_preset",
+            "feed_title",
+            "feed_description",
+            "feed_language",
+            "feed_owner_email",
+            "feed_migration_mode",
+            "legacy_base_url",
+        )
+        if module_type != "static_archive":
+            advanced_field_names = ()
+        template = (
+            "_module_config_form.html"
+            if request.headers.get("hx-request")
+            else "admin_module_form.html"
+        )
         return render(
             request,
-            "admin_module_form.html",
+            template,
             {
                 "mode": mode,
                 "kind": kind,
@@ -307,6 +333,15 @@ def register_module_routes(
                 "asset_fields": asset_fields,
                 "theme_warnings": theme_warning_list,
                 "error": error,
+                "field_errors": field_errors or {},
+                "advanced_fields": list(advanced_field_names),
+                "advanced_open": bool(
+                    field_errors
+                    and any(
+                        name in advanced_field_names or name in ("favicon", "favicon_asset")
+                        for name in field_errors
+                    )
+                ),
             },
             user=user,
             status_code=400 if error else 200,
@@ -346,20 +381,12 @@ def register_module_routes(
         renditions = tuple(str(r) for r in form.getlist("renditions"))
         transcript = bool(form.get("transcript"))
 
+        options, new_secrets, _, err, field_errors = parse_form_options(module_type, form)
         if not MODULE_NAME_RE.match(name):
-            return _render_form(
-                request,
-                user,
-                kind=kind,
-                module_type=module_type,
-                mode="new",
-                name=name,
-                renditions=renditions,
-                transcript=transcript,
-                error="Name must start with a lowercase letter and use only a-z, 0-9, _ or -.",
+            err = err or ("Name must start with a lowercase letter and use only a-z, 0-9, _ or -.")
+            field_errors.setdefault(
+                "name", "Use lowercase letters, numbers, _ or -; start with a letter."
             )
-
-        options, new_secrets, _, err = parse_form_options(module_type, form)
         if not err:
             asset_files = await _extract_asset_files(module_type, form)
             err = apply_asset_uploads(
@@ -384,6 +411,7 @@ def register_module_routes(
                 renditions=renditions,
                 transcript=transcript,
                 error=err,
+                field_errors=field_errors,
             )
 
         try:
@@ -425,6 +453,8 @@ def register_module_routes(
             )
         apply_database_settings()
         flash(request, f"Added {kind} {name} (v1).")
+        if request.headers.get("hx-request"):
+            return Response(status_code=200, headers={"HX-Redirect": "/admin/inputs-outputs"})
         return redirect("/admin/inputs-outputs")
 
     @app.get("/admin/inputs-outputs/{module_id}/edit", response_class=HTMLResponse)
@@ -469,7 +499,7 @@ def register_module_routes(
 
         renditions = tuple(str(r) for r in form.getlist("renditions"))
         transcript = bool(form.get("transcript"))
-        options, new_secrets, clear_secrets, err = parse_form_options(
+        options, new_secrets, clear_secrets, err, field_errors = parse_form_options(
             module_type, form, existing_options=prev_options
         )
         if not err and kind == "output":
@@ -498,6 +528,7 @@ def register_module_routes(
                 transcript=transcript,
                 has_ciphertext=has_ciphertext,
                 error=err,
+                field_errors=field_errors,
             )
         try:
             with sessions.begin() as session:
@@ -548,6 +579,8 @@ def register_module_routes(
             f"Saved {name} as v{ver.number}."
             + (" Archive rebuild queued." if rebuild_enqueued else ""),
         )
+        if request.headers.get("hx-request"):
+            return Response(status_code=200, headers={"HX-Redirect": "/admin/inputs-outputs"})
         return redirect("/admin/inputs-outputs")
 
     async def _test_unsaved(
@@ -574,7 +607,7 @@ def register_module_routes(
 
         renditions = tuple(str(r) for r in form.getlist("renditions"))
         transcript = bool(form.get("transcript"))
-        options, new_secrets, _, err = parse_form_options(
+        options, new_secrets, _, err, _ = parse_form_options(
             module_type, form, existing_options=existing_options
         )
         if err:
@@ -612,6 +645,26 @@ def register_module_routes(
         with sessions.begin() as session:
             audit(session, user, "module.test", f"{kind}:{name}", ok=result.ok)
         return render(request, "_check_result.html", {"result": result}, user=user)
+
+    @app.post("/admin/inputs-outputs/discover-brand")
+    async def discover_brand_endpoint(request: Request, user: Admin) -> Response:
+        """Best-effort brand extraction from the church's public website (SSRF-safe)."""
+        import json as jsonlib
+
+        from georg.web.brand_discovery import BrandFetchError, discover_brand
+
+        form = await request.form()
+        url = str(form.get("url", "")).strip()
+        if not url:
+            return PlainTextResponse("Enter a website URL first.", status_code=400)
+        try:
+            hints = await asyncio.to_thread(discover_brand, url)
+        except BrandFetchError as exc:
+            return PlainTextResponse(str(exc), status_code=422)
+        return Response(
+            content=jsonlib.dumps(hints.as_dict()),
+            media_type="application/json",
+        )
 
     @app.post("/admin/inputs-outputs/test", response_class=HTMLResponse)
     async def test_new_module(request: Request, user: Admin) -> HTMLResponse:

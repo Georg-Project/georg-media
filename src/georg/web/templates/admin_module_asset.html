@@ -1,0 +1,15 @@
+{% set err = field_errors.get(spec.name ~ '_asset') or field_errors.get(spec.name) %}
+<tr class="field-row{% if err %} field-error{% endif %}" data-field="{{ spec.name }}_asset">
+  <th scope="row"><label for="f-asset-{{ spec.name }}">{{ spec.label }}</label></th>
+  <td>
+    {% if item.current %}
+    <div><span class="badge">Uploaded</span>
+      <label class="hint"><input type="checkbox" name="clear_asset_{{ spec.name }}" value="1">
+      Clear{% if spec.name == "logo" %} (text-only header){% else %} (fall back to logo){% endif %}</label>
+    </div>
+    {% endif %}
+    <input id="f-asset-{{ spec.name }}" type="file" name="asset_{{ spec.name }}" accept="{{ spec.accept }}">
+    {% if err %}<div class="error" role="alert">{{ err }}</div>{% endif %}
+    <div class="hint">{{ spec.help_text }}</div>
+  </td>
+</tr>

@@ -142,8 +142,14 @@
   <fieldset>
     <legend>Metadata</legend>
     <div class="stack">
-      <label>Title <input name="title" value="{{ values.title }}"></label>
-      {% if "occasion" not in hidden %}<label>Occasion <input name="occasion" value="{{ values.occasion }}"></label>{% endif %}
+      <label>Title <input id="f-title" name="title" value="{{ values.title }}"></label>
+      {% set title_repeats = title_repeats_occasion(values.title, values.occasion, values.series) %}
+      <p class="hint" id="title-repeat-hint"{% if not title_repeats %} hidden{% endif %}>
+        This title just repeats the occasion — consider leaving Title blank so the archive
+        displays the occasion without repetition.
+        <button type="button" class="small" id="title-leave-blank">Leave blank</button>
+      </p>
+      {% if "occasion" not in hidden %}<label>Occasion <input id="f-occasion" name="occasion" value="{{ values.occasion }}"></label>{% endif %}
       {% set why = revision.field_origins.get("occasion") %}{% if why and why != "user" and "occasion" not in hidden %}<p class="hint">Occasion from {{ why }}</p>{% endif %}
       {% if "preacher" not in hidden %}{% set suggested = preachers.all %}<label>Preacher
         {% if suggested %}<select id="preacher-pick" hidden data-recent='{{ preachers.recent | tojson }}' data-others='{{ preachers.others | tojson }}'></select>{% endif %}
@@ -153,7 +159,7 @@
         <label>Service date <input name="service_date" type="date" value="{{ values.service_date }}"></label>
         {% if "service_time" not in hidden %}<label>Service time <input name="service_time" type="time" value="{{ values.service_time }}"></label>{% endif %}
       </div>
-      {% if "series" not in hidden %}<label>Series <input name="series" value="{{ values.series }}"></label>{% endif %}
+      {% if "series" not in hidden %}<label>Series <input id="f-series" name="series" value="{{ values.series }}"></label>{% endif %}
       {% if "scripture" not in hidden %}<label>Scripture (one reference per line) <textarea name="scripture" rows="3">{{ values.scripture }}</textarea></label>{% endif %}
       {% set why = revision.field_origins.get("scripture") %}{% if why and why != "user" and "scripture" not in hidden %}<p class="hint">Scripture from {{ why }}</p>{% endif %}
       {% if "summary" not in hidden %}<label>Summary <textarea name="summary" rows="3">{{ values.summary }}</textarea></label>{% endif %}

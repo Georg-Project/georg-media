@@ -75,6 +75,24 @@ def form_values(
     return values
 
 
+def title_repeats_occasion(title: str, occasion: str, series: str = "") -> bool:
+    """True when `title` merely restates the occasion or series: exactly equal, or a
+    boilerplate "Sermon for/on <occasion>" phrasing (case-insensitive)."""
+    normalized = " ".join(title.split()).strip().lower()
+    if not normalized:
+        return False
+    for reference in (occasion, series):
+        ref = " ".join(reference.split()).strip().lower()
+        if not ref:
+            continue
+        if normalized == ref:
+            return True
+        for prefix in ("sermon for ", "sermon on "):
+            if normalized == prefix + ref:
+                return True
+    return False
+
+
 @dataclass
 class ReviewEdit:
     boundaries: ServiceBoundaries

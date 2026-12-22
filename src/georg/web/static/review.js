@@ -74,6 +74,40 @@
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", trackUnsaved);
   else trackUnsaved();
+  // Advisory only: a title that merely restates the occasion/series suggests leaving it
+  // blank. Non-blocking: the hint never prevents saving, and "Leave blank" is one click.
+  function titleRepeatsOccasion(title, occasion, series) {
+    var norm = title.trim().replace(/\s+/g, " ").toLowerCase();
+    if (!norm) return false;
+    return [occasion, series].some(function (ref) {
+      var r = (ref || "").trim().replace(/\s+/g, " ").toLowerCase();
+      return r && (norm === r || norm === "sermon for " + r || norm === "sermon on " + r);
+    });
+  }
+  function titleRepeatHint() {
+    var title = document.getElementById("f-title");
+    var hint = document.getElementById("title-repeat-hint");
+    var blank = document.getElementById("title-leave-blank");
+    if (!title || !hint || !blank) return;
+    var occasion = document.getElementById("f-occasion");
+    var series = document.getElementById("f-series");
+    var update = function () {
+      hint.hidden = !titleRepeatsOccasion(
+        title.value, occasion ? occasion.value : "", series ? series.value : ""
+      );
+    };
+    [title, occasion, series].forEach(function (input) {
+      if (input) input.addEventListener("input", update);
+    });
+    blank.addEventListener("click", function () {
+      title.value = "";
+      title.dispatchEvent(new Event("input", { bubbles: true }));
+      title.focus();
+    });
+    update();
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", titleRepeatHint);
+  else titleRepeatHint();
   // Preacher dropdown: recent preachers, "More preachers…" for the rest, "New preacher…"
   // to type a name. The text input stays the submitted field; without JS it is all there is.
   var MORE = "\u0000more", NEW = "\u0000new";

@@ -7,13 +7,25 @@
  *   php contrib/export_wp_ctc_sermons.php --wp-load=/path/wp-load.php --out=sermons.jsonl
  */
 
+function exporter_stderr() {
+    static $stream = null;
+    if ($stream === null) {
+        $stream = defined('STDERR') ? STDERR : fopen('php://stderr', 'wb');
+    }
+    return $stream;
+}
+
+function exporter_error(string $message): void {
+    fwrite(exporter_stderr(), $message);
+}
+
 if (PHP_SAPI !== 'cli') {
-    fwrite(STDERR, "This exporter must run from the command line.\n");
+    exporter_error("This exporter must run from the command line.\n");
     exit(1);
 }
 
 function exporter_usage(): void {
-    fwrite(STDERR, "Usage: php export_wp_ctc_sermons.php --wp-load=<path> [--out=<path.jsonl>] [--audio-base-url=<https://...>] [--audio-dir=<path>] [--skip-georg-published] [--exclude-podcast-excluded]\n");
+    exporter_error("Usage: php export_wp_ctc_sermons.php --wp-load=<path> [--out=<path.jsonl>] [--audio-base-url=<https://...>] [--audio-dir=<path>] [--skip-georg-published] [--exclude-podcast-excluded]\n");
 }
 
 function exporter_option_value(array $args, string $name): ?string {
@@ -122,9 +134,42 @@ function exporter_duration_ms(mixed $value): ?int {
 }
 
 
-function exporter_gmt_timestamp(string $value): int {
+function exporter_gmt_timestamp(string $value, ?string $fallback = null): int {
+    $value = trim($value);
+    if ($value === '' || str_starts_with($value, '0000-00-00')) {
+        $value = trim((string) $fallback);
+    }
+    if ($value === '' || str_starts_with($value, '0000-00-00')) {
+        return 0;
+    }
     $parsed = date_create_immutable($value, new DateTimeZone('UTC'));
     return $parsed instanceof DateTimeImmutable ? $parsed->getTimestamp() : 0;
+}
+
+function exporter_post_dates(object $post): array {
+    // Returns ['gmt' => GMT datetime string for timestamps, 'date' => service day or null].
+    // When WordPress never stored a GMT time (0000-00-00), the service day must come
+    // from the local post_date: deriving it back from the converted GMT would shift
+    // evening services onto the wrong day.
+    $gmt = trim((string) ($post->post_date_gmt ?? ''));
+    if ($gmt !== '' && !str_starts_with($gmt, '0000-00-00')) {
+        return ['gmt' => $gmt, 'date' => null];
+    }
+    $local = trim((string) ($post->post_date ?? ''));
+    if ($local === '' || str_starts_with($local, '0000-00-00')) {
+        return ['gmt' => '', 'date' => null];
+    }
+    $service_date = substr($local, 0, 10);
+    if (function_exists('get_gmt_from_date')) {
+        $converted = get_gmt_from_date($local);
+        if (is_string($converted)) {
+            $converted = trim($converted);
+            if ($converted !== '' && !str_starts_with($converted, '0000-00-00')) {
+                return ['gmt' => $converted, 'date' => $service_date];
+            }
+        }
+    }
+    return ['gmt' => $local, 'date' => $service_date];
 }
 
 function exporter_local_audio(string $url, ?string $audio_dir): ?array {
@@ -157,7 +202,7 @@ function exporter_local_audio(string $url, ?string $audio_dir): ?array {
 $wp_load = exporter_option_value($argv, 'wp-load');
 if ($wp_load === null || !is_file($wp_load)) {
     exporter_usage();
-    fwrite(STDERR, "A readable --wp-load=<path> is required.\n");
+    exporter_error("A readable --wp-load=<path> is required.\n");
     exit(1);
 }
 
@@ -243,15 +288,17 @@ foreach ($posts as $post) {
         }
     }
 
+    $post_dates = exporter_post_dates($post);
+    $gmt_timestamp = exporter_gmt_timestamp($post_dates['gmt']);
     $row = [
         'legacy_id' => 'wp-ctc-' . $post_id,
-        'date' => gmdate('Y-m-d', exporter_gmt_timestamp((string) $post->post_date_gmt)),
+        'date' => $post_dates['date'] ?? gmdate('Y-m-d', $gmt_timestamp),
         'title' => html_entity_decode((string) get_the_title($post_id), ENT_QUOTES | ENT_HTML5, 'UTF-8'),
         'preacher' => exporter_first_text($post_id, 'ctc_sermon_speaker', ['ctc_sermon_speaker', '_ctc_sermon_speaker']),
         'series' => exporter_first_text($post_id, 'ctc_sermon_series', ['ctc_sermon_series', '_ctc_sermon_series']),
         'scripture' => exporter_first_text($post_id, 'ctc_sermon_book', ['ctc_sermon_book', '_ctc_sermon_book']),
         'transcript_markdown' => exporter_html_to_markdown((string) $post->post_content),
-        'published_at' => gmdate('c', exporter_gmt_timestamp((string) $post->post_date_gmt)),
+        'published_at' => gmdate('c', $gmt_timestamp),
         'feed_guid' => $feed_guid !== '' ? $feed_guid : null,
         'source_paths' => array_values($source_paths),
     ];
@@ -282,10 +329,10 @@ foreach ($posts as $post) {
 $output = implode("\n", $lines) . ($lines ? "\n" : '');
 if ($out_path !== null) {
     if (file_put_contents($out_path, $output) === false) {
-        fwrite(STDERR, "Could not write {$out_path}\n");
+        exporter_error("Could not write {$out_path}\n");
         exit(1);
     }
 } else {
     echo $output;
 }
-fwrite(STDERR, "Exported {$exported} ctc_sermon post(s); skipped {$skipped}.\n");
+exporter_error("Exported {$exported} ctc_sermon post(s); skipped {$skipped}.\n");

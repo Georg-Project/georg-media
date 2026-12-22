@@ -154,6 +154,14 @@ class StaticArchiveOptions(BaseModel):
         provider = values.get("provider") or "custom"
         if provider == "r2":
             values["region"] = "auto"
+        # instance_role can never authenticate against these providers, so an unset
+        # or instance-role auth mode is corrected rather than always erroring.
+        if provider in ("r2", "backblaze", "minio") and values.get("auth_mode") in (
+            None,
+            "",
+            "instance_role",
+        ):
+            values["auth_mode"] = "access_key"
         if provider == "minio" and values.get("addressing_style") in (None, ""):
             values["addressing_style"] = "path"
         return values
