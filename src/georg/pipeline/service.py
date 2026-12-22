@@ -1041,9 +1041,14 @@ def import_legacy_sermons(
     )
     if not isinstance(output, StaticArchiveOutput):
         raise ModuleError(f"output {output_name!r} does not support legacy import")
+    existing_topics = {
+        str(row["legacy_id"]): tuple(str(topic) for topic in row.get("topics") or ())
+        for row in output.imported_legacy_sermons()
+    }
     parsed: list[ExternalSermonImport] = []
     for raw in items:
         try:
+            legacy_id = str(raw["legacy_id"])
             size_raw = raw.get("size")
             size = int(str(size_raw)) if size_raw is not None else None
             scripture_raw = raw.get("scripture")
@@ -1055,9 +1060,11 @@ def import_legacy_sermons(
             topics_raw = raw.get("topics")
             if isinstance(topics_raw, (list, tuple)):
                 topics = tuple(str(topic) for topic in topics_raw)
+            elif "topics" not in raw:
+                topics = existing_topics.get(legacy_id, ())
             parsed.append(
                 ExternalSermonImport(
-                    legacy_id=str(raw["legacy_id"]),
+                    legacy_id=legacy_id,
                     service_date=date.fromisoformat(str(raw["service_date"])),
                     title=str(raw["title"]) if raw.get("title") is not None else None,
                     url=str(raw["url"]) if raw.get("url") is not None else None,
