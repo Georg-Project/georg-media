@@ -2,6 +2,8 @@
 """Offline tests for curated topic classification and archive backfill."""
 
 import json
+import threading
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -9,6 +11,7 @@ from typing import Any
 import pytest
 from sqlalchemy import Engine
 
+import georg.pipeline.topics as topics_module
 from georg.core.config import GeorgConfig, OutputConfig
 from georg.db.engine import session_factory
 from georg.llm.chat import ChatMessage, ChatResult
@@ -330,6 +333,37 @@ def test_backfill_never_overwrites_state_changed_during_classification(
     assert "state changed during classification" in result.failures[0]
     assert _read_state(store, key)["metadata"]["title"] == "Corrected"
     assert _read_state(store, key)["metadata"]["topics"] == []
+
+
+def test_interrupt_cancels_queued_classification_requests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = FakeS3()
+    output = _output(store)
+    for name in ("a", "b", "c"):
+        _put_state(store, name, _state(f"Sermon {name}"))
+    started = threading.Event()
+    release = threading.Event()
+    calls = 0
+
+    class BlockingClassifier:
+        def classify(self, state: dict[str, Any]) -> tuple[str, ...]:
+            nonlocal calls
+            calls += 1
+            started.set()
+            release.wait(2)
+            return ("Faith",)
+
+    def interrupted_as_completed(futures: object) -> Any:
+        started.wait(2)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(topics_module, "as_completed", interrupted_as_completed)
+    with pytest.raises(KeyboardInterrupt):
+        backfill_static_archive_topics(output, BlockingClassifier(), concurrency=2)
+    release.set()
+    time.sleep(0.05)
+    assert 1 <= calls < 3
 
 
 def test_no_rebuild_and_corrupt_state_resilience(monkeypatch: pytest.MonkeyPatch) -> None:

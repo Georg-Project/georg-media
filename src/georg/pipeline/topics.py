@@ -441,7 +441,8 @@ def backfill_static_archive_topics(
             else:
                 complete_one(key, state, topics)
     else:
-        with ThreadPoolExecutor(max_workers=concurrency) as executor:
+        executor = ThreadPoolExecutor(max_workers=concurrency)
+        try:
             futures = {
                 executor.submit(classifier.classify, state): (key, state)
                 for key, state in candidates
@@ -454,6 +455,11 @@ def backfill_static_archive_topics(
                     fail_one(key, state, exc)
                 else:
                     complete_one(key, state, topics)
+        except BaseException:
+            executor.shutdown(wait=False, cancel_futures=True)
+            raise
+        else:
+            executor.shutdown(wait=True)
 
     rebuilt = False
     if (tagged or pending_rebuild) and not dry_run and not no_rebuild:
