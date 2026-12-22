@@ -334,7 +334,7 @@ def split_scripture_references(values: object) -> list[str]:
     return references
 
 
-_REFERENCE_NUMBERS = re.compile(r"(\d+)(?::(\d+))?(?:-(\d+)(?::(\d+))?)?")
+_REFERENCE_NUMBERS = re.compile(r"(\d+)(?::(\d+)[a-z]?)?(?:-(\d+)(?::(\d+)[a-z]?)?)?")
 
 
 def _parse_numbered_part(book: int, rest: str) -> ScriptureRange | None:
@@ -385,7 +385,7 @@ def parse_reference_parts(text: str) -> list[ScriptureRange]:
         if ":" in segment:
             continued = _parse_numbered_part(book, segment)
         else:
-            continued_match = re.fullmatch(r"(\d+)(?:-(\d+))?", segment)
+            continued_match = re.fullmatch(r"(\d+)[a-z]?(?:-(\d+)[a-z]?)?", segment)
             if continued_match is None:
                 return []
             start = int(continued_match.group(1))

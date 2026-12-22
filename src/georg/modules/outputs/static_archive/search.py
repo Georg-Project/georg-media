@@ -132,7 +132,7 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
   }
   function parseNumberedPart(book, rest) {
     if (!rest) return scriptureRange(book, 1, 1, 999, 999);
-    var numbers = /^(\d+)(?::(\d+))?(?:-(\d+)(?::(\d+))?)?$/.exec(rest);
+    var numbers = /^(\d+)(?::(\d+)[a-z]?)?(?:-(\d+)(?::(\d+)[a-z]?)?)?$/.exec(rest);
     if (!numbers) return null;
     var chapter = Number(numbers[1]);
     var verse = numbers[2] === undefined ? null : Number(numbers[2]);
@@ -177,7 +177,7 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
       if (segment.indexOf(":") !== -1) {
         continued = parseNumberedPart(book, segment);
       } else {
-        var verseList = /^(\d+)(?:-(\d+))?$/.exec(segment);
+        var verseList = /^(\d+)[a-z]?(?:-(\d+)[a-z]?)?$/.exec(segment);
         if (!verseList) return [];
         var start = Number(verseList[1]);
         var end = verseList[2] === undefined ? start : Number(verseList[2]);

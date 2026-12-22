@@ -2273,6 +2273,13 @@ def test_generated_search_js_functionally_matches_overlapping_ranges(tmp_path: P
             "scripture_ranges": [[40011002, 40011011]],
             "url": "/d",
         },
+        {
+            "slug": "acts",
+            "display_title": "Acts Sermon",
+            "service_date": "2026-01-05",
+            "scripture_ranges": [[44002014, 44002014], [44002022, 44002036]],
+            "url": "/e",
+        },
     ]
     for doc in docs:
         doc.setdefault("scripture_links", [])
@@ -2328,6 +2335,7 @@ async function check(query, expected, forbidden) {
   }
   await check("Mt 11:2-3", ["Matthew Sermon"], ["Overlap A"]);
   await check("isaiah 40:1\u201311", ["Overlap A", "Overlap B"], ["Matthew Sermon"]);
+  await check("Acts 2:14a, 22-36", ["Acts Sermon"], ["Overlap A"]);
   await check("Romans", [], ["Overlap A"]);
   console.log("overlap-search-ok");
 })().catch(function(error){ console.error(error); process.exitCode = 1; });

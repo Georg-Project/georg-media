@@ -74,3 +74,7 @@ def test_encoded_ranges_cover_each_individual_reference() -> None:
         [23040001, 23040011],
         [40011002, 40011011],
     ]
+
+
+def test_verse_letter_suffixes_do_not_hide_comma_continuations() -> None:
+    assert pairs("Acts 2:14a, 22-36") == [[44002014, 44002014], [44002022, 44002036]]
