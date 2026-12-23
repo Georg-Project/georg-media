@@ -12,6 +12,7 @@ branding instead of generic defaults. Discovery is best-effort: no failure of
 the main site, the images, or the LLM ever fails a rebuild.
 """
 
+import ipaddress
 import logging
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -69,6 +70,32 @@ def _llama_cpp_complete(options: dict[str, Any]) -> Callable[[str], str]:
     return complete
 
 
+def _is_local_endpoint(base_url: str) -> bool:
+    """Whether a chat endpoint is a local LLM: loopback/private IP literals,
+    localhost, single-label service names (e.g. docker's `llama-server`), or
+    `.local`/`.lan`/`.internal` hostnames. Anything public-internet is not."""
+    from urllib.parse import urlsplit
+
+    host = (urlsplit(base_url).hostname or "").lower().rstrip(".")
+    if not host:
+        return False
+    if host == "localhost" or "." not in host:
+        return True
+    if host.endswith((".local", ".lan", ".internal")):
+        return True
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return (
+        addr.is_loopback
+        or addr.is_private
+        or addr.is_link_local
+        or addr.is_reserved
+        or addr.is_unspecified
+    )
+
+
 def _openai_chat_complete(
     options: dict[str, Any], resolver: SecretResolver | None
 ) -> Callable[[str], str]:
@@ -81,6 +108,11 @@ def _openai_chat_complete(
         formatter_options = FormatterOptions.model_validate(options)
     except Exception as exc:
         raise ConfigError(f"chat formatter options are incomplete: {exc}") from exc
+    if not _is_local_endpoint(formatter_options.base_url):
+        # Branding selection must never silently spend money: a hosted chat
+        # endpoint (the FormatterOptions default is api.openai.com) is not a
+        # local LLM, so discovery falls back to deterministic rules there.
+        raise ConfigError("chat endpoint is not a local LLM; using deterministic rules")
     client = ChatClient(
         base_url=formatter_options.base_url,
         api_key=resolve_with(formatter_options.api_key, resolver),
@@ -259,7 +291,7 @@ def _archive_options_valid(options: Mapping[str, Any]) -> bool:
     # references are resolved to paths at construction time and are irrelevant
     # to the contrast rules, and an `asset:` reference is not a valid path value.
     try:
-        StaticArchiveOptions.model_validate(
+        validated = StaticArchiveOptions.model_validate(
             {
                 k: v
                 for k, v in options.items()
@@ -268,7 +300,13 @@ def _archive_options_valid(options: Mapping[str, Any]) -> bool:
         )
     except Exception:
         return False
-    return True
+    # The options model only hard-rejects body-text contrast. Accent colors are
+    # used for link text, so a white-on-white accent/background pair would render
+    # invisible sermon links without ever failing validation: apply the WCAG
+    # non-text floor (3:1) to that pair here.
+    from georg.modules.outputs.static_archive.options import contrast_ratio
+
+    return bool(contrast_ratio(validated.accent, validated.background) >= 3.0)
 
 
 def _contrast_safe_updates(stored: Mapping[str, Any], updates: dict[str, Any]) -> dict[str, Any]:
