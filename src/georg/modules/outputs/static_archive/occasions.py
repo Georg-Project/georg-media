@@ -44,6 +44,11 @@ _WORD_NUMBER = {
 _TRAILING_MODIFIER = re.compile(r"\s+\([^()]*\)\s*$")
 _COMBINED_DELIMITER = re.compile(r"\s*[,;]\s+|\s+[\u2013\u2014-]\s+")
 _FUNERAL = re.compile(r"\bfuneral\b|\bmemorial service\b", re.IGNORECASE)
+_SERVICE_TIME_MODIFIER = re.compile(
+    r"^(?:early|late|morning|afternoon|evening|noon|midnight|night|"
+    r"part\s+\d+|\d{1,2}(?::\d{2})?\s*(?:am|pm)(?:\s+service)?)$",
+    re.IGNORECASE,
+)
 
 
 def normalize_occasion_text(raw: str) -> str:
@@ -253,12 +258,17 @@ def occasion_browse_groups(raw: str) -> tuple[str, ...]:
         return (normalized,)
 
     combined = _COMBINED_DELIMITER.split(text, maxsplit=1)
-    if len(combined) == 2 and _is_church_year_occasion(combined[0]):
+    if len(combined) == 2:
         primary = _normalize_single_group(combined[0].strip())
-        secondary = _normalize_single_group(combined[1].strip())
-        if secondary and _key(secondary) != _key(primary):
-            return (primary, secondary)
-        return (primary,)
+        if _is_church_year_occasion(primary):
+            secondary = _normalize_single_group(combined[1].strip())
+            if (
+                secondary
+                and _key(secondary) != _key(primary)
+                and not _SERVICE_TIME_MODIFIER.fullmatch(secondary)
+            ):
+                return (primary, secondary)
+            return (primary,)
 
     return (normalized,)
 

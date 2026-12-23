@@ -2622,6 +2622,8 @@ def test_reformation_all_saints_and_thanksgiving_order_in_church_year() -> None:
         "Thanksgiving Day",
         "Memorial Service for Jane Example",
     )
+    assert occasion_browse_groups("Christmas Eve - Early") == ("Christmas Eve",)
+    assert occasion_browse_groups("Easter Day - 8:00 AM") == ("Easter Day",)
     assert (
         occasion_sort_key("Twenty-sixth Sunday after Pentecost")
         < occasion_sort_key("Reformation Day")
