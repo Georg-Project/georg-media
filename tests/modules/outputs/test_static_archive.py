@@ -3107,10 +3107,11 @@ def test_search_js_redirects_index_html_and_reads_hash_query(tmp_path: Path) -> 
     js = search_js().decode()
     harness = (
         """
-function runWithLocation(loc) {
+async function runWithLocation(loc, headOk) {
   let replaced = null;
   globalThis.window = {
     location: {
+      protocol: loc.protocol || "https:",
       pathname: loc.pathname || "/",
       search: loc.search || "",
       hash: loc.hash || "",
@@ -3126,30 +3127,43 @@ function runWithLocation(loc) {
       return id === "search-input" ? input : (id === "search-results" ? results : null);
     }
   };
-  globalThis.fetch = function() {
+  globalThis.fetch = function(url, opts) {
+    if (opts && opts.method === "HEAD") {
+      return Promise.resolve({ok: headOk !== false});
+    }
     return Promise.resolve({ok: true, json: function() { return Promise.resolve({}); }});
   };
   (new Function("""
         + json.dumps(js)
         + """))();
+  await new Promise(function(resolve) { setTimeout(resolve, 10); });
   return {replaced, inputValue: input.value};
 }
-const r1 = runWithLocation({pathname: "/index.html"});
-if (r1.replaced !== "/") throw new Error("root redirect failed: " + r1.replaced);
-const r2 = runWithLocation({pathname: "/sermons/2025/test/index.html"});
-if (r2.replaced !== "/sermons/2025/test/") {
-  throw new Error("sermon redirect failed: " + r2.replaced);
-}
-const r3 = runWithLocation({pathname: "/search/index.html", search: "?q=Philippians%204%3A4-7"});
-if (r3.replaced !== "/search/#q=Philippians%204%3A4-7") {
-  throw new Error("search query redirect failed: " + r3.replaced);
-}
-const r4 = runWithLocation({pathname: "/search/", hash: "#q=Philippians%204%3A4-7"});
-if (r4.replaced !== null) throw new Error("clean path redirected unexpectedly: " + r4.replaced);
-if (r4.inputValue !== "Philippians 4:4-7") {
-  throw new Error("hash query not read: " + r4.inputValue);
-}
-console.log("redirect-and-hash-ok");
+(async function() {
+  const r1 = await runWithLocation({pathname: "/index.html"}, true);
+  if (r1.replaced !== "/") throw new Error("root redirect failed: " + r1.replaced);
+  const r2 = await runWithLocation({pathname: "/sermons/2025/test/index.html"}, true);
+  if (r2.replaced !== "/sermons/2025/test/") {
+    throw new Error("sermon redirect failed: " + r2.replaced);
+  }
+  const r3 = await runWithLocation(
+    {pathname: "/search/index.html", search: "?q=Philippians%204%3A4-7"},
+    true
+  );
+  if (r3.replaced !== "/search/#q=Philippians%204%3A4-7") {
+    throw new Error("search query redirect failed: " + r3.replaced);
+  }
+  const rNoRewrite = await runWithLocation({pathname: "/sermons/2025/test/index.html"}, false);
+  if (rNoRewrite.replaced !== null) {
+    throw new Error("redirected when directory URL 404s: " + rNoRewrite.replaced);
+  }
+  const r4 = await runWithLocation({pathname: "/search/", hash: "#q=Philippians%204%3A4-7"}, true);
+  if (r4.replaced !== null) throw new Error("clean path redirected unexpectedly: " + r4.replaced);
+  if (r4.inputValue !== "Philippians 4:4-7") {
+    throw new Error("hash query not read: " + r4.inputValue);
+  }
+  console.log("redirect-and-hash-ok");
+})().catch(function(err) { console.error(err); process.exitCode = 1; });
 """
     )
     script = tmp_path / "redirect-harness.js"

@@ -30,7 +30,11 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
   if (
     window.location &&
     window.location.pathname &&
-    window.location.pathname.endsWith("/index.html")
+    window.location.pathname.endsWith("/index.html") &&
+    (!window.location.protocol ||
+      window.location.protocol === "http:" ||
+      window.location.protocol === "https:") &&
+    typeof fetch === "function"
   ) {
     var cleanPath = window.location.pathname.slice(0, -10);
     var search = window.location.search || "";
@@ -39,8 +43,11 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
       hash = "#" + search.slice(1);
       search = "";
     }
-    window.location.replace(cleanPath + search + hash);
-    return;
+    fetch(cleanPath, { method: "HEAD" })
+      .then(function (resp) {
+        if (resp && resp.ok) window.location.replace(cleanPath + search + hash);
+      })
+      .catch(function () {});
   }
 
   /* One shared audio element for every compact listing row. Its src is assigned
