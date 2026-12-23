@@ -220,9 +220,9 @@ def _fetch_once(url: str) -> tuple[int, dict[str, str], bytes]:
         conn.close()
 
 
-def default_fetcher(url: str) -> bytes:
-    """SSRF-aware fetch: connects only to validated public IPs, re-validates every
-    redirect target, uses a short timeout, and caps the body actually read."""
+def _fetch_redirects(url: str) -> tuple[bytes, str]:
+    """SSRF-aware fetch returning the body and the final URL after redirects, so
+    relative references resolve against the document's real base."""
     current = url
     for _ in range(5):
         parts = urlsplit(current)
@@ -245,8 +245,14 @@ def default_fetcher(url: str) -> bytes:
             continue
         if status != 200:
             raise BrandFetchError(f"The website answered with status {status}.")
-        return body
+        return body, current
     raise BrandFetchError("The website redirected too many times.")
+
+
+def default_fetcher(url: str) -> bytes:
+    """SSRF-aware fetch: connects only to validated public IPs, re-validates every
+    redirect target, uses a short timeout, and caps the body actually read."""
+    return _fetch_redirects(url)[0]
 
 
 def _first_meta(html: str, *, prop: str | None = None, name: str | None = None) -> str | None:
@@ -697,31 +703,49 @@ def fetch_brand_image(url: str, *, max_bytes: int, fetcher: Fetcher | None = Non
     return data
 
 
+def discover_brand_full(
+    url: str, *, fetcher: Fetcher | None = None, selector: BrandSelector | None = None
+) -> tuple[BrandHints, BrandCandidates]:
+    """Validate, fetch, and extract brand hints plus the grounded candidates they
+    were picked from (callers use the full candidate lists to fall back when the
+    selected image fails validation). Raises BrandFetchError only when the page
+    itself cannot be fetched; stylesheet and image failures degrade gracefully."""
+    cleaned = validate_public_url(url)
+    fetch = fetcher or default_fetcher
+    # Injected fetchers are simple URL-keyed fakes (tests): the input URL is the
+    # base. The real fetch follows redirects, so relative references must resolve
+    # against the final document URL, not the originally requested one.
+    try:
+        if fetcher is None:
+            body, base = _fetch_redirects(cleaned)
+        else:
+            body, base = fetch(cleaned), cleaned
+    except BrandFetchError:
+        raise
+    except Exception as exc:
+        raise BrandFetchError("Could not reach the website.") from exc
+
+    # Homepage detection follows the configured URL, not the redirect target:
+    # a root URL often redirects to a localized path (`/en/`) yet is still the
+    # site's homepage, whose `<title>` leads with the site name.
+    homepage = urlsplit(cleaned).path in ("", "/")
+    html = body.decode("utf-8", errors="replace")
+    css_texts: list[str] = []
+    for css_url in _stylesheet_urls(html, base):
+        try:
+            css_texts.append(fetch(css_url)[:MAX_CSS_BYTES].decode("utf-8", errors="replace"))
+        except Exception:
+            continue  # a missing stylesheet never fails discovery
+    candidates = extract_brand_candidates(
+        body, base_url=base, homepage=homepage, extra_css="\n".join(css_texts)
+    )
+    return select_brand_hints(candidates, selector), candidates
+
+
 def discover_brand(
     url: str, *, fetcher: Fetcher | None = None, selector: BrandSelector | None = None
 ) -> BrandHints:
     """Validate, fetch, and extract brand hints for `url`. Raises BrandFetchError
     only when the page itself cannot be fetched; stylesheet and image failures
     degrade gracefully."""
-    cleaned = validate_public_url(url)
-    fetch = fetcher or default_fetcher
-    try:
-        body = fetch(cleaned)
-    except BrandFetchError:
-        raise
-    except Exception as exc:
-        raise BrandFetchError("Could not reach the website.") from exc
-
-    path = urlsplit(cleaned).path
-    homepage = path in ("", "/")
-    html = body.decode("utf-8", errors="replace")
-    css_texts: list[str] = []
-    for css_url in _stylesheet_urls(html, cleaned):
-        try:
-            css_texts.append(fetch(css_url)[:MAX_CSS_BYTES].decode("utf-8", errors="replace"))
-        except Exception:
-            continue  # a missing stylesheet never fails discovery
-    candidates = extract_brand_candidates(
-        body, base_url=cleaned, homepage=homepage, extra_css="\n".join(css_texts)
-    )
-    return select_brand_hints(candidates, selector)
+    return discover_brand_full(url, fetcher=fetcher, selector=selector)[0]
