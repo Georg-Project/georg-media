@@ -1178,7 +1178,7 @@ def feed_xml(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> byt
         raw_art = options.feed_artwork_url.strip()
         if raw_art.startswith("/") and not raw_art.startswith("//"):
             raw_art = f"{options.base}{raw_art}"
-        if raw_art.startswith(("https://", "http://")) and safe_href(raw_art):
+        if urlsplit(raw_art).scheme.lower() in {"http", "https"} and safe_href(raw_art):
             art_attr = xml_escape(raw_art, {'"': "&quot;"})
             artwork = (
                 f'<itunes:image href="{art_attr}"/>\n'
