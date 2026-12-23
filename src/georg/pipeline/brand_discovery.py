@@ -404,7 +404,9 @@ def _background_order(props: Mapping[str, str]) -> list[str]:
 
 def _attr(tag: str, name: str) -> str | None:
     match = re.search(
-        r"\b" + re.escape(name) + r"\s*=\s*([\"'])(.*?)\1", tag, re.IGNORECASE | re.DOTALL
+        r"(?<![A-Za-z0-9_:-])" + re.escape(name) + r"\s*=\s*([\"'])(.*?)\1",
+        tag,
+        re.IGNORECASE | re.DOTALL,
     )
     return unescape(match.group(2)).strip() if match else None
 

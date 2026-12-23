@@ -270,6 +270,16 @@ def test_srcset_web_variant_precedes_oversized_master_logo() -> None:
     assert "https://www.example.org/assets/logo-2400.png" in candidates.logo_urls
 
 
+def test_data_srcset_does_not_shadow_real_srcset() -> None:
+    html = b"""<html><body>
+    <header><img src="/assets/logo-master.png" data-srcset="/assets/ignore.png 512w"
+      srcset="/assets/logo-640.png 640w" alt="logo"></header>
+    </body></html>"""
+    candidates = extract_brand_candidates(html, base_url="https://www.example.org/")
+    assert candidates.logo_urls[0] == "https://www.example.org/assets/logo-640.png"
+    assert "https://www.example.org/assets/ignore.png" not in candidates.logo_urls
+
+
 def test_llm_prompt_includes_logo_dimensions_but_grounds_exact_urls() -> None:
     html = b"""<html><head><link rel="apple-touch-icon" href="/touch.png"></head><body>
     <header><img src="/assets/logo-master.png"
