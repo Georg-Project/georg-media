@@ -3066,12 +3066,30 @@ def test_sermon_page_renders_collapsible_scripture_readings(tmp_path: Path) -> N
     html = sermon_page_html(store)
     assert '<section class="scripture-readings">' in html
     assert html.count("<details>") == 1
+    assert "<h3>Scripture</h3>" in html
+    assert "<ul><li>" not in html
     assert '<summary>John 3:16-17 <span class="muted">(WEB)</span></summary>' in html
     assert '<sup class="verse-num">16</sup>' in html
     assert "God so loved the world" in html
     assert "World English Bible (Public Domain)" in html
+    assert 'href="../../../search/?q=John%203%3A16-17">More sermons on John 3:16-17</a>' in html
     # readings render above the audio player
     assert html.index("scripture-readings") < html.index("audio-player")
+
+
+def test_sermon_page_mixed_resolved_and_unresolvable_scripture(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(make_request(tmp_path, scripture=("John 3:16-17", "Genesis")))
+    html = sermon_page_html(store)
+    assert '<section class="scripture-readings">' in html
+    assert html.count("<details>") == 1
+    assert 'href="../../../search/?q=John%203%3A16-17">More sermons on John 3:16-17</a>' in html
+    assert (
+        '<p class="scripture-link-only"><a href="../../../search/?q=Genesis">Genesis</a></p>'
+        in html
+    )
+    assert "<ul>" not in html
 
 
 def test_sermon_page_skips_unresolvable_references(tmp_path: Path) -> None:
