@@ -315,7 +315,8 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
     });
     var play = doc.audio_url ?
       '<button type="button" class="play-button" data-audio-src="' + escapeHtml(doc.audio_url) +
-      '" aria-label="Play ' + escapeHtml(title) + '">Play</button>' : "";
+      '" aria-label="Play ' + escapeHtml(title) + '">Play</button>' :
+      '<span class="play-button-spacer" aria-hidden="true"></span>';
     var teaser = doc.teaser ? '<p class="teaser">' + escapeHtml(doc.teaser) + '</p>' : "";
     var topics = (doc.topic_links || []).map(function (topic) {
       return '<a class="topic-chip" href="' + escapeHtml(topic.url) + '">' +

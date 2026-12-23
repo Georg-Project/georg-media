@@ -1924,11 +1924,12 @@ def test_dense_home_listing_links_metadata_and_defers_audio(tmp_path: Path) -> N
     assert "<audio" not in home
     assert 'data-audio-src="https://sermons.example.org/assets/media/' in home
     assert "preload=" not in home
-    assert 'href="years/2025-2026/index.html"' in home
-    assert 'href="preachers/jane-doe/index.html"' in home
-    assert 'href="occasions/first-sunday-in-advent/index.html"' in home
-    assert 'href="search/index.html?q=John%203%3A16-17"' in home
-    assert 'class="topic-chip" href="topics/hope/index.html"' in home
+    assert 'href="years/2025-2026/"' in home
+    assert 'href="preachers/jane-doe/"' in home
+    assert 'href="occasions/first-sunday-in-advent/"' in home
+    assert 'href="search/?q=John%203%3A16-17"' in home
+    assert 'class="topic-chip" href="topics/hope/"' in home
+    assert "index.html" not in home
     assert 'class="teaser"' in home
     assert "Topics</a>" in home
 
@@ -1992,7 +1993,7 @@ def test_redundant_legacy_title_normalized_to_none_on_import(tmp_path: Path) -> 
     assert state["slug"].startswith("2015-03-01-third-sunday-in-advent")
     page = store.objects[state["canonical_path"] + "index.html"].decode()
     assert "<h1>Sermon for Third Sunday in Advent</h1>" in page
-    assert "../../../occasions/third-sunday-in-advent/index.html" in page
+    assert "../../../occasions/third-sunday-in-advent/" in page
     home = store.objects["index.html"].decode()
     assert "data-audio-src" not in home
     feed = store.objects["feed.xml"].decode()
@@ -2111,8 +2112,8 @@ def test_combined_scripture_renders_individual_search_links(tmp_path: Path) -> N
     state = state_objects(store)[0]
     assert state["metadata"]["scripture"] == ["Isaiah 40:1-11", "Matthew 11:2-11"]
     page = store.objects[state["canonical_path"] + "index.html"].decode()
-    assert 'href="../../../search/index.html?q=Isaiah%2040%3A1-11"' in page
-    assert 'href="../../../search/index.html?q=Matthew%2011%3A2-11"' in page
+    assert 'href="../../../search/?q=Isaiah%2040%3A1-11"' in page
+    assert 'href="../../../search/?q=Matthew%2011%3A2-11"' in page
     assert "Isaiah 40:1-11, Matthew 11:2-11" not in page
 
     catalog = json.loads(store.objects["catalog.json"])
@@ -2122,7 +2123,7 @@ def test_combined_scripture_renders_individual_search_links(tmp_path: Path) -> N
         "Isaiah 40:1-11",
         "Matthew 11:2-11",
     ]
-    assert sermon["scripture_links"][0]["url"].endswith("/search/index.html?q=Isaiah%2040%3A1-11")
+    assert sermon["scripture_links"][0]["url"].endswith("/search/?q=Isaiah%2040%3A1-11")
     assert sermon["scripture_ranges"] == [[23040001, 23040011], [40011002, 40011011]]
 
 
@@ -2156,11 +2157,11 @@ def test_generated_title_keeps_clickable_occasion_in_metadata(tmp_path: Path) ->
     state = state_objects(store)[0]
     page = store.objects[state["canonical_path"] + "index.html"].decode()
     assert "<h1>Sermon for Third Sunday in Advent</h1>" in page
-    assert 'href="../../../occasions/third-sunday-in-advent/index.html"' in page
+    assert 'href="../../../occasions/third-sunday-in-advent/"' in page
     home = store.objects["index.html"].decode()
     assert '<h2 class="entry-title"><a' in home
     assert "Sermon for Third Sunday in Advent" in home
-    assert 'href="occasions/third-sunday-in-advent/index.html"' in home
+    assert 'href="occasions/third-sunday-in-advent/"' in home
 
 
 def test_display_title_fallbacks_are_descriptive() -> None:
@@ -2603,6 +2604,86 @@ def test_builtin_calendar_occasion_names_use_liturgical_sections() -> None:
     assert occasion_sort_key("St. James of Jerusalem, Brother of Jesus and Martyr")[:2] == (2, 270)
 
 
+def test_reformation_all_saints_and_thanksgiving_order_in_church_year() -> None:
+    from georg.modules.outputs.static_archive.occasions import (
+        occasion_browse_groups,
+        occasion_section,
+        occasion_sort_key,
+    )
+
+    assert occasion_section("Reformation Day") == 1
+    assert occasion_section("All Saints' Day") == 1
+    assert occasion_section("Thanksgiving Eve") == 1
+    assert occasion_section("Thanksgiving Day") == 1
+    assert occasion_section("Memorial Service: Commemoration of Jane Example") == 3
+    assert occasion_browse_groups(
+        "Twelfth Sunday after Pentecost, Installation and Commissioning of a Pastor"
+    ) == ("Twelfth Sunday after Pentecost", "Installation and Commissioning of a Pastor")
+    assert occasion_browse_groups("Thanksgiving Day, Memorial Service for Jane Example") == (
+        "Thanksgiving Day",
+        "Memorial Service for Jane Example",
+    )
+    assert occasion_browse_groups("Christmas Eve - Early") == ("Christmas Eve",)
+    assert occasion_browse_groups("Easter Day - 8:00 AM") == ("Easter Day",)
+    assert (
+        occasion_sort_key("Twenty-sixth Sunday after Pentecost")
+        < occasion_sort_key("Reformation Day")
+        < occasion_sort_key("All Saints' Day")
+        < occasion_sort_key("Third-Last Sunday of the Church Year")
+        < occasion_sort_key("Last Sunday of the Church Year")
+        < occasion_sort_key("Thanksgiving Eve")
+        < occasion_sort_key("Thanksgiving Day")
+    )
+
+
+def test_combined_occasion_indexes_under_both_church_year_and_special_services(
+    tmp_path: Path,
+) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(
+        make_request(
+            tmp_path,
+            key="georg:test:combined-dual:archive",
+            title="Dual Occasion Sermon",
+            occasion="Twelfth Sunday after Pentecost, Installation of Pastor Example",
+            service_date=date(2018, 8, 12),
+        )
+    )
+    index = store.objects["occasions/index.html"].decode()
+    assert "Twelfth Sunday after Pentecost" in index
+    assert "Installation of Pastor Example" in index
+    assert "occasions/twelfth-sunday-after-pentecost/index.html" in store.objects
+    assert "occasions/installation-of-pastor-example/index.html" in store.objects
+
+
+def test_no_audio_sermon_row_renders_play_button_spacer() -> None:
+    from georg.modules.outputs.static_archive.search import search_js
+    from georg.modules.outputs.static_archive.theme import theme_css
+
+    opts = StaticArchiveOptions(
+        bucket="archive",
+        base_url="https://sermons.example.org",
+        church_name="Example Church",
+        archive_title="Example Church Sermons",
+        accent="#9e4c37",
+    )
+    row = render.sermon_entry_html(
+        opts,
+        {
+            "publication_key": "georg:test:text-only:archive",
+            "service_date": "2020-01-05",
+            "slug": "2020-01-05-text-only",
+            "canonical_path": "sermons/2020/2020-01-05-text-only/",
+            "metadata": {"title": "Text Only Sermon"},
+        },
+        "",
+    )
+    assert '<span class="play-button-spacer" aria-hidden="true"></span>' in row
+    assert "play-button-spacer" in search_js().decode()
+    assert ".play-button-spacer" in theme_css(opts)
+
+
 def test_feast_special_and_funeral_sections_order_and_fallback() -> None:
     labels = {
         "reformation": "Reformation Day",
@@ -2617,20 +2698,23 @@ def test_feast_special_and_funeral_sections_order_and_fallback() -> None:
     }
     sections = render.sectioned_occasion_keys(tuple(labels), labels)
     assert [heading for heading, _keys in sections] == [
+        "Church Year",
         "Feasts, Festivals & Commemorations",
         "Special Services",
-        "Funerals & Memorial Services",
     ]
-    feast_order = [labels[key] for key in sections[0][1]]
+    assert [labels[key] for key in sections[0][1]] == [
+        "Reformation Day",
+        "Thanksgiving Day",
+    ]
+    feast_order = [labels[key] for key in sections[1][1]]
     assert feast_order == [
         "St. Andrew",
         "Confession of St. Peter",
         "The Annunciation of Our Lord",
-        "Reformation Day",
-        "Thanksgiving Day",
         "St. Example the Confessor",
     ]
     assert [labels[key] for key in sections[2][1]] == [
+        "A Media Workshop",
         "Funeral for John Example",
         "Memorial Service for Jane Example",
     ]
@@ -2645,6 +2729,7 @@ def test_occasion_index_uses_section_headings_and_liturgical_order(tmp_path: Pat
     occasions = [
         ("georg:test:ordering-workshop:archive", "A Media Workshop", date(2026, 1, 4)),
         ("georg:test:ordering-reformation:archive", "Reformation Day", date(2026, 10, 31)),
+        ("georg:test:ordering-andrew:archive", "St. Andrew, Apostle", date(2026, 11, 30)),
         ("georg:test:ordering-advent:archive", "First Sunday in Advent", date(2026, 11, 29)),
         ("georg:test:ordering-funeral:archive", "Funeral for John Example", date(2026, 2, 1)),
     ]
@@ -2662,9 +2747,10 @@ def test_occasion_index_uses_section_headings_and_liturgical_order(tmp_path: Pat
     assert "<h2>Church Year</h2>" in index
     assert "<h2>Feasts, Festivals &amp; Commemorations</h2>" in index
     assert "<h2>Special Services</h2>" in index
-    assert "<h2>Funerals &amp; Memorial Services</h2>" in index
+    assert "Funerals &amp; Memorial Services" not in index
     assert index.index("First Sunday in Advent") < index.index("Reformation Day")
-    assert index.index("Reformation Day") < index.index("A Media Workshop")
+    assert index.index("Reformation Day") < index.index("St. Andrew, Apostle")
+    assert index.index("St. Andrew, Apostle") < index.index("A Media Workshop")
     assert index.index("A Media Workshop") < index.index("Funeral for John Example")
 
 
@@ -2702,14 +2788,14 @@ def test_folded_occasions_preserve_full_labels_and_link_to_base_group(tmp_path: 
     )
     assert "occasions/christmas-eve/index.html" in store.objects
     redirect = store.objects["occasions/christmas-eve-early/index.html"].decode()
-    assert 'content="0; url=../christmas-eve/index.html"' in redirect
-    assert 'href="../christmas-eve/index.html"' in redirect
+    assert 'content="0; url=../christmas-eve/"' in redirect
+    assert 'href="../christmas-eve/"' in redirect
     assert 'name="robots" content="noindex"' in redirect
 
     home = store.objects["index.html"].decode()
     assert "Christmas Eve (early)" in home
     assert "Christmas Eve (late)" in home
-    assert 'href="occasions/christmas-eve/index.html">Christmas Eve (early)</a>' in home
+    assert 'href="occasions/christmas-eve/">Christmas Eve (early)</a>' in home
 
     state_key = next(
         key
@@ -2718,7 +2804,7 @@ def test_folded_occasions_preserve_full_labels_and_link_to_base_group(tmp_path: 
     )
     state = json.loads(store.objects[state_key])
     page = store.objects[state["canonical_path"] + "index.html"].decode()
-    assert 'href="../../../occasions/christmas-eve/index.html">Christmas Eve (early)</a>' in page
+    assert 'href="../../../occasions/christmas-eve/">Christmas Eve (early)</a>' in page
 
     catalog = json.loads(store.objects["catalog.json"])
     early = next(row for row in catalog["sermons"] if row["title"] == "Early Christmas Sermon")
