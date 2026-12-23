@@ -308,15 +308,23 @@ def normalize_color(value: str) -> str | None:
     return None
 
 
+_GENERIC_PAGE_TITLES = frozenset({"home", "homepage", "welcome", "index"})
+
+
 def _split_title(title: str, *, homepage: bool) -> str:
     """Pick the site-name segment of a `<title>`: on a homepage the site name
-    leads (`First Lutheran Church | Springfield`), on a subpage it trails
-    (`Sermons | First Lutheran Church`)."""
+    leads (`First Lutheran Church | Springfield`) unless the leading segment is
+    a generic page label (`Home | First Lutheran Church`), and on a subpage it
+    trails (`Sermons | First Lutheran Church`)."""
     for sep in _TITLE_SEPARATORS:
         if sep in title:
             parts = [p.strip() for p in title.split(sep) if p.strip()]
             if len(parts) > 1:
-                return parts[0] if homepage else parts[-1]
+                if homepage:
+                    if parts[0].lower() in _GENERIC_PAGE_TITLES:
+                        return parts[-1]
+                    return parts[0]
+                return parts[-1]
     return title
 
 
@@ -876,16 +884,28 @@ def fetch_brand_image(url: str, *, max_bytes: int, fetcher: Fetcher | None = Non
     return data
 
 
+def _has_image_metrics(info: LogoInfo) -> bool:
+    return info.srcset_width is not None or (info.width is not None and info.height is not None)
+
+
 def _merge_candidates(primary: BrandCandidates, secondary: BrandCandidates) -> BrandCandidates:
     """Merge two extracted candidate sets, keeping `primary` (e.g. site root
-    homepage) candidates ahead of `secondary` (e.g. a subpage) without duplicates."""
-    logo_urls = _dedup([*primary.logo_urls, *secondary.logo_urls])
+    homepage) candidates ahead of `secondary` (e.g. a subpage) without duplicates.
+    Dimensioned/responsive logo images always rank ahead of bare icon fallbacks."""
+    combined_info = (*primary.logo_info, *secondary.logo_info)
+    ranked_info = [
+        *(info for info in combined_info if _has_image_metrics(info)),
+        *(info for info in combined_info if not _has_image_metrics(info)),
+    ]
     logo_info: list[LogoInfo] = []
     seen: set[str] = set()
-    for info in (*primary.logo_info, *secondary.logo_info):
-        if info.url in logo_urls and info.url not in seen:
+    for info in ranked_info:
+        if info.url not in seen:
             seen.add(info.url)
             logo_info.append(info)
+    logo_urls = _dedup(
+        [*(info.url for info in logo_info), *primary.logo_urls, *secondary.logo_urls]
+    )
     return BrandCandidates(
         church_names=_dedup([*primary.church_names, *secondary.church_names]),
         accent_colors=_dedup([*primary.accent_colors, *secondary.accent_colors]),

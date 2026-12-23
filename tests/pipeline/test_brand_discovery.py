@@ -908,3 +908,30 @@ def test_discover_brand_subpage_merges_root_homepage_wordmark() -> None:
     assert hints.church_name == "Example Lutheran Church"
     assert hints.logo_url == "https://cdn.example.org/wordmark-512.png"
     assert candidates.logo_urls[0] == "https://cdn.example.org/wordmark-512.png"
+
+
+def test_discover_brand_subpage_ignores_generic_home_title_and_keeps_subpage_wordmark() -> None:
+    from georg.pipeline.brand_discovery import discover_brand_full
+
+    pages = {
+        "https://example.org/worship/sermons": (
+            b"<html><head>"
+            b"<title>Sermons | Grace Lutheran Church</title>"
+            b"</head><body><header>"
+            b'<img alt="Logo" width="800" height="160" '
+            b'src="https://cdn.example.org/subpage-wordmark.png">'
+            b"</header></body></html>"
+        ),
+        "https://example.org/": (
+            b"<html><head>"
+            b"<title>Home | Grace Lutheran Church</title>"
+            b'<link rel="apple-touch-icon" href="/icon-180.png">'
+            b"</head><body><p>Welcome</p></body></html>"
+        ),
+    }
+
+    hints, _ = discover_brand_full(
+        "https://example.org/worship/sermons", fetcher=lambda u: pages[u]
+    )
+    assert hints.church_name == "Grace Lutheran Church"
+    assert hints.logo_url == "https://cdn.example.org/subpage-wordmark.png"
