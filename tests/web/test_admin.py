@@ -432,7 +432,7 @@ def test_admin_changes_validates_reverts_and_audits_a_setting(env: Env) -> None:
     ok = _post(env, "/admin/settings", key="retention.days", value="45")
     assert ok.status_code == 200
     page = env.client.get("/admin/settings").text
-    assert 'value="45"' in page and "changed in Georg" in page
+    assert 'value="45"' in page and "changed in Georg Media" in page
     assert ("settings.change", "retention.days") in _audit(env)
     with session_factory(env.engine).begin() as s:
         entry = next(

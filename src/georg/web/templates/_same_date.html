@@ -1,7 +1,7 @@
 {% if same_date and (same_date.posts or same_date.failed) %}
 <div class="warning" id="same-date" role="status">
   {% for post in same_date.posts %}
-  <p>Published outside Georg for this date: <a href="{{ post.link }}">{{ post.title }}</a></p>
+  <p>Published outside Georg Media for this date: <a href="{{ post.link }}">{{ post.title }}</a></p>
   {% endfor %}
   {% if same_date.failed %}<p>Couldn't check the website for another sermon on this date.</p>{% endif %}
 </div>

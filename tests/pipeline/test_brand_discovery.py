@@ -1,0 +1,796 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Offline tests for automatic brand discovery: deterministic candidate extraction
+(colors, titles, logos, favicons), SSRF hardening, strictly grounded LLM selection,
+and the rebuild-time persist-and-fallback integration. No test touches the network:
+every fetch and every LLM completion is injected."""
+
+import struct
+import zlib
+from pathlib import Path
+
+import pytest
+from sqlalchemy import Engine
+
+from georg.core.config import GeorgConfig
+from georg.db.engine import session_factory
+from georg.db.module_store import create_module_with_secrets
+from georg.db.repositories import ModuleConfigRepository
+from georg.pipeline.brand_discovery import (
+    BrandCandidates,
+    BrandFetchError,
+    discover_brand,
+    extract_brand_candidates,
+    extract_llm_json,
+    fetch_brand_image,
+    make_llm_selector,
+    normalize_color,
+    select_brand_hints,
+    validate_public_url,
+)
+from georg.pipeline.branding import rediscover_static_archive_branding
+
+
+def make_png(width: int = 2, height: int = 2) -> bytes:
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(data))
+            + kind
+            + data
+            + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+        )
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    row = b"\x00" + b"\x9e\x4c\x37" * width
+    idat = zlib.compress(row * height)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
+
+
+PNG = make_png()
+
+
+def test_validate_public_url_rejects_private_targets() -> None:
+    for url in (
+        "http://169.254.169.254/latest/meta-data",
+        "http://127.0.0.1/admin",
+        "http://[::1]/",
+        "ftp://example.org",
+        "notaurl",
+    ):
+        with pytest.raises(BrandFetchError):
+            validate_public_url(url)
+    assert validate_public_url("https://example.org") == "https://example.org"
+
+
+def test_normalize_color_formats() -> None:
+    assert normalize_color("#9e4c37") == "#9e4c37"
+    assert normalize_color("#9E4C37") == "#9e4c37"
+    assert normalize_color("#abc") == "#aabbcc"
+    assert normalize_color("rgb(158, 76, 55)") == "#9e4c37"
+    assert normalize_color("rgb(158,76,55)") == "#9e4c37"
+    assert normalize_color("rgba(1, 2, 3, 0.5)") is None
+    assert normalize_color("red") is None
+    assert normalize_color("#abcd") is None
+
+
+def test_title_homepage_prefers_left_segment() -> None:
+    html = b"<html><head><title>First Example Church | Springfield</title></head></html>"
+    candidates = extract_brand_candidates(html, homepage=True)
+    assert candidates.church_names[0] == "First Example Church"
+    hints = select_brand_hints(candidates)
+    assert hints.church_name == "First Example Church"
+    assert hints.archive_title == "First Example Church Sermons"
+
+
+def test_title_subpage_prefers_right_segment() -> None:
+    html = b"<html><head><title>Sermons | First Example Church</title></head></html>"
+    candidates = extract_brand_candidates(html, homepage=False)
+    assert candidates.church_names[0] == "First Example Church"
+
+
+def test_title_dash_and_emdash_separators() -> None:
+    sub = extract_brand_candidates(b"<title>Sermons - First Example Church</title>", homepage=False)
+    assert sub.church_names[0] == "First Example Church"
+    home = extract_brand_candidates(
+        "<title>First Example Church \u2014 Springfield</title>".encode(), homepage=True
+    )
+    assert home.church_names[0] == "First Example Church"
+    endash = extract_brand_candidates(
+        "<title>First Example Church \u2013 Springfield</title>".encode(), homepage=True
+    )
+    assert endash.church_names[0] == "First Example Church"
+
+
+def test_og_site_name_wins_over_title() -> None:
+    html = b"""<html><head>
+    <title>Welcome | Example Community Church</title>
+    <meta property="og:site_name" content="Example Community Church">
+    </head></html>"""
+    candidates = extract_brand_candidates(html, homepage=True)
+    assert candidates.church_names[0] == "Example Community Church"
+
+
+def test_h1_fallback_name() -> None:
+    html = b"<html><body><h1>Example Chapel</h1></body></html>"
+    candidates = extract_brand_candidates(html)
+    assert "Example Chapel" in candidates.church_names
+
+
+def test_accent_from_theme_color() -> None:
+    html = b'<html><head><meta name="theme-color" content="#9E4C37"></head></html>'
+    hints = select_brand_hints(extract_brand_candidates(html))
+    assert hints.accent == "#9e4c37"
+
+
+def test_accent_short_hex_and_rgb_function() -> None:
+    html = b"<style>:root{--primary:#a52}</style>"
+    assert select_brand_hints(extract_brand_candidates(html)).accent == "#aa5522"
+    html = b"<style>:root{--primary:rgb(158, 76, 55)}</style>"
+    assert select_brand_hints(extract_brand_candidates(html)).accent == "#9e4c37"
+
+
+def test_accent_semantic_var_priority() -> None:
+    html = b"<style>:root{--brand:#111111;--accent:#222222;--primary:#333333}</style>"
+    assert select_brand_hints(extract_brand_candidates(html)).accent == "#222222"
+
+
+def test_accent_inline_link_color_fallback() -> None:
+    html = b'<html><body><a style="color: #9e4c37" href="/">Home</a></body></html>'
+    assert select_brand_hints(extract_brand_candidates(html)).accent == "#9e4c37"
+
+
+def test_accent_palette_fallback_skips_neutrals_and_generic_blues() -> None:
+    html = b"""<style>:root{
+      --token-gray-100:#f5f5f5; --token-black:#111111;
+      --token-link:#0099ff; --token-brand-warm:#9e4c37}</style>"""
+    hints = select_brand_hints(extract_brand_candidates(html))
+    assert hints.accent == "#9e4c37"
+
+
+def test_accent_palette_generic_blue_only_as_last_resort() -> None:
+    html = b"<style>:root{--token-link:#0088ff;--token-gray:#cccccc}</style>"
+    hints = select_brand_hints(extract_brand_candidates(html))
+    assert hints.accent == "#0088ff"
+
+
+def test_background_semantic_var() -> None:
+    html = b"<style>:root{--background:#fcf8f0}</style>"
+    assert select_brand_hints(extract_brand_candidates(html)).background == "#fcf8f0"
+
+
+def test_background_body_rule_and_rgb() -> None:
+    html = b"<style>body{background-color:rgb(252, 248, 240)}</style>"
+    assert select_brand_hints(extract_brand_candidates(html)).background == "#fcf8f0"
+    html = b"<style>html { background: #f3ecdf url(x.png) }</style>"
+    assert select_brand_hints(extract_brand_candidates(html)).background == "#f3ecdf"
+
+
+def test_background_light_palette_prefers_tinted_over_white() -> None:
+    html = b"""<style>:root{
+      --token-white:#ffffff; --token-parchment:#fcf8f0; --token-dark:#222222}</style>"""
+    hints = select_brand_hints(extract_brand_candidates(html))
+    assert hints.background == "#fcf8f0"
+    # White alone is still usable when nothing tinted exists.
+    html = b"<style>:root{--token-white:#ffffff;--token-dark:#222222}</style>"
+    assert select_brand_hints(extract_brand_candidates(html)).background == "#ffffff"
+
+
+def test_external_stylesheet_colors() -> None:
+    page = b'<html><head><link rel="stylesheet" href="/site.css"></head></html>'
+
+    def fake_fetch(url: str) -> bytes:
+        if url.endswith("/site.css"):
+            return b":root{--color-primary:#9e4c37;--surface:#fcf8f0}"
+        return page
+
+    hints = discover_brand("https://www.example.org/", fetcher=fake_fetch)
+    assert hints.accent == "#9e4c37"
+    assert hints.background == "#fcf8f0"
+
+
+def test_external_stylesheet_failure_is_ignored() -> None:
+    page = (
+        b'<html><head><link rel="stylesheet" href="/missing.css">'
+        b"<style>:root{--accent:#123456}</style></head></html>"
+    )
+
+    def fake_fetch(url: str) -> bytes:
+        if url.endswith(".css"):
+            raise OSError("no network in tests")
+        return page
+
+    hints = discover_brand("https://www.example.org/", fetcher=fake_fetch)
+    assert hints.accent == "#123456"
+
+
+def test_external_stylesheet_ssrf_rejected() -> None:
+    page = b'<html><head><link rel="stylesheet" href="http://169.254.169.254/x.css"></head></html>'
+    fetched: list[str] = []
+
+    def fake_fetch(url: str) -> bytes:
+        fetched.append(url)
+        return page
+
+    discover_brand("https://www.example.org/", fetcher=fake_fetch)
+    assert all("169.254.169.254" not in url for url in fetched)
+
+
+def test_at_most_two_stylesheets_fetched() -> None:
+    links = b"".join(b'<link rel="stylesheet" href="/%d.css">' % i for i in range(4))
+    page = b"<html><head>" + links + b"</head></html>"
+    css_fetches: list[str] = []
+
+    def fake_fetch(url: str) -> bytes:
+        if url.endswith(".css"):
+            css_fetches.append(url)
+            return b""
+        return page
+
+    discover_brand("https://www.example.org/", fetcher=fake_fetch)
+    assert len(css_fetches) == 2
+
+
+def test_favicon_prefers_png_over_svg() -> None:
+    html = b"""<html><head>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+    <link rel="icon" type="image/png" href="/favicon.png">
+    </head></html>"""
+    hints = select_brand_hints(extract_brand_candidates(html, base_url="https://www.example.org/"))
+    assert hints.favicon_url == "https://www.example.org/favicon.png"
+
+
+def test_favicon_apple_touch_icon_and_relative_resolution() -> None:
+    html = b'<html><head><link rel="apple-touch-icon" href="icons/touch.png"></head></html>'
+    hints = select_brand_hints(
+        extract_brand_candidates(html, base_url="https://www.example.org/about/")
+    )
+    assert hints.favicon_url == "https://www.example.org/about/icons/touch.png"
+
+
+def test_logo_from_header_img() -> None:
+    html = b"""<html><body>
+    <header><img src="/static/logo.png" alt="Example Church logo"></header>
+    <img src="/content/photo.png" alt="picnic">
+    </body></html>"""
+    hints = select_brand_hints(extract_brand_candidates(html, base_url="https://www.example.org/"))
+    assert hints.logo_url == "https://www.example.org/static/logo.png"
+
+
+def test_logo_fallback_apple_touch_icon_then_og_image() -> None:
+    html = (
+        b'<html><head><link rel="apple-touch-icon" href="/touch.png">'
+        b'<meta property="og:image" content="https://cdn.example.org/share.png"></head></html>'
+    )
+    candidates = extract_brand_candidates(html, base_url="https://www.example.org/")
+    assert "https://www.example.org/touch.png" in candidates.logo_urls
+    assert "https://cdn.example.org/share.png" in candidates.logo_urls
+    og_only = b'<html><head><meta property="og:image" content="/share.png"></head></html>'
+    hints = select_brand_hints(
+        extract_brand_candidates(og_only, base_url="https://www.example.org/")
+    )
+    assert hints.logo_url == "https://www.example.org/share.png"
+
+
+def test_private_image_urls_are_dropped() -> None:
+    html = b"""<html><head>
+    <link rel="icon" href="http://169.254.169.254/favicon.png">
+    <meta property="og:image" content="http://127.0.0.1/internal.png">
+    </head><body><header><img src="http://192.168.1.1/logo.png" alt="logo"></header></html>"""
+    candidates = extract_brand_candidates(html, base_url="https://www.example.org/")
+    assert candidates.favicon_urls == ()
+    assert candidates.logo_urls == ()
+
+
+def test_data_uris_are_dropped() -> None:
+    html = b'<html><head><link rel="icon" href="data:image/png;base64,AAAA"></head></html>'
+    candidates = extract_brand_candidates(html, base_url="https://www.example.org/")
+    assert candidates.favicon_urls == ()
+
+
+def test_llm_selector_pick_is_grounded() -> None:
+    candidates = extract_brand_candidates(
+        b"""<html><head><title>Sermons | First Example Church</title>
+        <style>:root{--accent:#9e4c37;--background:#fcf8f0}</style>
+        <link rel="icon" href="/favicon.png"></head>
+        <body><header><img src="/logo.png" alt="logo"></header></body></html>""",
+        base_url="https://www.example.org/",
+        homepage=False,
+    )
+
+    def fake_complete(prompt: str) -> str:
+        assert "First Example Church" in prompt
+        assert "#9e4c37" in prompt
+        assert "<html>" not in prompt  # candidates only, never raw page HTML
+        return (
+            '{"church_name": "First Example Church", "accent": "#9e4c37",'
+            ' "background": "#fcf8f0", "logo_url": "https://www.example.org/logo.png",'
+            ' "favicon_url": "https://www.example.org/favicon.png"}'
+        )
+
+    hints = select_brand_hints(candidates, make_llm_selector(fake_complete))
+    assert hints.church_name == "First Example Church"
+    assert hints.accent == "#9e4c37"
+    assert hints.background == "#fcf8f0"
+    assert hints.logo_url == "https://www.example.org/logo.png"
+    assert hints.favicon_url == "https://www.example.org/favicon.png"
+
+
+def test_llm_hallucinated_values_are_rejected() -> None:
+    candidates = BrandCandidates(
+        church_names=("Real Church",),
+        accent_colors=("#9e4c37",),
+        background_colors=("#fcf8f0",),
+        logo_urls=("https://www.example.org/logo.png",),
+        favicon_urls=(),
+    )
+
+    def hallucinating(prompt: str) -> str:
+        return (
+            '{"church_name": "Invented Church", "accent": "#deadbe",'
+            ' "background": "#000000", "logo_url": "https://evil.example.com/x.png",'
+            ' "favicon_url": "https://evil.example.com/f.ico"}'
+        )
+
+    hints = select_brand_hints(candidates, make_llm_selector(hallucinating))
+    # Every hallucinated value falls back to the deterministic candidate.
+    assert hints.church_name == "Real Church"
+    assert hints.accent == "#9e4c37"
+    assert hints.background == "#fcf8f0"
+    assert hints.logo_url == "https://www.example.org/logo.png"
+    assert hints.favicon_url is None
+
+
+def test_llm_invalid_json_and_failure_fall_back() -> None:
+    candidates = BrandCandidates(church_names=("Real Church",), accent_colors=("#9e4c37",))
+    garbage = make_llm_selector(lambda prompt: "I cannot help with that.")
+    hints = select_brand_hints(candidates, garbage)
+    assert hints.church_name == "Real Church"
+
+    def broken(prompt: str) -> str:
+        raise RuntimeError("model crashed")
+
+    hints = select_brand_hints(candidates, make_llm_selector(broken))
+    assert hints.church_name == "Real Church"
+    assert hints.accent == "#9e4c37"
+
+
+def test_extract_llm_json_tolerates_prose_and_think_blocks() -> None:
+    assert extract_llm_json('{"accent": "#9e4c37"}') == {"accent": "#9e4c37"}
+    reply = '<think>reasoning</think>Sure! Here you go: {"accent": "#9e4c37"} done.'
+    assert extract_llm_json(reply) == {"accent": "#9e4c37"}
+    with pytest.raises(ValueError):
+        extract_llm_json("no json here")
+
+
+def test_fetch_brand_image_caps_and_validates() -> None:
+    def fake_fetch(url: str) -> bytes:
+        return PNG
+
+    assert (
+        fetch_brand_image("https://www.example.org/logo.png", max_bytes=1024, fetcher=fake_fetch)
+        == PNG
+    )
+    assert (
+        fetch_brand_image("https://www.example.org/big.png", max_bytes=4, fetcher=fake_fetch)
+        is None
+    )
+    assert (
+        fetch_brand_image("http://169.254.169.254/logo.png", max_bytes=1024, fetcher=fake_fetch)
+        is None
+    )
+
+    def broken(url: str) -> bytes:
+        raise OSError("offline")
+
+    assert (
+        fetch_brand_image("https://www.example.org/x.png", max_bytes=1024, fetcher=broken) is None
+    )
+
+
+def test_discover_brand_end_to_end_offline() -> None:
+    page = b"""<html><head>
+    <title>First Example Church | Springfield</title>
+    <meta name="theme-color" content="#9e4c37">
+    <link rel="icon" href="/favicon.png">
+    </head><body><header><img src="/logo.png" alt="logo"></header></body></html>"""
+
+    def fake_fetch(url: str) -> bytes:
+        return page
+
+    hints = discover_brand("https://www.example.org/", fetcher=fake_fetch)
+    assert hints.church_name == "First Example Church"
+    assert hints.archive_title == "First Example Church Sermons"
+    assert hints.accent == "#9e4c37"
+    assert hints.logo_url == "https://www.example.org/logo.png"
+    assert hints.favicon_url == "https://www.example.org/favicon.png"
+
+    def broken_fetch(url: str) -> bytes:
+        raise OSError("no network in tests")
+
+    with pytest.raises(BrandFetchError):
+        discover_brand("https://www.example.org/", fetcher=broken_fetch)
+
+
+def test_apostrophe_in_double_quoted_meta() -> None:
+    html = (
+        b'<html><head><meta property="og:site_name" content="St. Example\'s Church"></head></html>'
+    )
+    candidates = extract_brand_candidates(html)
+    assert candidates.church_names[0] == "St. Example's Church"
+
+
+# --- rebuild-time integration: persist and fall back to last-known -----------
+
+
+def _config(tmp_path: Path) -> GeorgConfig:
+    return GeorgConfig.model_validate(
+        {
+            "instance": "test",
+            "data_dir": tmp_path / "data",
+            "inputs": [],
+            "processors": {
+                k: {"type": "unused"}
+                for k in ("classifier", "detector", "transcriber", "formatter", "metadata")
+            },
+            "outputs": [],
+        }
+    )
+
+
+BRAND_PAGE = b"""<html><head>
+<title>First Example Church | Springfield</title>
+<meta name="theme-color" content="#9e4c37">
+<style>:root{--surface:#fcf8f0}</style>
+<link rel="icon" href="/favicon.png">
+</head><body><header><img src="/logo.png" alt="logo"></header></body></html>"""
+
+
+def _seed_archive(engine: Engine, *, church_url: str) -> None:
+    from georg.core.secrets import generate_key  # noqa: F401 - keep import local
+
+    sessions = session_factory(engine)
+    with sessions.begin() as s:
+        create_module_with_secrets(
+            s,
+            kind="output",
+            name="archive",
+            module_type="static_archive",
+            options={
+                "bucket": "b",
+                "base_url": "https://sermons.example.org",
+                "church_url": church_url,
+                "church_name": "Church",
+                "archive_title": "Sermons",
+                "accent": "#354f8c",
+            },
+            renditions=("sermon",),
+        )
+
+
+def _target_config(church_url: str) -> object:
+    from georg.core.config import OutputConfig
+
+    return OutputConfig.model_validate(
+        {
+            "name": "archive",
+            "type": "static_archive",
+            "renditions": ["sermon"],
+            "options": {
+                "bucket": "b",
+                "base_url": "https://sermons.example.org",
+                "church_url": church_url,
+                "church_name": "Church",
+                "archive_title": "Sermons",
+                "accent": "#354f8c",
+            },
+        }
+    )
+
+
+def test_rediscovery_persists_and_falls_back_to_last_known(tmp_path: Path, engine: Engine) -> None:
+    """Once the main site has ever been reachable, a later outage falls back to the
+    last-known discovered branding persisted in the saved output version."""
+    config = _config(tmp_path)
+    sessions = session_factory(engine)
+    _seed_archive(engine, church_url="https://www.example.org/")
+    target = _target_config("https://www.example.org/")
+
+    def site_up(url: str) -> bytes:
+        if url.endswith((".png",)):
+            return PNG
+        return BRAND_PAGE
+
+    merged = rediscover_static_archive_branding(
+        config, sessions, target, fetcher=site_up, resolve_selector=False
+    )
+    assert merged.options["church_name"] == "First Example Church"
+    assert merged.options["archive_title"] == "First Example Church Sermons"
+    assert merged.options["accent"] == "#9e4c37"
+    assert merged.options["background"] == "#fcf8f0"
+    assert str(merged.options["logo_asset"]).startswith("asset:")
+    assert str(merged.options["favicon_asset"]).startswith("asset:")
+
+    # The discovered values are persisted into the saved version.
+    with sessions() as s:
+        repo = ModuleConfigRepository(s)
+        mod = repo.by_name("output", "archive")
+        assert mod is not None
+        stored = dict(repo.current_version(mod.id).options)
+    assert stored["accent"] == "#9e4c37"
+    assert stored["background"] == "#fcf8f0"
+    assert stored["church_name"] == "First Example Church"
+    assert str(stored["logo_asset"]).startswith("asset:")
+
+    # Later the site is down: the stored (last-known) options are used unchanged.
+    def site_down(url: str) -> bytes:
+        raise OSError("main site unreachable")
+
+    stored_target = target.model_copy(update={"options": {**target.options, **stored}})
+    fallback = rediscover_static_archive_branding(
+        config, sessions, stored_target, fetcher=site_down, resolve_selector=False
+    )
+    assert fallback.options["accent"] == "#9e4c37"
+    assert fallback.options["church_name"] == "First Example Church"
+    assert fallback.options["logo_asset"] == stored["logo_asset"]
+
+    # And the persisted values are not clobbered by the outage.
+    with sessions() as s:
+        repo = ModuleConfigRepository(s)
+        mod = repo.by_name("output", "archive")
+        assert mod is not None
+        assert repo.current_version(mod.id).options["accent"] == "#9e4c37"
+
+
+def test_rediscovery_partial_hints_keep_other_stored_values(tmp_path: Path, engine: Engine) -> None:
+    """A run that discovers only some fields overwrites only those fields."""
+    config = _config(tmp_path)
+    sessions = session_factory(engine)
+    _seed_archive(engine, church_url="https://www.example.org/")
+    target = _target_config("https://www.example.org/")
+    target = target.model_copy(
+        update={"options": {**target.options, "accent": "#354f8c", "background": "#fafafa"}}
+    )
+    colors_only = b'<html><head><meta name="theme-color" content="#9e4c37"></head></html>'
+
+    merged = rediscover_static_archive_branding(
+        config, sessions, target, fetcher=lambda url: colors_only, resolve_selector=False
+    )
+    assert merged.options["accent"] == "#9e4c37"  # rediscovered
+    assert merged.options["background"] == "#fafafa"  # untouched stored value
+
+
+def test_rediscovery_without_church_url_is_noop(tmp_path: Path, engine: Engine) -> None:
+    config = _config(tmp_path)
+    sessions = session_factory(engine)
+    target = _target_config("")
+    target = target.model_copy(update={"options": {"bucket": "b"}})
+
+    def explode(url: str) -> bytes:
+        raise AssertionError("no fetch should happen without church_url")
+
+    result = rediscover_static_archive_branding(
+        config, sessions, target, fetcher=explode, resolve_selector=False
+    )
+    assert result.options == target.options
+
+
+def test_rebuild_output_rediscovers_branding(
+    tmp_path: Path, engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """End to end: the rebuild path rediscovers branding before constructing the output."""
+    config = _config(tmp_path)
+    sessions = session_factory(engine)
+    _seed_archive(engine, church_url="https://www.example.org/")
+    target = _target_config("https://www.example.org/")
+    config = config.model_copy(update={"outputs": [target]})
+
+    def site_up(url: str) -> bytes:
+        if url.endswith(".png"):
+            return PNG
+        return BRAND_PAGE
+
+    monkeypatch.setattr("georg.pipeline.brand_discovery.default_fetcher", site_up)
+    monkeypatch.setattr(
+        "georg.pipeline.brand_discovery._fetch_redirects",
+        lambda url: (BRAND_PAGE, url),
+    )
+
+    seen_options: list[dict] = []
+
+    class FakeOutput:
+        name = "archive"
+
+        def rebuild(self) -> None:
+            pass
+
+    def fake_build_output(output_config: object, **kwargs: object) -> FakeOutput:
+        seen_options.append(dict(output_config.options))  # type: ignore[attr-defined]
+        return FakeOutput()
+
+    monkeypatch.setattr("georg.pipeline.service.build_output", fake_build_output)
+    from georg.pipeline.service import rebuild_output
+
+    rebuild_output(config, sessions, "archive")
+    assert seen_options
+    assert seen_options[0]["church_name"] == "First Example Church"
+    assert seen_options[0]["accent"] == "#9e4c37"
+
+
+def test_meta_content_collapses_line_breaks() -> None:
+    """Single-line inputs cannot hold line breaks; the joined words must keep
+    their separating space."""
+    html = (
+        b'<html><head><meta property="og:site_name" content="Grace\nCommunity Church">'
+        b"</head></html>"
+    )
+    candidates = extract_brand_candidates(html)
+    assert candidates.church_names[0] == "Grace Community Church"
+
+
+def test_validate_public_url_keeps_unicode_path() -> None:
+    """Non-ASCII URL paths must be percent-encoded at request time, not rejected."""
+    from urllib.parse import quote
+
+    url = validate_public_url("https://example.org/café/données")
+    assert url == "https://example.org/café/données"
+    assert quote("/café/données", safe="/%:@!$&'()*+,;=-._~") == "/caf%C3%A9/donn%C3%A9es"
+
+
+def test_redirected_page_resolves_relative_urls_against_final_base(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After a redirect the document base changes: relative stylesheets and images
+    must resolve against the final URL, not the originally requested one."""
+    final = "https://www.example.org/en/"
+    page = (
+        b'<html><head><link rel="stylesheet" href="site.css">'
+        b'<link rel="icon" href="favicon.png"></head>'
+        b'<body><header><img src="logo.png" alt="logo"></header></body>'
+    )
+
+    def fake_fetch(url: str) -> bytes:
+        if url.endswith("site.css"):
+            return b":root{--accent:#9e4c37}"
+        return page
+
+    monkeypatch.setattr(
+        "georg.pipeline.brand_discovery._fetch_redirects", lambda url: (page, final)
+    )
+    monkeypatch.setattr("georg.pipeline.brand_discovery.default_fetcher", fake_fetch)
+    hints = discover_brand("https://example.org/")
+    assert hints.accent == "#9e4c37"
+    assert hints.logo_url == "https://www.example.org/en/logo.png"
+    assert hints.favicon_url == "https://www.example.org/en/favicon.png"
+
+
+def test_invalid_first_image_falls_back_to_remaining_candidates(
+    tmp_path: Path, engine: Engine
+) -> None:
+    """An SVG header logo fails structural validation; the PNG apple-touch-icon
+    behind it must still be imported instead of keeping the generic header."""
+    config = _config(tmp_path)
+    sessions = session_factory(engine)
+    _seed_archive(engine, church_url="https://www.example.org/")
+    target = _target_config("https://www.example.org/")
+    page = (
+        b'<html><head><link rel="apple-touch-icon" href="/touch.png"></head>'
+        b'<body><header><img src="/logo.svg" alt="logo"></header></body>'
+    )
+
+    def fake_fetch(url: str) -> bytes:
+        if url.endswith(".png"):
+            return PNG
+        if url.endswith(".svg"):
+            return b'<svg xmlns="http://www.w3.org/2000/svg"></svg>'
+        return page
+
+    merged = rediscover_static_archive_branding(
+        config, sessions, target, fetcher=fake_fetch, resolve_selector=False
+    )
+    assert str(merged.options.get("logo_asset", "")).startswith("asset:")
+
+
+def test_dark_discovered_background_is_dropped_for_contrast(tmp_path: Path, engine: Engine) -> None:
+    """A discovered background that breaks the archive's WCAG contrast validation
+    must be dropped rather than saved — otherwise every later rebuild fails."""
+    config = _config(tmp_path)
+    sessions = session_factory(engine)
+    _seed_archive(engine, church_url="https://www.example.org/")
+    target = _target_config("https://www.example.org/")
+    dark_page = (
+        b'<html><head><meta name="theme-color" content="#9e4c37">'
+        b"<style>body{background-color:#111111}</style></head></html>"
+    )
+
+    merged = rediscover_static_archive_branding(
+        config, sessions, target, fetcher=lambda url: dark_page, resolve_selector=False
+    )
+    # The dark background (#111111 vs dark default text) is dropped; the valid
+    # accent and church name still apply.
+    assert merged.options.get("background") != "#111111"
+    assert merged.options["accent"] == "#9e4c37"
+    assert merged.options["church_name"] == "Church"  # no name hints on that page
+
+
+def test_white_accent_dropped_when_background_stays_light(tmp_path: Path, engine: Engine) -> None:
+    """A dark church site often uses a white accent: once the dark background is
+    rejected for contrast, the white accent must not survive alone — sermon links
+    would render white-on-white."""
+    config = _config(tmp_path)
+    sessions = session_factory(engine)
+    _seed_archive(engine, church_url="https://www.example.org/")
+    target = _target_config("https://www.example.org/")
+    dark_page = (
+        b'<html><head><meta name="theme-color" content="#ffffff">'
+        b"<style>body{background-color:#111111}</style></head></html>"
+    )
+
+    merged = rediscover_static_archive_branding(
+        config, sessions, target, fetcher=lambda url: dark_page, resolve_selector=False
+    )
+    assert merged.options.get("accent") != "#ffffff"
+    assert merged.options.get("background") != "#111111"
+
+
+def test_chat_selector_rejects_hosted_endpoints() -> None:
+    """A hosted chat endpoint (the openai_chat default is api.openai.com) is not a
+    local LLM: brand selection must fall back to deterministic rules rather than
+    silently incurring paid API calls on every rebuild."""
+    from georg.pipeline.branding import _is_local_endpoint, build_llm_brand_selector
+
+    def fake_resolve(host: str, *_args: object, **_kwargs: object) -> list:
+        table = {
+            "localhost": "127.0.0.1",
+            "127.0.0.1": "127.0.0.1",
+            "192.168.1.20": "192.168.1.20",
+            "llama-server": "10.0.0.5",
+            "llama.home.arpa": "192.168.1.20",
+            "inference.lan": "10.1.2.3",
+            "api.openai.com": "104.18.7.192",
+            "inference.example.com": "93.184.216.34",
+        }
+        if host not in table:
+            raise OSError("DNS offline in tests")
+        return [(None, None, None, None, (table[host], 0))]
+
+    assert _is_local_endpoint("http://localhost:8080/v1", resolve=fake_resolve)
+    assert _is_local_endpoint("http://127.0.0.1:8080/v1", resolve=fake_resolve)
+    assert _is_local_endpoint("http://192.168.1.20:8080/v1", resolve=fake_resolve)
+    assert _is_local_endpoint("http://llama-server:8080/v1", resolve=fake_resolve)
+    assert _is_local_endpoint("http://llama.home.arpa:8080/v1", resolve=fake_resolve)
+    assert _is_local_endpoint("http://inference.lan/v1", resolve=fake_resolve)
+    assert not _is_local_endpoint("https://api.openai.com/v1", resolve=fake_resolve)
+    assert not _is_local_endpoint("https://inference.example.com/v1", resolve=fake_resolve)
+    # Fail-safe: a name the worker itself cannot resolve is never accepted —
+    # a proxy resolving it instead would otherwise open the paid-API path.
+    assert not _is_local_endpoint("http://unresolved.internal/v1", resolve=fake_resolve)
+
+    # NAT64-embedded public addresses are reserved, not private: never local.
+    def nat64_resolve(host: str, *_args: object, **_kwargs: object) -> list:
+        return [(None, None, None, None, ("64:ff9b::808:808", 0))]
+
+    assert not _is_local_endpoint("https://hosted.example.com/v1", resolve=nat64_resolve)
+
+    hosted = GeorgConfig.model_validate(
+        {
+            "instance": "test",
+            "data_dir": "/tmp/x",
+            "inputs": [],
+            "processors": {
+                "classifier": {"type": "unused"},
+                "detector": {"type": "unused"},
+                "transcriber": {"type": "unused"},
+                "formatter": {"type": "openai_chat", "options": {"api_key": "sk-test"}},
+                "metadata": {"type": "unused"},
+            },
+            "outputs": [],
+        }
+    )
+    # api.openai.com is the FormatterOptions default base_url: no selector built.
+    import georg.pipeline.branding as branding_mod
+
+    original = branding_mod._is_local_endpoint
+    try:
+        branding_mod._is_local_endpoint = lambda url, **kw: False  # type: ignore[assignment]
+        assert build_llm_brand_selector(hosted) is None
+    finally:
+        branding_mod._is_local_endpoint = original  # type: ignore[assignment]

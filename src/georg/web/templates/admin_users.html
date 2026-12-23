@@ -20,7 +20,7 @@
       <td>{{ u.username }}{% if u.id == user.id %} (you){% endif %}</td>
       <td>
         {% if wordpress_mode %}
-          {{ u.role }}{% if u.potential_admin %} (website admin, can give themselves Georg admin){% endif %}
+          {{ u.role }}{% if u.potential_admin %} (website admin, can give themselves Georg Media admin){% endif %}
         {% else %}
         <form method="post" action="/admin/users/{{ u.id }}/role" class="row">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

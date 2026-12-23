@@ -264,6 +264,31 @@ The archive should visibly belong to the church without pretending to be the chu
 - simple navigation for sermons, preachers, series, years, Scripture, and search;
 - no attempt to clone the main site's WordPress theme, menus, widgets, or page structure.
 
+#### Automatic brand discovery (owner-approved 2026-12-23)
+
+Branding is discovered automatically from the church's main website rather than
+prompted for in the admin UI. When `church_url` is configured, every archive
+rebuild fetches the main site SSRF-safely (public IPs only, redirect
+re-validation, short timeout, strict byte caps) and rediscovers the brand:
+the church name (archive title is always `<church name> Sermons`), accent and
+background colors, logo, and favicon. Extraction is deterministic candidate
+gathering from the HTML and up to two external stylesheets; Georg's configured
+local LLM then picks among exactly those candidates, and any pick that is not
+an exact extracted candidate is rejected — a hallucinated color or URL can never
+reach the archive. When no LLM is available or it fails, deterministic rules
+choose instead. Discovered logo/favicon bytes are downloaded through the same
+SSRF-validated path and must pass the same structural validation and byte limits
+as a manual upload before being stored content-addressed.
+
+Successfully discovered values are persisted as a new saved version of the
+output, so once the main site has ever been reachable a later outage falls back
+to the last-known discovered branding instead of generic defaults. Discovery is
+strictly best-effort: an unreachable or changed main site never fails a rebuild.
+The admin form no longer prompts for `church_name`, `archive_title`, `accent`,
+`background`, logo, or favicon; values already stored in existing configurations
+are kept and serve as the fallback. The manual upload mechanism below remains
+the validation and storage layer that discovered images reuse.
+
 #### Logo and favicon upload
 
 Admins manage branding from the archive output's configuration UI, reached through `/admin/inputs-outputs`:

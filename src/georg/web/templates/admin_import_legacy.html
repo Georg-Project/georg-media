@@ -6,7 +6,7 @@
 
 <div class="hint archive-copy">
   <p>Import sermons whose audio <strong>already exists</strong> at a public URL — in this
-  same bucket under a legacy prefix, or on another host entirely. Georg never uploads,
+  same bucket under a legacy prefix, or on another host entirely. Georg Media never uploads,
   copies, reads, or deletes the audio bytes: it verifies each URL with a HEAD request,
   records the byte length and audio type, and publishes archive pages and podcast feed
   entries pointing at the original location. Re-running an import with edited metadata
@@ -31,7 +31,7 @@
              placeholder="audio/">
       <button type="submit" class="small">List audio objects</button>
     </p>
-    <p class="hint">Read-only listing of audio files outside Georg's managed archive
+    <p class="hint">Read-only listing of audio files outside Georg Media's managed archive
     keyspace. Objects under the archive's own prefix never appear here.</p>
   </form>
   {% if browse_error %}<p class="flash error" role="alert">{{ browse_error }}</p>{% endif %}

@@ -2937,3 +2937,30 @@ def test_web_lookup_budget_counts_only_present_verses() -> None:
     passage = lookup_reference("Acts 5:7-8:40")
     assert passage is not None and len(passage.verses) == 150
     assert lookup_reference("Acts 5:6-8:40") is None  # 151 verses
+
+
+def test_search_js_syncs_play_button_across_rerenders_and_guards_stale_searches() -> None:
+    from georg.modules.outputs.static_archive.search import search_js
+
+    js = search_js().decode()
+    assert "var searchSeq = 0;" in js
+    assert "if (seq !== searchSeq) return;" in js
+    assert "syncPlayingButton();" in js
+    assert 'sharedAudio.addEventListener("pause"' in js
+    assert 'sharedAudio.addEventListener("play"' in js
+
+
+def test_play_button_css_reserves_width_for_pause_label() -> None:
+    from georg.modules.outputs.static_archive.theme import theme_css
+
+    css = theme_css(
+        StaticArchiveOptions(
+            bucket="archive",
+            base_url="https://sermons.example.org",
+            church_name="Example Church",
+            archive_title="Example Church Sermons",
+            accent="#9e4c37",
+        )
+    )
+    assert "min-width: 4.5rem;" in css
+    assert "text-align: center;" in css

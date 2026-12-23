@@ -304,6 +304,19 @@ def format_field_value(spec: FieldSpec, options: Mapping[str, Any]) -> Any:
     return value
 
 
+# Branding is rediscovered automatically from `church_url` on every archive rebuild
+# and the admin form no longer prompts for it (ADR 0006 §7). The options model still
+# requires the fields, so a freshly created output seeds neutral placeholders that
+# the first rebuild's discovery overwrites; stored values then serve as the
+# last-known fallback whenever the main website is unreachable.
+STATIC_ARCHIVE_BRAND_PLACEHOLDERS: Final = {
+    "church_name": "Church",
+    "archive_title": "Sermons",
+    "accent": "#354f8c",
+    "background": "#ffffff",
+}
+
+
 def parse_form_options(
     module_type: str,
     form: Mapping[str, Any],
@@ -319,6 +332,15 @@ def parse_form_options(
         return {}, {}, [], f"Unknown module type {module_type!r}.", {}
 
     existing = dict(existing_options or {})
+    if module_type == "static_archive":
+        form = {
+            **{
+                f"opt_{key}": default
+                for key, default in STATIC_ARCHIVE_BRAND_PLACEHOLDERS.items()
+                if f"opt_{key}" not in form and key not in existing
+            },
+            **form,
+        }
     options: dict[str, Any] = {}
     new_secrets: dict[str, str] = {}
     clear_secrets: list[str] = []
