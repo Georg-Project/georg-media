@@ -45,7 +45,7 @@ from georg.modules.outputs.static_archive.storage import (
     default_store,
     is_managed_archive_key,
 )
-from georg.modules.outputs.static_archive.theme import theme_css
+from georg.modules.outputs.static_archive.theme import is_light_transparent_png, theme_css
 
 TYPE_NAME = "static_archive"
 STATE_SCHEMA = 1
@@ -758,7 +758,9 @@ class StaticArchiveOutput:
     def _branding(self) -> tuple[render.Branding, dict[str, Generated]]:
         """Immutable branding/theme/search-js objects and the keys pages reference."""
         assets: dict[str, Generated] = {}
-        css = theme_css(self.options).encode()
+        logo_bytes = self.options.logo_bytes()
+        logo_on_dark = bool(logo_bytes and is_light_transparent_png(logo_bytes))
+        css = theme_css(self.options, logo_on_dark=logo_on_dark).encode()
         css_rel = f"assets/theme/theme-{hashlib.sha256(css).hexdigest()[:16]}.css"
         assets[css_rel] = Generated(css, CONTENT_TYPES[".css"], immutable=True)
 
@@ -768,7 +770,6 @@ class StaticArchiveOutput:
 
         logo_rel = None
         logo_mime = "image/png"
-        logo_bytes = self.options.logo_bytes()
         if logo_bytes:
             logo_mime = "image/webp" if logo_bytes[:4] == b"RIFF" else "image/png"
             ext = "webp" if logo_mime == "image/webp" else "png"
