@@ -709,3 +709,56 @@ def test_dark_discovered_background_is_dropped_for_contrast(tmp_path: Path, engi
     assert merged.options.get("background") != "#111111"
     assert merged.options["accent"] == "#9e4c37"
     assert merged.options["church_name"] == "Church"  # no name hints on that page
+
+
+def test_white_accent_dropped_when_background_stays_light(tmp_path: Path, engine: Engine) -> None:
+    """A dark church site often uses a white accent: once the dark background is
+    rejected for contrast, the white accent must not survive alone — sermon links
+    would render white-on-white."""
+    config = _config(tmp_path)
+    sessions = session_factory(engine)
+    _seed_archive(engine, church_url="https://www.example.org/")
+    target = _target_config("https://www.example.org/")
+    dark_page = (
+        b'<html><head><meta name="theme-color" content="#ffffff">'
+        b"<style>body{background-color:#111111}</style></head></html>"
+    )
+
+    merged = rediscover_static_archive_branding(
+        config, sessions, target, fetcher=lambda url: dark_page, resolve_selector=False
+    )
+    assert merged.options.get("accent") != "#ffffff"
+    assert merged.options.get("background") != "#111111"
+
+
+def test_chat_selector_rejects_hosted_endpoints() -> None:
+    """A hosted chat endpoint (the openai_chat default is api.openai.com) is not a
+    local LLM: brand selection must fall back to deterministic rules rather than
+    silently incurring paid API calls on every rebuild."""
+    from georg.pipeline.branding import _is_local_endpoint, build_llm_brand_selector
+
+    assert _is_local_endpoint("http://localhost:8080/v1")
+    assert _is_local_endpoint("http://127.0.0.1:8080/v1")
+    assert _is_local_endpoint("http://192.168.1.20:8080/v1")
+    assert _is_local_endpoint("http://llama-server:8080/v1")
+    assert _is_local_endpoint("http://inference.lan/v1")
+    assert not _is_local_endpoint("https://api.openai.com/v1")
+    assert not _is_local_endpoint("https://inference.example.com/v1")
+
+    hosted = GeorgConfig.model_validate(
+        {
+            "instance": "test",
+            "data_dir": "/tmp/x",
+            "inputs": [],
+            "processors": {
+                "classifier": {"type": "unused"},
+                "detector": {"type": "unused"},
+                "transcriber": {"type": "unused"},
+                "formatter": {"type": "openai_chat", "options": {"api_key": "sk-test"}},
+                "metadata": {"type": "unused"},
+            },
+            "outputs": [],
+        }
+    )
+    # api.openai.com is the FormatterOptions default base_url: no selector built.
+    assert build_llm_brand_selector(hosted) is None
