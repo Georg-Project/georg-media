@@ -122,9 +122,13 @@ def _static_church_year_position(key: str) -> int | None:
         "palm passion sunday": 550,
         "palm and passion sunday": 550,
         "sunday of the passion": 550,
+        "monday of holy week": 552,
+        "tuesday of holy week": 554,
+        "wednesday of holy week": 556,
         "maundy thursday": 560,
         "holy thursday": 560,
         "good friday": 570,
+        "holy saturday": 575,
         "the vigil of easter": 580,
         "vigil of easter": 580,
         "easter vigil": 580,
@@ -252,8 +256,35 @@ def canonical_occasion_group(raw: str) -> str:
 
 _FEAST_ORDER: tuple[tuple[int, tuple[str, ...]], ...] = (
     (10, ("st andrew", "st andrew apostle", "saint andrew", "saint andrew apostle")),
-    (20, ("st stephen", "st stephen deacon and martyr", "saint stephen")),
-    (30, ("holy innocents", "the holy innocents", "holy innocents martyrs")),
+    (15, ("st thomas", "saint thomas", "st thomas apostle")),
+    (
+        20,
+        (
+            "st stephen",
+            "st stephen martyr",
+            "st stephen deacon and martyr",
+            "saint stephen",
+            "the feast of stephen",
+        ),
+    ),
+    (
+        25,
+        (
+            "st john",
+            "saint john",
+            "st john apostle and evangelist",
+            "saint john apostle and evangelist",
+        ),
+    ),
+    (
+        30,
+        (
+            "holy innocents",
+            "the holy innocents",
+            "holy innocents martyrs",
+            "the holy innocents martyrs",
+        ),
+    ),
     (40, ("the confession of st peter", "confession of st peter", "confession of saint peter")),
     (50, ("st timothy", "saint timothy", "st timothy pastor and confessor")),
     (60, ("the conversion of st paul", "conversion of st paul", "conversion of saint paul")),
@@ -271,6 +302,15 @@ _FEAST_ORDER: tuple[tuple[int, tuple[str, ...]], ...] = (
         ),
     ),
     (90, ("st matthias", "saint matthias", "st matthias apostle")),
+    (
+        95,
+        (
+            "st joseph",
+            "saint joseph",
+            "st joseph guardian of jesus",
+            "saint joseph guardian of jesus",
+        ),
+    ),
     (100, ("the annunciation of our lord", "annunciation of our lord", "annunciation")),
     (110, ("st mark", "saint mark", "st mark evangelist")),
     (
@@ -341,7 +381,15 @@ _FEAST_ORDER: tuple[tuple[int, tuple[str, ...]], ...] = (
         ),
     ),
     (260, ("st luke", "saint luke", "st luke evangelist")),
-    (270, ("st james of jerusalem", "saint james of jerusalem")),
+    (
+        270,
+        (
+            "st james of jerusalem",
+            "saint james of jerusalem",
+            "st james of jerusalem brother of jesus and martyr",
+            "saint james of jerusalem brother of jesus and martyr",
+        ),
+    ),
     (
         280,
         (

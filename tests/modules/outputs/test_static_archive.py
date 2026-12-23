@@ -2565,6 +2565,17 @@ def test_church_year_occasion_ordering_is_liturgical_not_alphabetical() -> None:
     assert ordered == expected
 
 
+def test_builtin_calendar_occasion_names_use_liturgical_sections() -> None:
+    from georg.modules.outputs.static_archive.occasions import occasion_section, occasion_sort_key
+
+    assert occasion_section("Holy Saturday") == 1
+    assert occasion_sort_key("Holy Saturday")[:2] == (1, 575)
+    assert occasion_section("The Holy Innocents, Martyrs") == 2
+    assert occasion_sort_key("The Holy Innocents, Martyrs")[:2] == (2, 30)
+    assert occasion_sort_key("St. Stephen, Martyr")[:2] == (2, 20)
+    assert occasion_sort_key("St. James of Jerusalem, Brother of Jesus and Martyr")[:2] == (2, 270)
+
+
 def test_feast_special_and_funeral_sections_order_and_fallback() -> None:
     labels = {
         "reformation": "Reformation Day",
