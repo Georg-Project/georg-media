@@ -30,7 +30,7 @@ MAX_STYLESHEETS = 2
 FETCH_TIMEOUT = 5.0
 
 HEX_COLOR_RE = re.compile(r"#(?:[0-9a-fA-F]{6})\b")
-_SRCSET_WIDTH_CANDIDATE_RE = re.compile(r"(?:^|,)\s*(\S+)\s+([0-9]+)w(?=\s*(?:,|$))")
+_ASCII_WHITESPACE = " \t\n\f\r"
 
 _TITLE_SEPARATORS = ("|", " \u2014 ", " \u2013 ", " - ")
 
@@ -465,15 +465,78 @@ def _dimension_attr(tag: str, name: str) -> int | None:
     return dimension if dimension > 0 else None
 
 
+def _srcset_entries(srcset: str) -> list[tuple[str, list[str]]]:
+    """Linear srcset tokenization following the HTML comma-in-URL rule."""
+    entries: list[tuple[str, list[str]]] = []
+    position = 0
+    length = len(srcset)
+    while True:
+        while position < length and (
+            srcset[position] in _ASCII_WHITESPACE or srcset[position] == ","
+        ):
+            position += 1
+        if position >= length:
+            return entries
+
+        start = position
+        while position < length and srcset[position] not in _ASCII_WHITESPACE:
+            position += 1
+        url = srcset[start:position]
+        if url.endswith(","):
+            url = url.rstrip(",")
+            if url:
+                entries.append((url, []))
+            continue
+
+        while position < length and srcset[position] in _ASCII_WHITESPACE:
+            position += 1
+        descriptors: list[str] = []
+        current: list[str] = []
+        in_parens = False
+        while True:
+            if position >= length:
+                if current:
+                    descriptors.append("".join(current))
+                break
+            char = srcset[position]
+            if in_parens:
+                current.append(char)
+                if char == ")":
+                    in_parens = False
+                position += 1
+                continue
+            if char == "(":
+                current.append(char)
+                in_parens = True
+                position += 1
+                continue
+            if char == ",":
+                if current:
+                    descriptors.append("".join(current))
+                position += 1
+                break
+            if char in _ASCII_WHITESPACE:
+                if current:
+                    descriptors.append("".join(current))
+                    current = []
+                position += 1
+                continue
+            current.append(char)
+            position += 1
+        entries.append((url, descriptors))
+
+
 def _srcset_width_urls(srcset: str | None, base_url: str) -> list[tuple[int, str]]:
     """Width-described responsive image URLs, resolved and SSRF-validated."""
     if not srcset:
         return []
     variants: list[tuple[int, str]] = []
     seen: set[str] = set()
-    for match in _SRCSET_WIDTH_CANDIDATE_RE.finditer(srcset):
-        width = int(match.group(2))
-        url = _resolve_url(base_url, match.group(1))
+    for raw_url, descriptors in _srcset_entries(srcset):
+        if len(descriptors) != 1 or not re.fullmatch(r"\d+w", descriptors[0]):
+            continue
+        width = int(descriptors[0][:-1])
+        url = _resolve_url(base_url, raw_url)
         if width > 0 and url is not None and url not in seen:
             seen.add(url)
             variants.append((width, url))
