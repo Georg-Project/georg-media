@@ -1174,14 +1174,18 @@ def feed_xml(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> byt
             f"<itunes:email>{xml_escape(options.feed_owner_email)}</itunes:email></itunes:owner>\n"
         )
     artwork = ""
-    if options.feed_artwork_url and safe_href(options.feed_artwork_url):
-        art_url = xml_escape(options.feed_artwork_url, {'"': "&quot;"})
-        artwork = (
-            f'<itunes:image href="{art_url}"/>\n'
-            f"<image><url>{xml_escape(options.feed_artwork_url)}</url>"
-            f"<title>{xml_escape(title)}</title>"
-            f"<link>{xml_escape(options.base)}</link></image>\n"
-        )
+    if options.feed_artwork_url:
+        raw_art = options.feed_artwork_url.strip()
+        if raw_art.startswith("/") and not raw_art.startswith("//"):
+            raw_art = f"{options.base}{raw_art}"
+        if raw_art.startswith(("https://", "http://")) and safe_href(raw_art):
+            art_attr = xml_escape(raw_art, {'"': "&quot;"})
+            artwork = (
+                f'<itunes:image href="{art_attr}"/>\n'
+                f"<image><url>{xml_escape(raw_art)}</url>"
+                f"<title>{xml_escape(title)}</title>"
+                f"<link>{xml_escape(options.base)}</link></image>\n"
+            )
     category = ""
     if options.feed_category:
         cat_attr = xml_escape(options.feed_category, {'"': "&quot;"})

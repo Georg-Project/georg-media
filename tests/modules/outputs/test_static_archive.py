@@ -3234,3 +3234,17 @@ def test_feed_xml_includes_itunes_artwork_category_author_and_new_feed_url() -> 
         "<itunes:email>podcast@example.org</itunes:email></itunes:owner>"
     ) in raw
     assert "<itunes:new-feed-url>https://sermons.example.org/feed.xml</itunes:new-feed-url>" in raw
+
+
+def test_feed_xml_resolves_relative_artwork_url_against_base() -> None:
+    options = StaticArchiveOptions(
+        bucket="archive",
+        base_url="https://sermons.example.org",
+        church_name="Example Church",
+        archive_title="Example Church Sermons",
+        accent="#9e4c37",
+        feed_artwork_url="/assets/cover.jpg",
+    )
+    raw = render.feed_xml(options, []).decode()
+    assert '<itunes:image href="https://sermons.example.org/assets/cover.jpg"/>' in raw
+    assert "<url>https://sermons.example.org/assets/cover.jpg</url>" in raw
