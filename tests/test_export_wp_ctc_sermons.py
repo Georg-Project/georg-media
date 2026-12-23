@@ -111,3 +111,46 @@ def test_zero_gmt_keeps_local_service_day_across_midnight(tmp_path: Path) -> Non
     row = json.loads(out.read_text().splitlines()[0])
     assert row["date"] == "2024-03-16"
     assert row["published_at"].startswith("2024-03-17T")
+
+
+STUB_WP_LOAD_ENTITIES = (
+    STUB_WP_LOAD.replace(
+        "function wp_get_post_terms($post_id, $taxonomy, $args = []) { return []; }",
+        """function wp_get_post_terms($post_id, $taxonomy, $args = []) {
+    if ($taxonomy === 'ctc_sermon_series') {
+        return ['Eve of the Circumcision &amp; Name of Jesus'];
+    }
+    if ($taxonomy === 'ctc_sermon_speaker') {
+        return ['Rev. Example &amp;amp; Co.'];
+    }
+    return [];
+}""",
+    )
+    .replace(
+        "function get_the_title($post_id) { return 'Sample Sermon'; }",
+        "function get_the_title($post_id) { return 'Fish &amp;amp; Bread'; }",
+    )
+    .replace(
+        "$post->post_content = '<p>Body</p>';",
+        "$post->post_content = '<p>First&#13;</p><p>Second' . chr(13) . 'Third</p>';",
+    )
+)
+
+
+def test_export_decodes_entities_and_normalizes_carriage_returns(tmp_path: Path) -> None:
+    """Exported metadata is entity-decoded once, while transcript carriage returns
+    remain line breaks instead of joining adjacent words."""
+    wp_load = tmp_path / "wp-load.php"
+    wp_load.write_text(STUB_WP_LOAD_ENTITIES)
+    out = tmp_path / "out.jsonl"
+    result = run_php([str(EXPORTER), f"--wp-load={wp_load}", f"--out={out}"])
+    assert result.returncode == 0, result.stderr
+    row = json.loads(out.read_text().splitlines()[0])
+    assert row["title"] == "Fish & Bread"
+    assert row["series"] == "Eve of the Circumcision & Name of Jesus"
+    assert row["preacher"] == "Rev. Example & Co."
+    transcript = row["transcript_markdown"]
+    assert "&#13;" not in transcript
+    assert "\r" not in transcript
+    assert "Second\nThird" in transcript
+    assert "SecondThird" not in transcript
