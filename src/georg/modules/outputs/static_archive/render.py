@@ -20,6 +20,7 @@ from xml.sax.saxutils import escape as xml_escape
 
 from georg.modules.outputs.static_archive.occasions import (
     canonical_occasion_group,
+    occasion_browse_groups,
     sectioned_occasion_keys,
 )
 from georg.modules.outputs.static_archive.options import StaticArchiveOptions
@@ -452,10 +453,12 @@ def build_browse_data(states: list[dict[str, Any]], options: StaticArchiveOption
         meta = state.get("metadata") or {}
         occasion = effective_occasion(meta)
         if occasion:
-            group_label = canonical_occasion_group(occasion)
+            groups = occasion_browse_groups(occasion)
+            group_label = groups[0]
             occasion_group_by_raw[occasion] = group_label
             raw_occasions_by_label.setdefault(occasion, []).append(state)
-            occasions_by_label.setdefault(group_label, []).append(state)
+            for label in groups:
+                occasions_by_label.setdefault(label, []).append(state)
         for topic in meta.get("topics") or ():
             topics_by_label.setdefault(str(topic), []).append(state)
         key = year_key_for_iso(str(state.get("service_date") or ""), options.year_grouping)
@@ -887,11 +890,9 @@ def teaser_text(state: dict[str, Any], length: int = 180) -> str:
 
 def _play_button(options: StaticArchiveOptions, state: dict[str, Any], title: str) -> str:
     audio = state.get("audio")
-    if not audio:
-        return ""
-    src = audio_src(options, audio)
+    src = audio_src(options, audio) if audio else None
     if not src:
-        return ""
+        return '<span class="play-button-spacer" aria-hidden="true"></span>'
     return (
         f'<button type="button" class="play-button" data-audio-src="{esc(src)}" '
         f'aria-label="Play {esc(title)}">Play</button>'

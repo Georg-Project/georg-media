@@ -2605,6 +2605,7 @@ def test_builtin_calendar_occasion_names_use_liturgical_sections() -> None:
 
 def test_reformation_all_saints_and_thanksgiving_order_in_church_year() -> None:
     from georg.modules.outputs.static_archive.occasions import (
+        occasion_browse_groups,
         occasion_section,
         occasion_sort_key,
     )
@@ -2613,6 +2614,14 @@ def test_reformation_all_saints_and_thanksgiving_order_in_church_year() -> None:
     assert occasion_section("All Saints' Day") == 1
     assert occasion_section("Thanksgiving Eve") == 1
     assert occasion_section("Thanksgiving Day") == 1
+    assert occasion_section("Memorial Service: Commemoration of Jane Example") == 3
+    assert occasion_browse_groups(
+        "Twelfth Sunday after Pentecost, Installation and Commissioning of a Pastor"
+    ) == ("Twelfth Sunday after Pentecost", "Installation and Commissioning of a Pastor")
+    assert occasion_browse_groups("Thanksgiving Day, Memorial Service for Jane Example") == (
+        "Thanksgiving Day",
+        "Memorial Service for Jane Example",
+    )
     assert (
         occasion_sort_key("Twenty-sixth Sunday after Pentecost")
         < occasion_sort_key("Reformation Day")
@@ -2622,6 +2631,54 @@ def test_reformation_all_saints_and_thanksgiving_order_in_church_year() -> None:
         < occasion_sort_key("Thanksgiving Eve")
         < occasion_sort_key("Thanksgiving Day")
     )
+
+
+def test_combined_occasion_indexes_under_both_church_year_and_special_services(
+    tmp_path: Path,
+) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(
+        make_request(
+            tmp_path,
+            key="georg:test:combined-dual:archive",
+            title="Dual Occasion Sermon",
+            occasion="Twelfth Sunday after Pentecost, Installation of Pastor Example",
+            service_date=date(2018, 8, 12),
+        )
+    )
+    index = store.objects["occasions/index.html"].decode()
+    assert "Twelfth Sunday after Pentecost" in index
+    assert "Installation of Pastor Example" in index
+    assert "occasions/twelfth-sunday-after-pentecost/index.html" in store.objects
+    assert "occasions/installation-of-pastor-example/index.html" in store.objects
+
+
+def test_no_audio_sermon_row_renders_play_button_spacer() -> None:
+    from georg.modules.outputs.static_archive.search import search_js
+    from georg.modules.outputs.static_archive.theme import theme_css
+
+    opts = StaticArchiveOptions(
+        bucket="archive",
+        base_url="https://sermons.example.org",
+        church_name="Example Church",
+        archive_title="Example Church Sermons",
+        accent="#9e4c37",
+    )
+    row = render.sermon_entry_html(
+        opts,
+        {
+            "publication_key": "georg:test:text-only:archive",
+            "service_date": "2020-01-05",
+            "slug": "2020-01-05-text-only",
+            "canonical_path": "sermons/2020/2020-01-05-text-only/",
+            "metadata": {"title": "Text Only Sermon"},
+        },
+        "",
+    )
+    assert '<span class="play-button-spacer" aria-hidden="true"></span>' in row
+    assert "play-button-spacer" in search_js().decode()
+    assert ".play-button-spacer" in theme_css(opts)
 
 
 def test_feast_special_and_funeral_sections_order_and_fallback() -> None:

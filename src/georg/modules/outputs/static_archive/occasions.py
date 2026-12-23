@@ -43,6 +43,7 @@ _WORD_NUMBER = {
 
 _TRAILING_MODIFIER = re.compile(r"\s+\([^()]*\)\s*$")
 _COMBINED_DELIMITER = re.compile(r"\s*[,;]\s+|\s+[\u2013\u2014-]\s+")
+_FUNERAL = re.compile(r"\bfuneral\b|\bmemorial service\b", re.IGNORECASE)
 
 
 def normalize_occasion_text(raw: str) -> str:
@@ -220,17 +221,7 @@ def _is_church_year_occasion(text: str) -> bool:
     return _church_year_position(text) is not None
 
 
-def canonical_occasion_group(raw: str) -> str:
-    """The folded browse-group label for one raw occasion or legacy series value."""
-    text = normalize_occasion_text(raw)
-    if not text:
-        return ""
-    while True:
-        folded = _TRAILING_MODIFIER.sub("", text).strip()
-        if folded == text or not folded:
-            break
-        text = folded
-
+def _normalize_single_group(text: str) -> str:
     if re.fullmatch(r"Good\s+Friday\s+Tenebrae", text, re.IGNORECASE):
         return "Good Friday"
     if re.fullmatch(r"Good\s+Friday\s+Tre\s+Ore(?:\s+[1-7])?", text, re.IGNORECASE):
@@ -241,14 +232,41 @@ def canonical_occasion_group(raw: str) -> str:
         re.IGNORECASE,
     ):
         return "Midweek Lenten Service"
-
-    combined = _COMBINED_DELIMITER.split(text, maxsplit=1)
-    if len(combined) == 2 and _is_church_year_occasion(combined[0]):
-        text = combined[0].strip()
-
     if _key(text) == "trinity sunday":
         return "The Holy Trinity"
     return text
+
+
+def occasion_browse_groups(raw: str) -> tuple[str, ...]:
+    """Browse-group labels for one raw occasion (two for combined Church Year + special)."""
+    text = normalize_occasion_text(raw)
+    if not text:
+        return ()
+    while True:
+        folded = _TRAILING_MODIFIER.sub("", text).strip()
+        if folded == text or not folded:
+            break
+        text = folded
+
+    normalized = _normalize_single_group(text)
+    if normalized != text:
+        return (normalized,)
+
+    combined = _COMBINED_DELIMITER.split(text, maxsplit=1)
+    if len(combined) == 2 and _is_church_year_occasion(combined[0]):
+        primary = _normalize_single_group(combined[0].strip())
+        secondary = _normalize_single_group(combined[1].strip())
+        if secondary and _key(secondary) != _key(primary):
+            return (primary, secondary)
+        return (primary,)
+
+    return (normalized,)
+
+
+def canonical_occasion_group(raw: str) -> str:
+    """The primary folded browse-group label for one raw occasion or legacy series value."""
+    groups = occasion_browse_groups(raw)
+    return groups[0] if groups else ""
 
 
 _FEAST_ORDER: tuple[tuple[int, tuple[str, ...]], ...] = (
@@ -411,6 +429,8 @@ def _feast_position(text: str) -> int | None:
 
 def occasion_section(text: str) -> int:
     """Browse section: 1 Church Year, 2 feasts, 3 special services."""
+    if _FUNERAL.search(text):
+        return 3
     if _church_year_position(text) is not None:
         return 1
     if _feast_position(text) is not None:
