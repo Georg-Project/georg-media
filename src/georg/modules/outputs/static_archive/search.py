@@ -96,8 +96,13 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
     event.preventDefault();
     var audio = player();
     var src = button.getAttribute("data-audio-src");
-    if (!audio.paused && (currentButton === button || audio.getAttribute("src") === src)) {
+    var detachedActive = !currentButton || !document.contains(currentButton);
+    if (
+      !audio.paused &&
+      (currentButton === button || (detachedActive && audio.getAttribute("src") === src))
+    ) {
       audio.pause();
+      resetButton(currentButton);
       resetButton(button);
       currentButton = null;
       return;
