@@ -3142,6 +3142,10 @@ def test_web_bundle_uses_updated_lord_edition() -> None:
     assert psalm119 is not None
     assert "BETH" not in psalm119.text
 
+    song = lookup_reference("Song of Solomon 1:4")
+    assert song is not None
+    assert "They are right to love you." in song.text
+
 
 def test_web_lookup_gapped_chapter_keeps_final_verses() -> None:
     from georg.modules.outputs.static_archive.scripture_text import lookup_reference
