@@ -2927,3 +2927,13 @@ def test_web_lookup_lettered_range_endpoint() -> None:
     assert passage is not None
     assert passage.verses[0].verse == 29
     assert passage.verses[-1].verse == 42
+
+
+def test_web_lookup_budget_counts_only_present_verses() -> None:
+    from georg.modules.outputs.static_archive.scripture_text import lookup_reference
+
+    # Exactly 150 WEB verses (Acts 8:37 is absent); the omitted verse number must
+    # not count against the budget.
+    passage = lookup_reference("Acts 5:7-8:40")
+    assert passage is not None and len(passage.verses) == 150
+    assert lookup_reference("Acts 5:6-8:40") is None  # 151 verses

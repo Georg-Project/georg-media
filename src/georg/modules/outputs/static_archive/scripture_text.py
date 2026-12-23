@@ -100,12 +100,13 @@ def _span_verses(
         end_verse = span.end_verse if chapter == end_chapter else 999
         end_verse = min(end_verse, max_verse)
         for verse in range(start_verse, end_verse + 1):
+            text = chapter_data.get(str(verse))
+            if text is None:
+                continue
             budget -= 1
             if budget < 0:
                 return [], budget
-            text = chapter_data.get(str(verse))
-            if text:
-                verses.append(PassageVerse(chapter, verse, text))
+            verses.append(PassageVerse(chapter, verse, text))
     return verses, budget
 
 
