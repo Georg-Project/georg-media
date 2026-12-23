@@ -252,13 +252,25 @@ def register_module_routes(
         opts = options or {}
         box_ok = _secrets_key_configured()
         specs = fields_for(module_type)
-        asset_fields = [
-            {
-                "spec": spec,
-                "current": opts.get(f"{spec.name}_asset") or opts.get(f"{spec.name}_path"),
-            }
-            for spec in ASSET_FIELDS.get(module_type, ())
-        ]
+        if module_type == "static_archive":
+            # Branding is rediscovered automatically from `church_url` on every
+            # archive rebuild (ADR 0006 §7): the form no longer prompts for it.
+            # Stored values are unaffected — they persist as the last-known
+            # fallback for when the main website is unreachable.
+            specs = [
+                spec
+                for spec in specs
+                if spec.name not in ("church_name", "archive_title", "accent", "background")
+            ]
+        asset_fields = []
+        if module_type != "static_archive":
+            asset_fields = [
+                {
+                    "spec": spec,
+                    "current": opts.get(f"{spec.name}_asset") or opts.get(f"{spec.name}_path"),
+                }
+                for spec in ASSET_FIELDS.get(module_type, ())
+            ]
         theme_warning_list: list[str] = []
         if module_type == "static_archive":
             from georg.modules.outputs.static_archive.options import (
@@ -453,7 +465,17 @@ def register_module_routes(
                 error=str(exc),
             )
         apply_database_settings()
-        flash(request, f"Added {kind} {name} (v1).")
+        suffix = ""
+        # A new archive starts on neutral placeholder branding: queue a rebuild
+        # right away so automatic brand discovery from `church_url` replaces it
+        # before sermons accumulate placeholder-branded pages.
+        if (
+            kind == "output"
+            and module_type == "static_archive"
+            and _enqueue_rebuild(queue, name) is not None
+        ):
+            suffix = " Archive rebuild queued."
+        flash(request, f"Added {kind} {name} (v1).{suffix}")
         if request.headers.get("hx-request"):
             return Response(status_code=200, headers={"HX-Redirect": "/admin/inputs-outputs"})
         return redirect("/admin/inputs-outputs")
@@ -646,26 +668,6 @@ def register_module_routes(
         with sessions.begin() as session:
             audit(session, user, "module.test", f"{kind}:{name}", ok=result.ok)
         return render(request, "_check_result.html", {"result": result}, user=user)
-
-    @app.post("/admin/inputs-outputs/discover-brand")
-    async def discover_brand_endpoint(request: Request, user: Admin) -> Response:
-        """Best-effort brand extraction from the church's public website (SSRF-safe)."""
-        import json as jsonlib
-
-        from georg.web.brand_discovery import BrandFetchError, discover_brand
-
-        form = await request.form()
-        url = str(form.get("url", "")).strip()
-        if not url:
-            return PlainTextResponse("Enter a website URL first.", status_code=400)
-        try:
-            hints = await asyncio.to_thread(discover_brand, url)
-        except BrandFetchError as exc:
-            return PlainTextResponse(str(exc), status_code=422)
-        return Response(
-            content=jsonlib.dumps(hints.as_dict()),
-            media_type="application/json",
-        )
 
     @app.post("/admin/inputs-outputs/test", response_class=HTMLResponse)
     async def test_new_module(request: Request, user: Admin) -> HTMLResponse:

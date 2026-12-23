@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Interactive behavior for the module configuration form: provider-conditional
-   fields, color picker sync, validation-error swaps, and brand discovery. */
+   fields, color picker sync, and validation-error swaps. */
 (function () {
   "use strict";
 
@@ -86,68 +86,9 @@
     });
   }
 
-  function wireDiscoverBrand() {
-    var button = document.getElementById("discover-brand-btn");
-    if (!button) return;
-    button.addEventListener("click", function () {
-      var urlInput = document.getElementById(button.dataset.urlInput || "f-church_url");
-      var result = document.getElementById("discover-brand-result");
-      var tokenInput = document.querySelector('input[name="csrf_token"]');
-      if (!urlInput || !urlInput.value.trim()) {
-        if (result) result.textContent = "Enter a church website URL first.";
-        return;
-      }
-      button.disabled = true;
-      if (result) result.textContent = "Looking up website…";
-      var body = new URLSearchParams();
-      body.set("url", urlInput.value.trim());
-      if (tokenInput) body.set("csrf_token", tokenInput.value);
-      fetch("/admin/inputs-outputs/discover-brand", {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: body.toString()
-      }).then(function (response) {
-        if (!response.ok) {
-          return response.text().then(function (text) {
-            throw new Error(text || "Could not read brand hints from that page.");
-          });
-        }
-        return response.json();
-      }).then(function (hints) {
-        var applied = [];
-        if (hints.church_name) {
-          var churchInput = document.getElementById("f-church_name");
-          if (churchInput && !churchInput.value) { churchInput.value = hints.church_name; applied.push("church name"); }
-        }
-        if (hints.archive_title) {
-          var titleInput = document.getElementById("f-archive_title");
-          if (titleInput && !titleInput.value) { titleInput.value = hints.archive_title; applied.push("archive title"); }
-        }
-        if (hints.accent) {
-          var accentInput = document.getElementById("f-accent");
-          if (accentInput && !accentInput.value) {
-            accentInput.value = hints.accent;
-            accentInput.dispatchEvent(new Event("input"));
-            applied.push("accent color");
-          }
-        }
-        if (result) {
-          result.textContent = applied.length
-            ? "Filled: " + applied.join(", ") + ". Empty fields only — nothing was overwritten."
-            : (hints.messages && hints.messages[0]) || "No empty fields to fill; nothing was overwritten.";
-        }
-      }).catch(function (error) {
-        if (result) result.textContent = error.message || "Could not reach the website.";
-      }).finally(function () {
-        button.disabled = false;
-      });
-    });
-  }
-
   function init() {
     wireConditionalFields();
     wireColorPickers();
-    wireDiscoverBrand();
   }
 
   // The form fragment swaps in via htmx on validation errors; re-wire afterwards.

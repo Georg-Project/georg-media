@@ -159,9 +159,11 @@ def test_static_archive_in_type_choices(env: tuple[TestClient, Engine, GeorgConf
     assert "Static sermon archive" in page.text
     form = client.get("/admin/inputs-outputs/new?kind=output&module_type=static_archive")
     assert "public" in form.text.lower()
-    assert "Logo image" in form.text
-    assert "Favicon" in form.text
-    assert 'enctype="multipart/form-data"' in form.text
+    # Branding is auto-discovered from the main website on rebuild: the form no
+    # longer prompts for logo, favicon, colors, or names (stored values remain
+    # as fallback and crafted multipart posts are still accepted).
+    assert "Logo image" not in form.text
+    assert 'id="f-accent"' not in form.text
     # Runtime-resolved path fields are never offered to the browser.
     assert "opt_logo_path" not in form.text
     assert "opt_favicon_path" not in form.text
