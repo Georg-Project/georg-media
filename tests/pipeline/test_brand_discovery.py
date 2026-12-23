@@ -760,9 +760,15 @@ def test_chat_selector_rejects_hosted_endpoints() -> None:
     assert _is_local_endpoint("http://inference.lan/v1", resolve=fake_resolve)
     assert not _is_local_endpoint("https://api.openai.com/v1", resolve=fake_resolve)
     assert not _is_local_endpoint("https://inference.example.com/v1", resolve=fake_resolve)
-    # An unresolvable private-DNS name is local by construction: completion fails
-    # fast and discovery falls back to rules, never to a paid API.
-    assert _is_local_endpoint("http://llama.home.arpa/v1", resolve=fake_resolve)
+    # Fail-safe: a name the worker itself cannot resolve is never accepted —
+    # a proxy resolving it instead would otherwise open the paid-API path.
+    assert not _is_local_endpoint("http://unresolved.internal/v1", resolve=fake_resolve)
+
+    # NAT64-embedded public addresses are reserved, not private: never local.
+    def nat64_resolve(host: str, *_args: object, **_kwargs: object) -> list:
+        return [(None, None, None, None, ("64:ff9b::808:808", 0))]
+
+    assert not _is_local_endpoint("https://hosted.example.com/v1", resolve=nat64_resolve)
 
     hosted = GeorgConfig.model_validate(
         {

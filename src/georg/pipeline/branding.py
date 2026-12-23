@@ -76,12 +76,16 @@ def _is_local_endpoint(
     *,
     resolve: Callable[..., Any] = socket.getaddrinfo,
 ) -> bool:
-    """Whether a chat endpoint is a local LLM. The host is resolved: an endpoint
-    backed only by public IPs (a hosted paid API such as api.openai.com) is never
-    a local model, however it is named. Anything else — loopback/private answers,
-    unresolvable private-DNS or service names like `llama.home.arpa` — is treated
-    as local: an unresolvable name simply fails at completion time and discovery
-    falls back to deterministic rules, never to a paid API."""
+    """Whether a chat endpoint is a local LLM, fail-safe. The host is resolved
+    and every answer must be loopback, RFC1918/ULA-private, or link-local —
+    the addressing of a genuinely local inference server. Reserved ranges (which
+    include the NAT64 well-known prefix public services can be reached through)
+    are not trusted, and an unresolvable name is not local either: if the worker
+    itself cannot resolve the host, no direct completion is possible anyway, and
+    accepting it would only open the paid-API path when a proxy resolves instead.
+    A deliberately configured hosted formatter behind a private cloud link is
+    indistinguishable from local inference; that configuration already pays for
+    every formatted sermon through the same endpoint."""
     from urllib.parse import urlsplit
 
     host = (urlsplit(base_url).hostname or "").lower().rstrip(".")
@@ -90,22 +94,16 @@ def _is_local_endpoint(
     try:
         infos = resolve(host, None, type=socket.SOCK_STREAM)
     except OSError:
-        return True  # unresolvable: completion will fail fast, never a paid API
+        return False
     addresses = {str(info[4][0]) for info in infos}
     if not addresses:
-        return True
+        return False
     for address in addresses:
         try:
             addr = ipaddress.ip_address(address)
         except ValueError:
-            continue
-        if not (
-            addr.is_loopback
-            or addr.is_private
-            or addr.is_link_local
-            or addr.is_reserved
-            or addr.is_unspecified
-        ):
+            return False
+        if not (addr.is_loopback or addr.is_private or addr.is_link_local):
             return False
     return True
 
