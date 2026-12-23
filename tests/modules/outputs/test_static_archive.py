@@ -3,6 +3,9 @@
 
 import hashlib
 import json
+import re
+import struct
+import zlib
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -21,6 +24,7 @@ from georg.modules.outputs.static_archive.options import (
     theme_warnings,
 )
 from georg.modules.outputs.static_archive.output import ExternalSermonImport
+from georg.modules.outputs.static_archive.theme import is_light_transparent_png
 
 NOW = datetime(2026, 11, 2, 12, 0, 0, tzinfo=UTC)
 
@@ -118,6 +122,50 @@ def make_output(
 
 
 AUDIO = b"ID3\x04\x00\x00\x00\x00\x00\x00fake sermon audio bytes for tests"
+
+
+def png_chunk(kind: bytes, data: bytes) -> bytes:
+    return (
+        struct.pack(">I", len(data))
+        + kind
+        + data
+        + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    )
+
+
+def make_rgba_logo_png(*, transparent: bool, light: bool) -> bytes:
+    width, height = 10, 2
+    color = b"\xff\xff\xff" if light else b"\x10\x20\x30"
+    rows = []
+    for _y in range(height):
+        row = bytearray(b"\x00")
+        for x in range(width):
+            alpha = 0 if transparent and x < 2 else 255
+            row += color + bytes((alpha,))
+        rows.append(bytes(row))
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + png_chunk(b"IHDR", ihdr)
+        + png_chunk(b"IDAT", zlib.compress(b"".join(rows)))
+        + png_chunk(b"IEND", b"")
+    )
+
+
+def make_indexed_light_transparent_png() -> bytes:
+    width, height = 10, 2
+    rows = []
+    for _y in range(height):
+        rows.append(b"\x00" + b"\x00\x00" + b"\x01" * (width - 2))
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 3, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + png_chunk(b"IHDR", ihdr)
+        + png_chunk(b"PLTE", b"\xff\xff\xff\xff\xff\xff")
+        + png_chunk(b"tRNS", b"\x00\xff")
+        + png_chunk(b"IDAT", zlib.compress(b"".join(rows)))
+        + png_chunk(b"IEND", b"")
+    )
 
 
 def make_request(
@@ -515,6 +563,58 @@ def test_theme_css_deterministic_and_external(tmp_path: Path) -> None:
     page = store.objects[page_key].decode()
     assert theme_key in page
     assert "<style" not in page
+
+
+@pytest.mark.parametrize(
+    "logo_bytes",
+    [
+        make_rgba_logo_png(transparent=True, light=True),
+        make_indexed_light_transparent_png(),
+    ],
+)
+def test_light_transparent_logo_triggers_dark_header(tmp_path: Path, logo_bytes: bytes) -> None:
+    assert is_light_transparent_png(logo_bytes)
+    logo_path = tmp_path / "logo.png"
+    logo_path.write_bytes(logo_bytes)
+    store = FakeS3()
+    output = make_output(store, logo_path=str(logo_path))
+    output.publish(make_request(tmp_path))
+    theme_key = next(key for key in store.objects if key.startswith("assets/theme/"))
+    css = store.objects[theme_key].decode()
+
+    background = re.search(r"\.site-header \{\n  background: (#[0-9a-f]{6});", css)
+    assert background is not None
+    assert contrast_ratio("#ffffff", background.group(1)) >= 4.5
+    assert "  color: #ffffff;" in css
+    assert ".site-header a { color: #ffffff; }" in css
+    assert ".site-header a:hover { color: #e2e8f0; }" in css
+    assert ".site-header a:focus-visible { outline-color: #ffffff; }" in css
+    assert "padding: 1.25rem 1.5rem 1.1rem;" in css
+    assert "max-height: 3.5rem;" in css
+    assert "max-width: min(100%, 24rem);" in css
+    assert "padding: 0.2rem 0.4rem;" in css
+
+
+@pytest.mark.parametrize(
+    "logo_bytes",
+    [
+        make_rgba_logo_png(transparent=False, light=True),
+        make_rgba_logo_png(transparent=True, light=False),
+    ],
+)
+def test_dark_or_opaque_logo_keeps_light_surface_header(tmp_path: Path, logo_bytes: bytes) -> None:
+    assert not is_light_transparent_png(logo_bytes)
+    logo_path = tmp_path / "logo.png"
+    logo_path.write_bytes(logo_bytes)
+    store = FakeS3()
+    output = make_output(store, logo_path=str(logo_path))
+    output.publish(make_request(tmp_path))
+    theme_key = next(key for key in store.objects if key.startswith("assets/theme/"))
+    css = store.objects[theme_key].decode()
+
+    assert re.search(r"\.site-header \{\n  background: var\(--surface\);", css)
+    assert ".site-header a { color: #ffffff; }" not in css
+    assert "padding: 1.25rem 1.5rem 1.1rem;" in css
 
 
 def test_search_index_contents(tmp_path: Path) -> None:

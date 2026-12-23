@@ -66,6 +66,16 @@ class BrandFetchError(Exception):
 
 
 @dataclass(frozen=True)
+class LogoInfo:
+    """Presentation metadata for one logo URL, extracted only for selector hints."""
+
+    url: str
+    width: int | None = None
+    height: int | None = None
+    srcset_width: int | None = None
+
+
+@dataclass(frozen=True)
 class BrandCandidates:
     """Grounded brand candidates extracted from the page, each tuple ordered by
     deterministic preference (best first). The selector — LLM or rules — may only
@@ -77,6 +87,7 @@ class BrandCandidates:
     logo_urls: tuple[str, ...] = ()
     favicon_urls: tuple[str, ...] = ()
     homepage: bool = True
+    logo_info: tuple[LogoInfo, ...] = ()
 
 
 @dataclass
@@ -443,21 +454,60 @@ def _favicon_candidates(html: str, base_url: str) -> list[str]:
     return [url for _pref, _order, url in ranked]
 
 
-def _logo_candidates(html: str, base_url: str) -> list[str]:
+def _dimension_attr(tag: str, name: str) -> int | None:
+    value = _attr(tag, name)
+    if value is None or not re.fullmatch(r"\d{1,5}", value):
+        return None
+    dimension = int(value)
+    return dimension if dimension > 0 else None
+
+
+def _srcset_width_urls(srcset: str | None, base_url: str) -> list[tuple[int, str]]:
+    """Width-described responsive image URLs, resolved and SSRF-validated."""
+    if not srcset:
+        return []
+    variants: list[tuple[int, str]] = []
+    seen: set[str] = set()
+    for item in srcset.split(","):
+        parts = item.strip().split()
+        if len(parts) < 2:
+            continue
+        width_text = next((part[:-1] for part in parts[1:] if re.fullmatch(r"\d+w", part)), None)
+        if width_text is None:
+            continue
+        width = int(width_text)
+        url = _resolve_url(base_url, parts[0])
+        if width > 0 and url is not None and url not in seen:
+            seen.add(url)
+            variants.append((width, url))
+    return variants
+
+
+def _srcset_width_rank(width: int) -> tuple[int, int, int]:
+    if width < 640:
+        interval_distance = 640 - width
+    elif width > 800:
+        interval_distance = width - 800
+    else:
+        interval_distance = 0
+    return (interval_distance, abs(width - 700), width)
+
+
+def _logo_candidates(html: str, base_url: str) -> list[LogoInfo]:
     header_text = "\n".join(
         match.group(0)
         for match in re.finditer(
             r"<(?:header|nav)\b[^>]*>.*?</(?:header|nav)>", html, re.IGNORECASE | re.DOTALL
         )
     )
-    scored: list[tuple[int, int, str]] = []
+    scored: list[tuple[int, int, int, LogoInfo]] = []
     for index, match in enumerate(re.finditer(r"<img\b[^>]*>", html, re.IGNORECASE | re.DOTALL)):
         tag = match.group(0)
         src = _attr(tag, "src")
-        if not src:
-            continue
-        url = _resolve_url(base_url, src)
-        if url is None:
+        srcset = _attr(tag, "srcset")
+        src_url = _resolve_url(base_url, src) if src else None
+        srcset_variants = _srcset_width_urls(srcset, base_url)
+        if src_url is None and not srcset_variants:
             continue
         signal = " ".join(
             part
@@ -466,6 +516,7 @@ def _logo_candidates(html: str, base_url: str) -> list[str]:
                 _attr(tag, "class"),
                 _attr(tag, "id"),
                 src,
+                srcset,
             )
             if part
         ).lower()
@@ -476,9 +527,41 @@ def _logo_candidates(html: str, base_url: str) -> list[str]:
             score += 2
         if score == 0:
             continue
-        scored.append((-score * 100 + _raster_preference(url), index, url))
+
+        suitable = sorted(
+            ((width, url) for width, url in srcset_variants if 300 <= width <= 1200),
+            key=lambda item: _srcset_width_rank(item[0]),
+        )
+        oversized = sorted(
+            ((width, url) for width, url in srcset_variants if not 300 <= width <= 1200),
+            key=lambda item: _srcset_width_rank(item[0]),
+        )
+        width = _dimension_attr(tag, "width")
+        height = _dimension_attr(tag, "height")
+        ordered: list[tuple[str, int | None]] = [(url, width) for width, url in suitable]
+        if src_url is not None:
+            ordered.append((src_url, None))
+        ordered.extend((url, width) for width, url in oversized)
+
+        first_url = ordered[0][0]
+        group_rank = -score * 100 + _raster_preference(first_url)
+        emitted: set[str] = set()
+        order = 0
+        for url, srcset_width in ordered:
+            if url in emitted:
+                continue
+            emitted.add(url)
+            scored.append(
+                (
+                    group_rank,
+                    index,
+                    order,
+                    LogoInfo(url=url, width=width, height=height, srcset_width=srcset_width),
+                )
+            )
+            order += 1
     scored.sort()
-    urls = [url for _score, _index, url in scored]
+    infos = [info for _score, _index, _order, info in scored]
     # Fallbacks: the apple-touch-icon is usually a square brand mark; og:image is
     # the site's own chosen representation.
     for match in re.finditer(r"<link\b[^>]*>", html, re.IGNORECASE | re.DOTALL):
@@ -486,15 +569,15 @@ def _logo_candidates(html: str, base_url: str) -> list[str]:
         if "apple-touch-icon" in (_attr(tag, "rel") or "").lower():
             href = _attr(tag, "href")
             if href:
-                url = _resolve_url(base_url, href)
-                if url:
-                    urls.append(url)
+                fallback_url = _resolve_url(base_url, href)
+                if fallback_url:
+                    infos.append(LogoInfo(url=fallback_url))
     og_image = _first_meta(html, prop="og:image")
     if og_image:
-        url = _resolve_url(base_url, og_image)
-        if url:
-            urls.append(url)
-    return urls
+        fallback_url = _resolve_url(base_url, og_image)
+        if fallback_url:
+            infos.append(LogoInfo(url=fallback_url))
+    return infos
 
 
 def extract_brand_candidates(
@@ -560,13 +643,23 @@ def extract_brand_candidates(
     tinted = [c for c in light if c != "#ffffff"]
     backgrounds.extend(tinted + [c for c in light if c == "#ffffff"])
 
+    logo_info_unfiltered = _logo_candidates(html, base_url)
+    logo_urls = _dedup([info.url for info in logo_info_unfiltered])
+    logo_info: list[LogoInfo] = []
+    seen_logo_info: set[str] = set()
+    for info in logo_info_unfiltered:
+        if info.url in logo_urls and info.url not in seen_logo_info:
+            seen_logo_info.add(info.url)
+            logo_info.append(info)
+
     return BrandCandidates(
         church_names=_dedup(names),
         accent_colors=_dedup(accents),
         background_colors=_dedup(backgrounds),
-        logo_urls=_dedup(_logo_candidates(html, base_url)),
+        logo_urls=logo_urls,
         favicon_urls=_dedup(_favicon_candidates(html, base_url)),
         homepage=homepage,
+        logo_info=tuple(logo_info),
     )
 
 
@@ -611,6 +704,9 @@ Rules:
 - "accent": the main brand color, as one of the exact accent candidate strings.
 - "background": the page background color, as one of the exact background candidate strings.
 - "logo_url": the URL of the church's logo image, exactly as listed.
+- When both a horizontal header wordmark/logo and a small square touch-icon or favicon
+  are present, prefer the horizontal header wordmark/logo.
+- Dimension and aspect hints in square brackets are descriptive only; never copy them into the URL.
 - "favicon_url": the URL of the site's favicon, exactly as listed.
 - Use null for anything you cannot ground in the candidates.
 
@@ -626,12 +722,30 @@ def _listing(candidates: BrandCandidates) -> str:
             return f"{label}: (none found)"
         return label + ":\n" + "\n".join(f"  {i + 1}. {v}" for i, v in enumerate(values))
 
+    def fmt_logos() -> str:
+        if not candidates.logo_urls:
+            return "logo_url candidates: (none found)"
+        info_by_url = {info.url: info for info in candidates.logo_info}
+        lines = []
+        for index, url in enumerate(candidates.logo_urls):
+            info = info_by_url.get(url)
+            hints: list[str] = []
+            if info is not None:
+                if info.width is not None and info.height is not None:
+                    aspect = info.width / info.height
+                    hints.append(f"declared {info.width}x{info.height}, aspect {aspect:.2f}:1")
+                if info.srcset_width is not None:
+                    hints.append(f"responsive width {info.srcset_width}px")
+            suffix = f" [{'; '.join(hints)}]" if hints else ""
+            lines.append(f"  {index + 1}. {url}{suffix}")
+        return "logo_url candidates:\n" + "\n".join(lines)
+
     return "\n".join(
         (
             fmt("church_name candidates", candidates.church_names),
             fmt("accent color candidates", candidates.accent_colors),
             fmt("background color candidates", candidates.background_colors),
-            fmt("logo_url candidates", candidates.logo_urls),
+            fmt_logos(),
             fmt("favicon_url candidates", candidates.favicon_urls),
         )
     )

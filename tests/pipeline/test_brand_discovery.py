@@ -255,6 +255,42 @@ def test_logo_from_header_img() -> None:
     assert hints.logo_url == "https://www.example.org/static/logo.png"
 
 
+def test_srcset_web_variant_precedes_oversized_master_logo() -> None:
+    html = b"""<html><body>
+    <header><img src="/assets/logo-master.png"
+      srcset="/assets/logo-512.png 512w, /assets/logo-1024.png 1024w, /assets/logo-2400.png 2400w"
+      width="1024" height="320" alt="Example Church logo"></header>
+    </body></html>"""
+    candidates = extract_brand_candidates(html, base_url="https://www.example.org/")
+    assert candidates.logo_urls[:3] == (
+        "https://www.example.org/assets/logo-512.png",
+        "https://www.example.org/assets/logo-1024.png",
+        "https://www.example.org/assets/logo-master.png",
+    )
+    assert "https://www.example.org/assets/logo-2400.png" in candidates.logo_urls
+
+
+def test_llm_prompt_includes_logo_dimensions_but_grounds_exact_urls() -> None:
+    html = b"""<html><head><link rel="apple-touch-icon" href="/touch.png"></head><body>
+    <header><img src="/assets/logo-master.png"
+      srcset="/assets/logo-640.png 640w" width="1024" height="320" alt="logo"></header>
+    </body></html>"""
+    candidates = extract_brand_candidates(html, base_url="https://www.example.org/")
+    prompts: list[str] = []
+
+    def fake_complete(prompt: str) -> str:
+        prompts.append(prompt)
+        return '{"logo_url": "https://www.example.org/assets/logo-640.png"}'
+
+    hints = select_brand_hints(candidates, make_llm_selector(fake_complete))
+    assert hints.logo_url == "https://www.example.org/assets/logo-640.png"
+    prompt = prompts[0]
+    assert "https://www.example.org/assets/logo-640.png" in prompt
+    assert "declared 1024x320, aspect 3.20:1" in prompt
+    assert "responsive width 640px" in prompt
+    assert "prefer the horizontal header wordmark/logo" in prompt
+
+
 def test_logo_fallback_apple_touch_icon_then_og_image() -> None:
     html = (
         b'<html><head><link rel="apple-touch-icon" href="/touch.png">'
