@@ -3134,8 +3134,13 @@ def test_web_bundle_uses_updated_lord_edition() -> None:
 
     psalm = lookup_reference("Psalm 23:1")
     assert psalm is not None
-    assert "LORD is my shepherd" in psalm.text
+    assert psalm.text.startswith("The LORD is my shepherd")
     assert "Yahweh" not in psalm.text
+    assert "Psalm by David" not in psalm.text
+
+    psalm119 = lookup_reference("Psalm 119:8")
+    assert psalm119 is not None
+    assert "BETH" not in psalm119.text
 
 
 def test_web_lookup_gapped_chapter_keeps_final_verses() -> None:
