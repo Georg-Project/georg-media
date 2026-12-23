@@ -27,6 +27,29 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
 (function () {
   "use strict";
 
+  if (
+    window.location &&
+    window.location.pathname &&
+    window.location.pathname.endsWith("/index.html") &&
+    (!window.location.protocol ||
+      window.location.protocol === "http:" ||
+      window.location.protocol === "https:") &&
+    typeof fetch === "function"
+  ) {
+    var cleanPath = window.location.pathname.slice(0, -10);
+    var search = window.location.search || "";
+    var hash = window.location.hash || "";
+    if (!hash && search && new URLSearchParams(search).has("q")) {
+      hash = "#" + search.slice(1);
+      search = "";
+    }
+    fetch(cleanPath, { method: "HEAD" })
+      .then(function (resp) {
+        if (resp && resp.ok) window.location.replace(cleanPath + search + hash);
+      })
+      .catch(function () {});
+  }
+
   /* One shared audio element for every compact listing row. Its src is assigned
      only after an explicit Play click, so listing pages download no audio bytes. */
   var sharedAudio = null;
@@ -396,10 +419,25 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
     if (timer) clearTimeout(timer);
     timer = setTimeout(runSearch, 200);
   });
-  var initialQuery = new URLSearchParams(window.location.search).get("q");
+  function readQueryParam() {
+    var hash = window.location.hash ? window.location.hash.slice(1) : "";
+    return new URLSearchParams(hash).get("q")
+      || new URLSearchParams(window.location.search).get("q")
+      || "";
+  }
+  var initialQuery = readQueryParam();
   if (initialQuery) {
     input.value = initialQuery;
     runSearch();
+  }
+  if (window.addEventListener) {
+    window.addEventListener("hashchange", function () {
+      var q = readQueryParam();
+      if (q !== input.value) {
+        input.value = q;
+        runSearch();
+      }
+    });
   }
 })();
 """

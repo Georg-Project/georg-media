@@ -874,3 +874,64 @@ def test_chat_selector_rejects_hosted_endpoints() -> None:
         assert build_llm_brand_selector(hosted) is None
     finally:
         branding_mod._is_local_endpoint = original  # type: ignore[assignment]
+
+
+def test_discover_brand_subpage_merges_root_homepage_wordmark() -> None:
+    from georg.pipeline.brand_discovery import discover_brand_full
+
+    pages = {
+        "https://example.org/worship/sermons": (
+            b"<html><head>"
+            b"<title>Sermons | Example Lutheran</title>"
+            b'<link rel="apple-touch-icon" href="/icon-180.png">'
+            b"</head><body><h1>Sermons</h1></body></html>"
+        ),
+        "https://example.org/": (
+            b"<html><head>"
+            b"<title>Example Lutheran Church | Austin, TX</title>"
+            b'<link rel="apple-touch-icon" href="/icon-180.png">'
+            b"</head><body><header>"
+            b'<img alt="Logo" width="3751" height="687" '
+            b'src="https://cdn.example.org/wordmark.png" '
+            b'srcset="https://cdn.example.org/wordmark-512.png 512w, '
+            b'https://cdn.example.org/wordmark-1024.png 1024w">'
+            b"</header></body></html>"
+        ),
+    }
+
+    def fake_fetch(url: str) -> bytes:
+        return pages[url]
+
+    hints, candidates = discover_brand_full(
+        "https://example.org/worship/sermons", fetcher=fake_fetch
+    )
+    assert hints.church_name == "Example Lutheran Church"
+    assert hints.logo_url == "https://cdn.example.org/wordmark-512.png"
+    assert candidates.logo_urls[0] == "https://cdn.example.org/wordmark-512.png"
+
+
+def test_discover_brand_subpage_ignores_generic_home_title_and_keeps_subpage_wordmark() -> None:
+    from georg.pipeline.brand_discovery import discover_brand_full
+
+    pages = {
+        "https://example.org/worship/sermons": (
+            b"<html><head>"
+            b"<title>Sermons | Grace Lutheran Church</title>"
+            b"</head><body><header>"
+            b'<img alt="Logo" width="800" height="160" '
+            b'src="https://cdn.example.org/subpage-wordmark.png">'
+            b"</header></body></html>"
+        ),
+        "https://example.org/": (
+            b"<html><head>"
+            b"<title>Home | Grace Lutheran Church</title>"
+            b'<link rel="apple-touch-icon" href="/icon-180.png">'
+            b"</head><body><p>Welcome</p></body></html>"
+        ),
+    }
+
+    hints, _ = discover_brand_full(
+        "https://example.org/worship/sermons", fetcher=lambda u: pages[u]
+    )
+    assert hints.church_name == "Grace Lutheran Church"
+    assert hints.logo_url == "https://cdn.example.org/subpage-wordmark.png"

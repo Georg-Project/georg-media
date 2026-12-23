@@ -2043,7 +2043,7 @@ def test_dense_home_listing_links_metadata_and_defers_audio(tmp_path: Path) -> N
     assert 'href="years/2025-2026/"' in home
     assert 'href="preachers/jane-doe/"' in home
     assert 'href="occasions/first-sunday-in-advent/"' in home
-    assert 'href="search/?q=John%203%3A16-17"' in home
+    assert 'href="search/#q=John%203%3A16-17"' in home
     assert 'class="topic-chip" href="topics/hope/"' in home
     assert "index.html" not in home
     assert 'class="teaser"' in home
@@ -2228,8 +2228,8 @@ def test_combined_scripture_renders_individual_search_links(tmp_path: Path) -> N
     state = state_objects(store)[0]
     assert state["metadata"]["scripture"] == ["Isaiah 40:1-11", "Matthew 11:2-11"]
     page = store.objects[state["canonical_path"] + "index.html"].decode()
-    assert 'href="../../../search/?q=Isaiah%2040%3A1-11"' in page
-    assert 'href="../../../search/?q=Matthew%2011%3A2-11"' in page
+    assert 'href="../../../search/#q=Isaiah%2040%3A1-11"' in page
+    assert 'href="../../../search/#q=Matthew%2011%3A2-11"' in page
     assert "Isaiah 40:1-11, Matthew 11:2-11" not in page
 
     catalog = json.loads(store.objects["catalog.json"])
@@ -2239,7 +2239,7 @@ def test_combined_scripture_renders_individual_search_links(tmp_path: Path) -> N
         "Isaiah 40:1-11",
         "Matthew 11:2-11",
     ]
-    assert sermon["scripture_links"][0]["url"].endswith("/search/?q=Isaiah%2040%3A1-11")
+    assert sermon["scripture_links"][0]["url"].endswith("/search/#q=Isaiah%2040%3A1-11")
     assert sermon["scripture_ranges"] == [[23040001, 23040011], [40011002, 40011011]]
 
 
@@ -2343,11 +2343,11 @@ def test_latest_json_includes_absolute_metadata_links(tmp_path: Path) -> None:
     assert sermon["scripture_links"] == [
         {
             "label": "Isaiah 40:1-11",
-            "url": "https://sermons.example.org/search/?q=Isaiah%2040%3A1-11",
+            "url": "https://sermons.example.org/search/#q=Isaiah%2040%3A1-11",
         },
         {
             "label": "Matthew 11:2-11",
-            "url": "https://sermons.example.org/search/?q=Matthew%2011%3A2-11",
+            "url": "https://sermons.example.org/search/#q=Matthew%2011%3A2-11",
         },
     ]
 
@@ -3068,11 +3068,14 @@ def test_sermon_page_renders_collapsible_scripture_readings(tmp_path: Path) -> N
     assert html.count("<details>") == 1
     assert "<h3>Scripture</h3>" in html
     assert "<ul><li>" not in html
-    assert '<summary>John 3:16-17 <span class="muted">(WEB)</span></summary>' in html
+    assert (
+        '<summary>John 3:16-17 <span class="muted">(WEB)</span> '
+        '<a class="scripture-more" href="../../../search/#q=John%203%3A16-17" '
+        'aria-label="More sermons on John 3:16-17">More sermons</a></summary>'
+    ) in html
     assert '<sup class="verse-num">16</sup>' in html
     assert "God so loved the world" in html
     assert "World English Bible (Public Domain)" in html
-    assert 'href="../../../search/?q=John%203%3A16-17">More sermons on John 3:16-17</a>' in html
     # readings render above the audio player
     assert html.index("scripture-readings") < html.index("audio-player")
 
@@ -3084,12 +3087,92 @@ def test_sermon_page_mixed_resolved_and_unresolvable_scripture(tmp_path: Path) -
     html = sermon_page_html(store)
     assert '<section class="scripture-readings">' in html
     assert html.count("<details>") == 1
-    assert 'href="../../../search/?q=John%203%3A16-17">More sermons on John 3:16-17</a>' in html
+    assert 'href="../../../search/#q=John%203%3A16-17"' in html
     assert (
-        '<p class="scripture-link-only"><a href="../../../search/?q=Genesis">Genesis</a></p>'
+        '<p class="scripture-link-only"><a href="../../../search/#q=Genesis">Genesis</a></p>'
         in html
     )
     assert "<ul>" not in html
+
+
+def test_search_js_redirects_index_html_and_reads_hash_query(tmp_path: Path) -> None:
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    from georg.modules.outputs.static_archive.search import search_js
+
+    js = search_js().decode()
+    harness = (
+        """
+async function runWithLocation(loc, headOk) {
+  let replaced = null;
+  globalThis.window = {
+    location: {
+      protocol: loc.protocol || "https:",
+      pathname: loc.pathname || "/",
+      search: loc.search || "",
+      hash: loc.hash || "",
+      replace: function(target) { replaced = target; }
+    }
+  };
+  const input = {value: "", addEventListener: function() {}};
+  const results = {innerHTML: ""};
+  globalThis.document = {
+    createElement: function() { return {addEventListener: function() {}}; },
+    addEventListener: function() {},
+    getElementById: function(id) {
+      return id === "search-input" ? input : (id === "search-results" ? results : null);
+    }
+  };
+  globalThis.fetch = function(url, opts) {
+    if (opts && opts.method === "HEAD") {
+      return Promise.resolve({ok: headOk !== false});
+    }
+    return Promise.resolve({ok: true, json: function() { return Promise.resolve({}); }});
+  };
+  (new Function("""
+        + json.dumps(js)
+        + """))();
+  await new Promise(function(resolve) { setTimeout(resolve, 10); });
+  return {replaced, inputValue: input.value};
+}
+(async function() {
+  const r1 = await runWithLocation({pathname: "/index.html"}, true);
+  if (r1.replaced !== "/") throw new Error("root redirect failed: " + r1.replaced);
+  const r2 = await runWithLocation({pathname: "/sermons/2025/test/index.html"}, true);
+  if (r2.replaced !== "/sermons/2025/test/") {
+    throw new Error("sermon redirect failed: " + r2.replaced);
+  }
+  const r3 = await runWithLocation(
+    {pathname: "/search/index.html", search: "?q=Philippians%204%3A4-7"},
+    true
+  );
+  if (r3.replaced !== "/search/#q=Philippians%204%3A4-7") {
+    throw new Error("search query redirect failed: " + r3.replaced);
+  }
+  const rNoRewrite = await runWithLocation({pathname: "/sermons/2025/test/index.html"}, false);
+  if (rNoRewrite.replaced !== null) {
+    throw new Error("redirected when directory URL 404s: " + rNoRewrite.replaced);
+  }
+  const r4 = await runWithLocation({pathname: "/search/", hash: "#q=Philippians%204%3A4-7"}, true);
+  if (r4.replaced !== null) throw new Error("clean path redirected unexpectedly: " + r4.replaced);
+  if (r4.inputValue !== "Philippians 4:4-7") {
+    throw new Error("hash query not read: " + r4.inputValue);
+  }
+  console.log("redirect-and-hash-ok");
+})().catch(function(err) { console.error(err); process.exitCode = 1; });
+"""
+    )
+    script = tmp_path / "redirect-harness.js"
+    script.write_text(harness)
+    completed = subprocess.run(
+        [node, str(script)], check=False, capture_output=True, text=True, timeout=10
+    )
+    assert completed.returncode == 0, completed.stderr + completed.stdout
+    assert "redirect-and-hash-ok" in completed.stdout
 
 
 def test_sermon_page_skips_unresolvable_references(tmp_path: Path) -> None:

@@ -308,15 +308,23 @@ def normalize_color(value: str) -> str | None:
     return None
 
 
+_GENERIC_PAGE_TITLES = frozenset({"home", "homepage", "welcome", "index"})
+
+
 def _split_title(title: str, *, homepage: bool) -> str:
     """Pick the site-name segment of a `<title>`: on a homepage the site name
-    leads (`First Lutheran Church | Springfield`), on a subpage it trails
-    (`Sermons | First Lutheran Church`)."""
+    leads (`First Lutheran Church | Springfield`) unless the leading segment is
+    a generic page label (`Home | First Lutheran Church`), and on a subpage it
+    trails (`Sermons | First Lutheran Church`)."""
     for sep in _TITLE_SEPARATORS:
         if sep in title:
             parts = [p.strip() for p in title.split(sep) if p.strip()]
             if len(parts) > 1:
-                return parts[0] if homepage else parts[-1]
+                if homepage:
+                    if parts[0].lower() in _GENERIC_PAGE_TITLES:
+                        return parts[-1]
+                    return parts[0]
+                return parts[-1]
     return title
 
 
@@ -876,6 +884,54 @@ def fetch_brand_image(url: str, *, max_bytes: int, fetcher: Fetcher | None = Non
     return data
 
 
+def _has_image_metrics(info: LogoInfo) -> bool:
+    return info.srcset_width is not None or (info.width is not None and info.height is not None)
+
+
+def _merge_candidates(primary: BrandCandidates, secondary: BrandCandidates) -> BrandCandidates:
+    """Merge two extracted candidate sets, keeping `primary` (e.g. site root
+    homepage) candidates ahead of `secondary` (e.g. a subpage) without duplicates.
+    Dimensioned/responsive logo images always rank ahead of bare icon fallbacks."""
+    combined_info = (*primary.logo_info, *secondary.logo_info)
+    ranked_info = [
+        *(info for info in combined_info if _has_image_metrics(info)),
+        *(info for info in combined_info if not _has_image_metrics(info)),
+    ]
+    logo_info: list[LogoInfo] = []
+    seen: set[str] = set()
+    for info in ranked_info:
+        if info.url not in seen:
+            seen.add(info.url)
+            logo_info.append(info)
+    logo_urls = _dedup(
+        [*(info.url for info in logo_info), *primary.logo_urls, *secondary.logo_urls]
+    )
+    return BrandCandidates(
+        church_names=_dedup([*primary.church_names, *secondary.church_names]),
+        accent_colors=_dedup([*primary.accent_colors, *secondary.accent_colors]),
+        background_colors=_dedup([*primary.background_colors, *secondary.background_colors]),
+        logo_urls=logo_urls,
+        favicon_urls=_dedup([*primary.favicon_urls, *secondary.favicon_urls]),
+        homepage=primary.homepage or secondary.homepage,
+        logo_info=tuple(logo_info),
+    )
+
+
+def _extract_page_candidates(
+    body: bytes, *, base: str, homepage: bool, fetch: Fetcher
+) -> BrandCandidates:
+    html = body.decode("utf-8", errors="replace")
+    css_texts: list[str] = []
+    for css_url in _stylesheet_urls(html, base):
+        try:
+            css_texts.append(fetch(css_url)[:MAX_CSS_BYTES].decode("utf-8", errors="replace"))
+        except Exception:
+            continue  # a missing stylesheet never fails discovery
+    return extract_brand_candidates(
+        body, base_url=base, homepage=homepage, extra_css="\n".join(css_texts)
+    )
+
+
 def discover_brand_full(
     url: str, *, fetcher: Fetcher | None = None, selector: BrandSelector | None = None
 ) -> tuple[BrandHints, BrandCandidates]:
@@ -901,17 +957,28 @@ def discover_brand_full(
     # Homepage detection follows the configured URL, not the redirect target:
     # a root URL often redirects to a localized path (`/en/`) yet is still the
     # site's homepage, whose `<title>` leads with the site name.
-    homepage = urlsplit(cleaned).path in ("", "/")
-    html = body.decode("utf-8", errors="replace")
-    css_texts: list[str] = []
-    for css_url in _stylesheet_urls(html, base):
+    parts = urlsplit(cleaned)
+    homepage = parts.path in ("", "/")
+    candidates = _extract_page_candidates(body, base=base, homepage=homepage, fetch=fetch)
+
+    # When `church_url` points to a subpage (e.g. `/worship-teaching/sermons`),
+    # also check the site root homepage best-effort: the full church name and
+    # horizontal header wordmark often live only on the homepage.
+    if not homepage:
+        root_url = f"{parts.scheme}://{parts.netloc}/"
         try:
-            css_texts.append(fetch(css_url)[:MAX_CSS_BYTES].decode("utf-8", errors="replace"))
+            root_cleaned = validate_public_url(root_url)
+            if fetcher is None:
+                root_body, root_base = _fetch_redirects(root_cleaned)
+            else:
+                root_body, root_base = fetch(root_cleaned), root_cleaned
+            root_candidates = _extract_page_candidates(
+                root_body, base=root_base, homepage=True, fetch=fetch
+            )
+            candidates = _merge_candidates(root_candidates, candidates)
         except Exception:
-            continue  # a missing stylesheet never fails discovery
-    candidates = extract_brand_candidates(
-        body, base_url=base, homepage=homepage, extra_css="\n".join(css_texts)
-    )
+            pass
+
     return select_brand_hints(candidates, selector), candidates
 
 
