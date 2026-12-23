@@ -742,7 +742,7 @@ def _occasion_link(value: object, root: str, context: RenderContext) -> str:
 
 
 def scripture_search_href(root: str, reference: str) -> str:
-    return f"{root}search/?q={quote(reference, safe='')}"
+    return f"{root}search/#q={quote(reference, safe='')}"
 
 
 def _scripture_link(value: object, root: str) -> str:
@@ -772,13 +772,16 @@ def _scripture_passage_details(passage: ScripturePassage, *, root: str | None = 
     more_link = ""
     if root is not None:
         href = esc(scripture_search_href(root, passage.reference))
-        more_link = f' · <a href="{href}">More sermons on {esc(passage.reference)}</a>'
+        more_link = (
+            f' <a class="scripture-more" href="{href}" '
+            f'aria-label="More sermons on {esc(passage.reference)}">More sermons</a>'
+        )
     return (
         "<details>\n"
         f"<summary>{esc(passage.reference)} "
-        '<span class="muted">(WEB)</span></summary>\n'
+        f'<span class="muted">(WEB)</span>{more_link}</summary>\n'
         f'<p class="verses">{verse_html}</p>\n'
-        f'<p class="scripture-attribution">World English Bible (Public Domain){more_link}</p>\n'
+        '<p class="scripture-attribution">World English Bible (Public Domain)</p>\n'
         "</details>"
     )
 
@@ -1124,7 +1127,7 @@ def catalog_json(
             scripture_links.append(
                 {
                     "label": str(ref),
-                    "url": f"{options.base}/search/?q={quote(str(ref), safe='')}",
+                    "url": f"{options.base}/search/#q={quote(str(ref), safe='')}",
                 }
             )
         topic_links = []
@@ -1308,7 +1311,7 @@ def latest_json(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> 
             "scripture_links": [
                 {
                     "label": str(ref),
-                    "url": f"{options.base}/search/?q={quote(str(ref), safe='')}",
+                    "url": f"{options.base}/search/#q={quote(str(ref), safe='')}",
                 }
                 for ref in meta.get("scripture") or []
             ],
