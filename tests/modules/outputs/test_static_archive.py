@@ -2603,6 +2603,27 @@ def test_builtin_calendar_occasion_names_use_liturgical_sections() -> None:
     assert occasion_sort_key("St. James of Jerusalem, Brother of Jesus and Martyr")[:2] == (2, 270)
 
 
+def test_reformation_all_saints_and_thanksgiving_order_in_church_year() -> None:
+    from georg.modules.outputs.static_archive.occasions import (
+        occasion_section,
+        occasion_sort_key,
+    )
+
+    assert occasion_section("Reformation Day") == 1
+    assert occasion_section("All Saints' Day") == 1
+    assert occasion_section("Thanksgiving Eve") == 1
+    assert occasion_section("Thanksgiving Day") == 1
+    assert (
+        occasion_sort_key("Twenty-sixth Sunday after Pentecost")
+        < occasion_sort_key("Reformation Day")
+        < occasion_sort_key("All Saints' Day")
+        < occasion_sort_key("Third-Last Sunday of the Church Year")
+        < occasion_sort_key("Last Sunday of the Church Year")
+        < occasion_sort_key("Thanksgiving Eve")
+        < occasion_sort_key("Thanksgiving Day")
+    )
+
+
 def test_feast_special_and_funeral_sections_order_and_fallback() -> None:
     labels = {
         "reformation": "Reformation Day",
@@ -2617,20 +2638,23 @@ def test_feast_special_and_funeral_sections_order_and_fallback() -> None:
     }
     sections = render.sectioned_occasion_keys(tuple(labels), labels)
     assert [heading for heading, _keys in sections] == [
+        "Church Year",
         "Feasts, Festivals & Commemorations",
         "Special Services",
-        "Funerals & Memorial Services",
     ]
-    feast_order = [labels[key] for key in sections[0][1]]
+    assert [labels[key] for key in sections[0][1]] == [
+        "Reformation Day",
+        "Thanksgiving Day",
+    ]
+    feast_order = [labels[key] for key in sections[1][1]]
     assert feast_order == [
         "St. Andrew",
         "Confession of St. Peter",
         "The Annunciation of Our Lord",
-        "Reformation Day",
-        "Thanksgiving Day",
         "St. Example the Confessor",
     ]
     assert [labels[key] for key in sections[2][1]] == [
+        "A Media Workshop",
         "Funeral for John Example",
         "Memorial Service for Jane Example",
     ]
@@ -2645,6 +2669,7 @@ def test_occasion_index_uses_section_headings_and_liturgical_order(tmp_path: Pat
     occasions = [
         ("georg:test:ordering-workshop:archive", "A Media Workshop", date(2026, 1, 4)),
         ("georg:test:ordering-reformation:archive", "Reformation Day", date(2026, 10, 31)),
+        ("georg:test:ordering-andrew:archive", "St. Andrew, Apostle", date(2026, 11, 30)),
         ("georg:test:ordering-advent:archive", "First Sunday in Advent", date(2026, 11, 29)),
         ("georg:test:ordering-funeral:archive", "Funeral for John Example", date(2026, 2, 1)),
     ]
@@ -2662,9 +2687,10 @@ def test_occasion_index_uses_section_headings_and_liturgical_order(tmp_path: Pat
     assert "<h2>Church Year</h2>" in index
     assert "<h2>Feasts, Festivals &amp; Commemorations</h2>" in index
     assert "<h2>Special Services</h2>" in index
-    assert "<h2>Funerals &amp; Memorial Services</h2>" in index
+    assert "Funerals &amp; Memorial Services" not in index
     assert index.index("First Sunday in Advent") < index.index("Reformation Day")
-    assert index.index("Reformation Day") < index.index("A Media Workshop")
+    assert index.index("Reformation Day") < index.index("St. Andrew, Apostle")
+    assert index.index("St. Andrew, Apostle") < index.index("A Media Workshop")
     assert index.index("A Media Workshop") < index.index("Funeral for John Example")
 
 

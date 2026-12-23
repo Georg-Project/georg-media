@@ -43,7 +43,6 @@ _WORD_NUMBER = {
 
 _TRAILING_MODIFIER = re.compile(r"\s+\([^()]*\)\s*$")
 _COMBINED_DELIMITER = re.compile(r"\s*[,;]\s+|\s+[\u2013\u2014-]\s+")
-_FUNERAL = re.compile(r"\bfuneral\b|\bmemorial service\b", re.IGNORECASE)
 
 
 def normalize_occasion_text(raw: str) -> str:
@@ -134,6 +133,15 @@ def _static_church_year_position(key: str) -> int | None:
         "the holy trinity": 710,
         "holy trinity": 710,
         "trinity sunday": 710,
+        "reformation day": 984,
+        "the reformation": 984,
+        "reformation": 984,
+        "all saints day": 986,
+        "all saints": 986,
+        "thanksgiving eve": 1020,
+        "thanksgiving day": 1025,
+        "day of thanksgiving": 1025,
+        "thanksgiving": 1025,
     }
     return positions.get(key)
 
@@ -388,10 +396,6 @@ _FEAST_ORDER: tuple[tuple[int, tuple[str, ...]], ...] = (
             "st simon and st jude apostles",
         ),
     ),
-    (290, ("reformation day", "the reformation", "reformation")),
-    (300, ("all saints day", "all saints", "all saints' day")),
-    (310, ("thanksgiving eve",)),
-    (320, ("thanksgiving day", "day of thanksgiving", "thanksgiving")),
 )
 
 
@@ -406,9 +410,7 @@ def _feast_position(text: str) -> int | None:
 
 
 def occasion_section(text: str) -> int:
-    """Browse section: 1 Church Year, 2 feasts, 3 special services, 4 funerals."""
-    if _FUNERAL.search(text):
-        return 4
+    """Browse section: 1 Church Year, 2 feasts, 3 special services."""
     if _church_year_position(text) is not None:
         return 1
     if _feast_position(text) is not None:
@@ -425,8 +427,6 @@ def occasion_sort_key(text: str) -> tuple[int, int, str, str]:
         return (1, _church_year_position(canonical) or 0, alpha, canonical)
     if section == 2:
         return (2, _feast_position(canonical) or 900, alpha, canonical)
-    if section == 4:
-        return (4, 0, alpha, canonical)
     return (3, 0, alpha, canonical)
 
 
@@ -434,7 +434,6 @@ SECTION_HEADINGS = {
     1: "Church Year",
     2: "Feasts, Festivals & Commemorations",
     3: "Special Services",
-    4: "Funerals & Memorial Services",
 }
 
 
@@ -446,7 +445,7 @@ def sectioned_occasion_keys(
         (key for key in keys if key in labels),
         key=lambda key: (*occasion_sort_key(labels[key]), key),
     )
-    sections: dict[int, list[str]] = {1: [], 2: [], 3: [], 4: []}
+    sections: dict[int, list[str]] = {1: [], 2: [], 3: []}
     for key in ordered:
         sections[occasion_section(labels[key])].append(key)
     nonempty = [
