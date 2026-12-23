@@ -100,6 +100,12 @@ class StaticArchiveOptions(BaseModel):
     feed_title: str | None = None
     feed_description: str | None = None
     feed_language: str = "en"
+    feed_author: str | None = None
+    feed_artwork_url: str | None = None
+    feed_category: str = "Religion & Spirituality"
+    feed_subcategory: str | None = "Christianity"
+    feed_explicit: bool = False
+    feed_owner_name: str | None = None
     feed_owner_email: str | None = None
     feed_migration_mode: bool = Field(
         default=False,
