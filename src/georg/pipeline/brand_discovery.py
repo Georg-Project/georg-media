@@ -30,6 +30,7 @@ MAX_STYLESHEETS = 2
 FETCH_TIMEOUT = 5.0
 
 HEX_COLOR_RE = re.compile(r"#(?:[0-9a-fA-F]{6})\b")
+_SRCSET_WIDTH_CANDIDATE_RE = re.compile(r"(?:^|,)\s*(\S+)\s+([0-9]+)w(?=\s*(?:,|$))")
 
 _TITLE_SEPARATORS = ("|", " \u2014 ", " \u2013 ", " - ")
 
@@ -470,15 +471,9 @@ def _srcset_width_urls(srcset: str | None, base_url: str) -> list[tuple[int, str
         return []
     variants: list[tuple[int, str]] = []
     seen: set[str] = set()
-    for item in srcset.split(","):
-        parts = item.strip().split()
-        if len(parts) < 2:
-            continue
-        width_text = next((part[:-1] for part in parts[1:] if re.fullmatch(r"\d+w", part)), None)
-        if width_text is None:
-            continue
-        width = int(width_text)
-        url = _resolve_url(base_url, parts[0])
+    for match in _SRCSET_WIDTH_CANDIDATE_RE.finditer(srcset):
+        width = int(match.group(2))
+        url = _resolve_url(base_url, match.group(1))
         if width > 0 and url is not None and url not in seen:
             seen.add(url)
             variants.append((width, url))
