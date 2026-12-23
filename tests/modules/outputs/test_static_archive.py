@@ -2730,100 +2730,32 @@ def test_folded_occasions_preserve_full_labels_and_link_to_base_group(tmp_path: 
     assert latest["occasion_url"] == "https://sermons.example.org/occasions/christmas-eve/"
 
 
-def test_normalized_metadata_decodes_entities_without_double_escaping_or_amp_slug() -> None:
+def test_normalized_metadata_leaves_entity_cleanup_to_upstream_importers() -> None:
+    raw_title = "Fish &amp; Bread"
+    raw_occasion = "Eve of the Circumcision &amp; Name of Jesus"
     meta = render.normalized_metadata(
         {
-            "title": "Fish &amp;amp; Bread",
-            "preacher": "Rev. Example &amp; Co.",
-            "occasion": "Eve of the Circumcision &amp; Name of Jesus",
-            "scripture": ("1 John &amp; 2 John",),
-            "topics": ["Law &amp;amp; Gospel"],
+            "title": raw_title,
+            "preacher": "Rev. Example",
+            "occasion": raw_occasion,
+            "topics": ["Law &amp; Gospel"],
         }
     )
-    assert meta["title"] == "Fish & Bread"
-    assert meta["preacher"] == "Rev. Example & Co."
-    assert meta["occasion"] == "Eve of the Circumcision & Name of Jesus"
-    assert meta["scripture"] == ["1 John & 2 John"]
-    assert meta["topics"] == ["Law & Gospel"]
+    assert meta["title"] == raw_title
+    assert meta["occasion"] == raw_occasion
+    assert meta["topics"] == ["Law &amp; Gospel"]
 
-    html = render.markdown_html("plain")
-    assert html == "<p>plain</p>"
-    occasion_slug = render.slugify(str(meta["occasion"]))
-    assert occasion_slug == "eve-of-the-circumcision-name-of-jesus"
-    assert "-amp-" not in occasion_slug
+    clean_occasion = "Eve of the Circumcision & Name of Jesus"
+    assert render.slugify(clean_occasion) == "eve-of-the-circumcision-name-of-jesus"
 
+
+def test_normalize_state_does_not_rewrite_transcript_artifacts() -> None:
+    transcript = "[Machine Transcription] First&#13;\n\nSecond\rparagraph."
     state = render.normalize_state(
         {
             "canonical_path": "sermons/2026/x/",
-            "metadata": {"occasion": meta["occasion"], "title": meta["title"]},
+            "metadata": {},
+            "transcript_markdown": transcript,
         }
     )
-    output = make_output(FakeS3())
-    branding, _assets = output._branding()
-    page = render.sermon_page(output.options, branding, state).decode()
-    assert "Fish &amp; Bread" in page
-    assert "Fish &amp;amp; Bread" not in page
-    assert "Eve of the Circumcision &amp; Name of Jesus" in page
-    assert "Eve of the Circumcision &amp;amp; Name of Jesus" not in page
-
-
-def test_transcript_carriage_entities_are_removed_without_empty_paragraphs() -> None:
-    transcript = (
-        "[Machine Transcription] First paragraph&#13;\n\n"
-        "&#13;\n\n"
-        "Second paragraph\r\ncontinues here."
-    )
-    cleaned = render.clean_transcript_markdown(transcript)
-    assert "&#13;" not in cleaned
-    assert "\r" not in cleaned
-    assert "[Machine Transcription]" in cleaned
-    assert render.clean_transcript_markdown("First\rSecond") == "First\nSecond"
-    assert render.clean_transcript_markdown("First&#13;Second") == "First\nSecond"
-
-    rendered = render.markdown_html(transcript)
-    assert "&#13;" not in rendered
-    assert "<p></p>" not in rendered
-    assert "[Machine Transcription] First paragraph" in rendered
-    assert "Second paragraph\ncontinues" not in rendered  # newline inside one paragraph is folded
-    assert "Second paragraph continues here." in rendered
-
-    plain = render.plain_text(transcript)
-    assert "&#13;" not in plain
-    assert "\r" not in plain
-    assert "[Machine Transcription] First paragraph" in plain
-
-    teaser = render.teaser_text({"transcript_markdown": transcript})
-    assert teaser.startswith("First paragraph")
-    assert "Machine Transcription" not in teaser
-    assert "&#13;" not in teaser
-    assert "\r" not in teaser
-
-
-def test_publish_normalizes_entities_and_transcript_artifacts(tmp_path: Path) -> None:
-    store = FakeS3()
-    output = make_output(store)
-    output.publish(
-        make_request(
-            tmp_path,
-            title="Fish &amp; Bread",
-            occasion="Eve of the Circumcision &amp; Name of Jesus",
-            transcript="First&#13;\n\n&#13;\n\nSecond\rparagraph.",
-        )
-    )
-    page_key = next(
-        key for key in store.objects if key.startswith("sermons/") and key.endswith("/index.html")
-    )
-    page = store.objects[page_key].decode()
-    assert "Fish &amp; Bread" in page
-    assert "&amp;amp;" not in page
-    assert "occasions/eve-of-the-circumcision-name-of-jesus/index.html" in page
-    assert "&#13;" not in page
-    assert "<p></p>" not in page
-
-    home = store.objects["index.html"].decode()
-    assert "&#13;" not in home
-    assert "FirstSecond" not in home  # paragraphs remain distinct in the teaser source structure
-    latest = read_latest(store)["sermon"]
-    assert "&#13;" not in latest["transcript"]
-    assert "\r" not in latest["transcript"]
-    assert "<p></p>" not in latest["transcript"]
+    assert state["transcript_markdown"] == transcript

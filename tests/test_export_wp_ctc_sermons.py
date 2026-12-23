@@ -121,25 +121,28 @@ STUB_WP_LOAD_ENTITIES = (
         return ['Eve of the Circumcision &amp; Name of Jesus'];
     }
     if ($taxonomy === 'ctc_sermon_speaker') {
-        return ['Rev. Example &amp;amp; Co.'];
+        return ['Rev. Example &amp; Co.'];
     }
     return [];
 }""",
     )
     .replace(
         "function get_the_title($post_id) { return 'Sample Sermon'; }",
-        "function get_the_title($post_id) { return 'Fish &amp;amp; Bread'; }",
+        "function get_the_title($post_id) { return 'Fish &amp; Bread'; }",
     )
     .replace(
         "$post->post_content = '<p>Body</p>';",
-        "$post->post_content = '<p>First&#13;</p><p>Second' . chr(13) . 'Third</p>';",
+        "$post->post_content = '<p>First&#13;</p><p>Second' . chr(13) . "
+        "'Third</p><p>Corrupted &amp;#13;</p>';",
     )
 )
 
 
-def test_export_decodes_entities_and_normalizes_carriage_returns(tmp_path: Path) -> None:
-    """Exported metadata is entity-decoded once, while transcript carriage returns
-    remain line breaks instead of joining adjacent words."""
+def test_export_decodes_native_entities_once_and_normalizes_line_endings(
+    tmp_path: Path,
+) -> None:
+    """Native WordPress entities decode once; pre-corrupted double-encoded transcript
+    text is not repaired in the exporter, while real carriage returns stay line breaks."""
     wp_load = tmp_path / "wp-load.php"
     wp_load.write_text(STUB_WP_LOAD_ENTITIES)
     out = tmp_path / "out.jsonl"
@@ -150,7 +153,7 @@ def test_export_decodes_entities_and_normalizes_carriage_returns(tmp_path: Path)
     assert row["series"] == "Eve of the Circumcision & Name of Jesus"
     assert row["preacher"] == "Rev. Example & Co."
     transcript = row["transcript_markdown"]
-    assert "&#13;" not in transcript
     assert "\r" not in transcript
     assert "Second\nThird" in transcript
     assert "SecondThird" not in transcript
+    assert "Corrupted &#13;" in transcript

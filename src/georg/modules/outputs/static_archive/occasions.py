@@ -1,15 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Occasion normalization, grouping, and liturgical ordering for the static archive.
 
-Folding is deliberately conservative and deterministic: HTML entities are decoded,
-whitespace is normalized, trailing parenthetical service modifiers are removed,
-recognized sub-parts of one service fold to the service itself, and a recognized
-liturgical day followed by a comma, semicolon, or spaced dash folds to that day.
+Folding is deliberately conservative and deterministic: whitespace is normalized,
+trailing parenthetical service modifiers are removed, recognized sub-parts of one
+service fold to the service itself, and a recognized liturgical day followed by a
+comma, semicolon, or spaced dash folds to that day.
 The full original occasion remains display metadata; only browse grouping uses the
 folded value returned here.
 """
 
-import html
 import re
 
 _WORD_NUMBER = {
@@ -47,20 +46,9 @@ _COMBINED_DELIMITER = re.compile(r"\s*[,;]\s+|\s+[\u2013\u2014-]\s+")
 _FUNERAL = re.compile(r"\bfuneral\b|\bmemorial service\b", re.IGNORECASE)
 
 
-def decode_entities(text: str) -> str:
-    """Decode single- or double-encoded HTML entities, bounded for pathological input."""
-    decoded = text
-    for _ in range(3):
-        next_value = html.unescape(decoded)
-        if next_value == decoded:
-            break
-        decoded = next_value
-    return decoded
-
-
 def normalize_occasion_text(raw: str) -> str:
-    """Entity-decoded single-line whitespace-normalized occasion text."""
-    return " ".join(decode_entities(raw).replace("\r", " ").split())
+    """Single-line whitespace-normalized occasion text."""
+    return " ".join(raw.split())
 
 
 def _key(text: str) -> str:

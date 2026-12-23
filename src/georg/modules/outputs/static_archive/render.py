@@ -20,7 +20,6 @@ from xml.sax.saxutils import escape as xml_escape
 
 from georg.modules.outputs.static_archive.occasions import (
     canonical_occasion_group,
-    decode_entities,
     sectioned_occasion_keys,
 )
 from georg.modules.outputs.static_archive.options import StaticArchiveOptions
@@ -94,7 +93,6 @@ def markdown_html(markdown: str) -> str:
     Supports headings, paragraphs, unordered lists, links, bold and italic.
     Everything else is plain escaped text; raw HTML is always inert.
     """
-    markdown = clean_transcript_markdown(markdown)
     out: list[str] = []
     for block in re.split(r"\n\s*\n", markdown.strip()):
         lines = block.split("\n")
@@ -253,16 +251,8 @@ def redundant_title(title: str | None, *occasions: str | None) -> bool:
 def _clean_optional_text(value: object) -> str | None:
     if value is None:
         return None
-    text = " ".join(decode_entities(str(value)).replace("\r", " ").split())
+    text = str(value).strip()
     return text or None
-
-
-def clean_transcript_markdown(markdown: object) -> str:
-    """Transcript Markdown without WordPress carriage-return artifacts."""
-    text = str(markdown)
-    text = re.sub(r"&#(?:13|x0?d);", "\r", text, flags=re.IGNORECASE)
-    text = text.replace("\r\n", "\n")
-    return text.replace("\r", "\n")
 
 
 def normalized_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
@@ -286,18 +276,7 @@ def normalized_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
             if topic and topic not in topics:
                 topics.append(topic)
     meta["topics"] = topics
-    raw_scripture = meta.get("scripture")
-    if isinstance(raw_scripture, str):
-        scripture_input: object = decode_entities(raw_scripture)
-    elif isinstance(raw_scripture, (list, tuple)):
-        scripture_input = [decode_entities(str(value)) for value in raw_scripture]
-    else:
-        scripture_input = raw_scripture
-    meta["scripture"] = [
-        reference
-        for value in split_scripture_references(scripture_input)
-        if (reference := _clean_optional_text(value))
-    ]
+    meta["scripture"] = split_scripture_references(meta.get("scripture"))
     return meta
 
 
@@ -305,8 +284,6 @@ def normalize_state(state: dict[str, Any]) -> dict[str, Any]:
     """A shallow state copy with normalized public metadata."""
     normalized = dict(state)
     normalized["metadata"] = normalized_metadata(dict(state.get("metadata") or {}))
-    if state.get("transcript_markdown") is not None:
-        normalized["transcript_markdown"] = clean_transcript_markdown(state["transcript_markdown"])
     return normalized
 
 
@@ -860,8 +837,7 @@ _MD_LINK_TEXT = re.compile(r"\[([^\]]+)\]\([^)\s]+\)")
 
 def plain_text(markdown: str) -> str:
     """Transcript Markdown reduced to plain paragraphs (links become their labels)."""
-    text = clean_transcript_markdown(markdown)
-    text = _MD_LINK_TEXT.sub(r"\1", text)
+    text = _MD_LINK_TEXT.sub(r"\1", markdown)
     text = re.sub(r"[*_#`]+", "", text)
     paragraphs = [" ".join(block.split()) for block in re.split(r"\n\s*\n", text.strip())]
     return "\n\n".join(p for p in paragraphs if p)

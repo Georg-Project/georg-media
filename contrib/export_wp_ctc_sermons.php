@@ -43,24 +43,16 @@ function exporter_has_flag(array $args, string $name): bool {
 }
 
 function exporter_decode_entities(string $text): string {
-    for ($i = 0; $i < 3; $i++) {
-        $decoded = html_entity_decode($text, ENT_QUOTES | ENT_HTML5, 'UTF-8');
-        if ($decoded === $text) {
-            break;
-        }
-        $text = $decoded;
-    }
-    return $text;
+    return html_entity_decode($text, ENT_QUOTES | ENT_HTML5, 'UTF-8');
 }
 
-function exporter_strip_carriage_artifacts(string $text): string {
-    $text = preg_replace('/&#(?:13|x0?d);/i', "\r", $text) ?? $text;
+function exporter_normalize_line_endings(string $text): string {
     $text = str_replace("\r\n", "\n", $text);
     return str_replace("\r", "\n", $text);
 }
 
 function exporter_clean_metadata_text(string $text): string {
-    $text = exporter_strip_carriage_artifacts(exporter_decode_entities($text));
+    $text = exporter_normalize_line_endings(exporter_decode_entities($text));
     $text = preg_replace('/\s+/u', ' ', trim($text)) ?? '';
     return trim($text);
 }
@@ -88,7 +80,8 @@ function exporter_first_text(int $post_id, string $taxonomy, array $meta_keys): 
 }
 
 function exporter_markdown_text(string $text): string {
-    return exporter_clean_metadata_text($text);
+    $text = preg_replace('/\s+/u', ' ', trim($text)) ?? '';
+    return trim($text);
 }
 
 function exporter_html_to_markdown(string $html): string {
@@ -101,8 +94,7 @@ function exporter_html_to_markdown(string $html): string {
     $html = preg_replace('/<\/(p|div|blockquote|ul|ol|li)>/i', "\n\n", $html) ?? '';
     $html = preg_replace('/<(p|div|blockquote|ul|ol)\b[^>]*>/i', '', $html) ?? '';
     $html = strip_tags($html);
-    $html = exporter_strip_carriage_artifacts(exporter_decode_entities($html));
-    $html = str_replace("\r\n", "\n", $html);
+    $html = exporter_normalize_line_endings(exporter_decode_entities($html));
     $lines = [];
     foreach (explode("\n", $html) as $line) {
         $lines[] = exporter_markdown_text($line);

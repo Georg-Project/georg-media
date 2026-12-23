@@ -138,7 +138,7 @@ Advent`. When no occasion exists, Georg falls back to the first Scripture refere
 then the service date. The occasion remains separately clickable in the metadata line
 so visitors can browse every sermon for that occasion.
 
-## Occasion browsing and imported-text cleanup
+## Occasion browsing
 
 Occasion links group closely related services without changing the sermon's public
 metadata. Rows, sermon pages, `catalog.json`, and `latest.json` continue to display
@@ -163,14 +163,6 @@ Other occasions and custom series are alphabetical under **Special Services**, a
 funerals and memorial services form a final alphabetical section. Section headings
 appear only when at least two sections are populated; an archive with only custom
 series remains one flat list.
-
-Imported metadata is HTML-entity decoded before display, so an imported value such as
-`Eve of the Circumcision &amp; Name of Jesus` renders with one ampersand and produces
-the slug `eve-of-the-circumcision-name-of-jesus`. Literal `&#13;` artifacts and
-carriage returns are removed from transcripts before pages, teasers, and JSON are
-rendered; paragraphs containing only those artifacts disappear rather than rendering
-as empty paragraphs. Full transcripts retain machine-transcription notices, while
-teasers continue to omit them.
 
 ## Searching Scripture references
 
