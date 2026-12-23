@@ -1892,6 +1892,13 @@ def _service_status(
         for s in states
     ):
         return "Publishing"
+    published_count = sum(
+        1
+        for s in states
+        if s.status == "published" and s.publication and s.publication.revision_id == approved
+    )
+    if len(states) > 1 and 0 < published_count < len(states):
+        return f"Published ({published_count}/{len(states)})"
     return "Approved"
 
 

@@ -642,10 +642,10 @@ Resources:
 
           PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
           <meta name="viewport" content="width=device-width,initial-scale=1">
-          <meta http-equiv="refresh" content="5"><title>Georg</title></head>
+          <meta http-equiv="refresh" content="5"><title>Georg Media</title></head>
           <body style="font-family:sans-serif;max-width:32em;margin:4em auto;padding:0 1em">
-          <h1>Georg</h1><p>{}</p><p><small>This page reloads by itself.</small></p></body></html>"""
-          STARTING = "Starting Georg; this takes about a minute."
+          <h1>Georg Media</h1><p>{}</p><p><small>This page reloads by itself.</small></p></body></html>"""
+          STARTING = "Starting Georg Media; this takes about a minute."
 
 
           def healthy(url, timeout=3.0):
@@ -698,17 +698,17 @@ Resources:
                   if by_upload:
                       return answer("already running", False)
                   if probe(origin_url):
-                      return page("Georg is up; reloading to hand you over to it.")
+                      return page("Georg Media is up; reloading to hand you over to it.")
                   return page(STARTING)
               if state in ("stopping", "shutting-down"):
                   if by_upload:
                       # Lambda retries the async invocation, and the retry starts the
                       # instance once it has stopped; answering success would lose the wake.
                       raise RuntimeError(f"instance is {state}; retry later")
-                  return page("Georg is shutting down after being idle; it will start again shortly.")
+                  return page("Georg Media is shutting down after being idle; it will start again shortly.")
               if by_upload:
                   return answer(f"cannot start (state: {state})", False)
-              return page(f"Georg cannot be started (instance state: {state}).", 503)
+              return page(f"Georg Media cannot be started (instance state: {state}).", 503)
   WakeLogGroup:
     Type: AWS::Logs::LogGroup
     Properties:

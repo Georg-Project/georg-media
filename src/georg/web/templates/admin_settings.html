@@ -68,7 +68,7 @@
         <span class="badge">managed in Inputs &amp; Outputs</span>
         {% if user.is_admin %}<a href="/admin/inputs-outputs" class="hint">view history</a>{% endif %}
         {% else %}
-        <span class="badge{% if row.overridden %} warning{% endif %}">{{ "changed in Georg" if row.overridden else "from file" }}</span>
+        <span class="badge{% if row.overridden %} warning{% endif %}">{{ "changed in Georg Media" if row.overridden else "from file" }}</span>
         <span class="hint">file: {{ fmt(row.file_value) }}</span>
         {% if row.overridden and user.is_admin %}
         <form method="post" action="/admin/settings/revert" class="inline">

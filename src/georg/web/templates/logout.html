@@ -3,9 +3,9 @@
 {% block content %}
 <h1>Signed out</h1>
 {% if combined %}
-<p>You're signed out of Georg and the website.</p>
+<p>You're signed out of Georg Media and the website.</p>
 {% else %}
-<p>Your Georg session has ended.</p>
+<p>Your Georg Media session has ended.</p>
 {% if website_url %}<p><a href="{{ website_url }}/wp-login.php?action=logout">Also sign out of the website</a> (otherwise signing in here sends you straight back).</p>{% endif %}
 {% endif %}
 <p><a href="/login">Sign in again</a></p>

@@ -366,7 +366,7 @@ def test_unicode_wordpress_host_is_punycode_in_csp(engine: Engine, tmp_path: Pat
 def test_logged_out_is_reachable_anonymously(client: TestClient) -> None:
     response = client.get("/logged-out")
     assert response.status_code == 200
-    assert "signed out of Georg and the website" in response.text
+    assert "signed out of Georg Media and the website" in response.text
     assert "Also sign out" not in response.text
 
 
@@ -632,7 +632,7 @@ def test_db_encrypted_key_supports_sign_in_out_role_refresh_and_admin_flags(
 
         users_page = test_client.get("/admin/users")
         assert users_page.status_code == 200
-        assert "website admin, can give themselves Georg admin" in users_page.text
+        assert "website admin, can give themselves Georg Media admin" in users_page.text
         assert any(url.endswith("/georg/v1/users") for url in calls)
 
         token = re.search(r'name="csrf_token" value="([^"]+)"', test_client.get("/").text)
