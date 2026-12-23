@@ -2565,6 +2565,33 @@ def test_church_year_occasion_ordering_is_liturgical_not_alphabetical() -> None:
     assert ordered == expected
 
 
+def test_church_year_interleaves_fixed_days_in_liturgical_sequence() -> None:
+    from georg.modules.outputs.static_archive.occasions import occasion_section, occasion_sort_key
+
+    assert (
+        occasion_sort_key("Sixth Sunday of Easter")[1]
+        < occasion_sort_key("The Ascension of Our Lord")[1]
+    )
+    assert (
+        occasion_sort_key("The Ascension of Our Lord")[1]
+        < occasion_sort_key("Seventh Sunday of Easter")[1]
+    )
+    assert (
+        occasion_sort_key("Sunday after the Ascension")[1]
+        == occasion_sort_key("Seventh Sunday of Easter")[1]
+    )
+    assert (
+        occasion_sort_key("First Sunday after Christmas")[1]
+        < occasion_sort_key("Circumcision and Name of Jesus")[1]
+    )
+    assert (
+        occasion_sort_key("Circumcision and Name of Jesus")[1]
+        < occasion_sort_key("Second Sunday after Christmas")[1]
+    )
+    assert occasion_section("Twenty-sixth Sunday after Trinity") == 1
+    assert occasion_section("Twenty-seventh Sunday after Trinity") == 1
+
+
 def test_builtin_calendar_occasion_names_use_liturgical_sections() -> None:
     from georg.modules.outputs.static_archive.occasions import occasion_section, occasion_sort_key
 

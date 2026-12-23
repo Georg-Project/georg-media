@@ -136,9 +136,10 @@ def _static_church_year_position(key: str) -> int | None:
         "resurrection of our lord": 600,
         "easter day": 600,
         "easter sunday": 600,
-        "the ascension of our lord": 690,
-        "ascension of our lord": 690,
-        "ascension day": 690,
+        "the ascension of our lord": 665,
+        "ascension of our lord": 665,
+        "ascension day": 665,
+        "sunday after the ascension": 670,
         "the day of pentecost": 700,
         "day of pentecost": 700,
         "pentecost": 700,
@@ -168,7 +169,7 @@ def _church_year_position(text: str) -> int | None:
 
     ordinal = _ordinal_match(text, r"(First|Second|1st|2nd)\s+Sunday\s+after\s+Christmas")
     if ordinal is not None:
-        return 110 + ordinal * 10
+        return 120 if ordinal == 1 else 160
 
     ordinal = _ordinal_match(
         text,
@@ -203,9 +204,9 @@ def _church_year_position(text: str) -> int | None:
         return 700 + (ordinal + 1) * 10
     ordinal = _ordinal_match(
         text,
-        r"(First|Second|Third|Fourth|Fifth|Sixth|Seventh|Eighth|Ninth|Tenth|Eleventh|Twelfth|Thirteenth|Fourteenth|Fifteenth|Sixteenth|Seventeenth|Eighteenth|Nineteenth|Twentieth|Twenty-first|Twenty-second|Twenty-third|Twenty-fourth|Twenty-fifth|\d+(?:st|nd|rd|th))\s+Sunday\s+after\s+Trinity",
+        r"(First|Second|Third|Fourth|Fifth|Sixth|Seventh|Eighth|Ninth|Tenth|Eleventh|Twelfth|Thirteenth|Fourteenth|Fifteenth|Sixteenth|Seventeenth|Eighteenth|Nineteenth|Twentieth|Twenty-first|Twenty-second|Twenty-third|Twenty-fourth|Twenty-fifth|Twenty-sixth|Twenty-seventh|\d+(?:st|nd|rd|th))\s+Sunday\s+after\s+Trinity",
     )
-    if ordinal is not None and ordinal <= 25:
+    if ordinal is not None and ordinal <= 27:
         return 700 + (ordinal + 1) * 10
 
     compact = key.replace(" ", "")

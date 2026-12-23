@@ -151,7 +151,10 @@ folds a recognized liturgical day combined with a special event (after a comma,
 semicolon, or spaced dash) under the liturgical day.
 
 The occasions index orders recognized observances liturgically in a **Church Year**
-section from Advent through the Last Sunday of the Church Year. Fixed-date feasts,
+section from Advent through the Last Sunday of the Church Year. Fixed observances
+within a season use their calendar position where deterministic (for example, the
+Circumcision and Name of Jesus before the Second Sunday after Christmas, and the
+Ascension before the Seventh Sunday of Easter). Fixed-date feasts,
 festivals, and commemorations follow in calendar order beginning with St. Andrew;
 unrecognized saint or feast days sort alphabetically at the end of that section.
 Other occasions and custom series are alphabetical under **Special Services**, and
