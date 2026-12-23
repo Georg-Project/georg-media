@@ -680,7 +680,7 @@ def test_invalid_first_image_falls_back_to_remaining_candidates(
         if url.endswith(".png"):
             return PNG
         if url.endswith(".svg"):
-            return b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"
+            return b'<svg xmlns="http://www.w3.org/2000/svg"></svg>'
         return page
 
     merged = rediscover_static_archive_branding(
@@ -689,9 +689,7 @@ def test_invalid_first_image_falls_back_to_remaining_candidates(
     assert str(merged.options.get("logo_asset", "")).startswith("asset:")
 
 
-def test_dark_discovered_background_is_dropped_for_contrast(
-    tmp_path: Path, engine: Engine
-) -> None:
+def test_dark_discovered_background_is_dropped_for_contrast(tmp_path: Path, engine: Engine) -> None:
     """A discovered background that breaks the archive's WCAG contrast validation
     must be dropped rather than saved — otherwise every later rebuild fails."""
     config = _config(tmp_path)
