@@ -31,6 +31,7 @@ from georg.modules.outputs.static_archive.scripture import (
 from georg.modules.outputs.static_archive.scripture_text import (
     ScripturePassage,
     lookup_passages,
+    lookup_reference,
 )
 
 _SAFE_SCHEMES = frozenset({"https", "http", "mailto"})
@@ -764,26 +765,50 @@ def _date_link(value: object, root: str, context: RenderContext) -> str:
     return esc(text)
 
 
+def _scripture_passage_details(passage: ScripturePassage, *, root: str | None = None) -> str:
+    verse_html = "".join(
+        f'<sup class="verse-num">{verse.verse}</sup>{esc(verse.text)} ' for verse in passage.verses
+    ).rstrip()
+    more_link = ""
+    if root is not None:
+        href = esc(scripture_search_href(root, passage.reference))
+        more_link = f' · <a href="{href}">More sermons on {esc(passage.reference)}</a>'
+    return (
+        "<details>\n"
+        f"<summary>{esc(passage.reference)} "
+        '<span class="muted">(WEB)</span></summary>\n'
+        f'<p class="verses">{verse_html}</p>\n'
+        f'<p class="scripture-attribution">World English Bible (Public Domain){more_link}</p>\n'
+        "</details>"
+    )
+
+
 def scripture_readings_html(passages: list[ScripturePassage]) -> str:
     """Collapsible WEB reading blocks for the sermon detail page."""
     if not passages:
         return ""
-    blocks: list[str] = []
-    for passage in passages:
-        verse_html = "".join(
-            f'<sup class="verse-num">{verse.verse}</sup>{esc(verse.text)} '
-            for verse in passage.verses
-        ).rstrip()
-        blocks.append(
-            "<details>\n"
-            f"<summary>{esc(passage.reference)} "
-            '<span class="muted">(WEB)</span></summary>\n'
-            f'<p class="verses">{verse_html}</p>\n'
-            '<p class="scripture-attribution">World English Bible (Public Domain)</p>\n'
-            "</details>"
-        )
-    inner = "\n".join(blocks)
+    inner = "\n".join(_scripture_passage_details(passage) for passage in passages)
     return f'<section class="scripture-readings">\n{inner}\n</section>'
+
+
+def _sermon_scripture_section(references: list[str], *, root: str, scripture_text: str) -> str:
+    """Unified Scripture section: collapsible WEB readings with inline search links,
+    falling back to plain search links when WEB text is disabled or unavailable."""
+    if not references:
+        return ""
+    if scripture_text == "web":
+        resolved = [(ref, lookup_reference(ref)) for ref in references]
+        if any(passage is not None for _, passage in resolved):
+            items: list[str] = []
+            for ref, passage in resolved:
+                if passage is not None:
+                    items.append(_scripture_passage_details(passage, root=root))
+                else:
+                    items.append(f'<p class="scripture-link-only">{_scripture_link(ref, root)}</p>')
+            inner = "\n".join(items)
+            return f'<section class="scripture-readings">\n<h3>Scripture</h3>\n{inner}\n</section>'
+    refs = "".join(f"<li>{_scripture_link(ref, root)}</li>" for ref in references)
+    return f"<h3>Scripture</h3>\n<ul>{refs}</ul>"
 
 
 def sermon_page(
@@ -806,10 +831,11 @@ def sermon_page(
     if occasion:
         details.append(_occasion_link(occasion, root, context))
     meta_line = f'<p class="meta">{" · ".join(details)}</p>' if details else ""
-    scripture = ""
-    if meta.get("scripture"):
-        refs = "".join(f"<li>{_scripture_link(ref, root)}</li>" for ref in meta["scripture"])
-        scripture = f"<h3>Scripture</h3>\n<ul>{refs}</ul>"
+    scripture = _sermon_scripture_section(
+        list(meta.get("scripture") or []),
+        root=root,
+        scripture_text=options.scripture_text,
+    )
     topics = ""
     if meta.get("topics"):
         chips = "".join(_topic_link(topic, root, context) for topic in meta["topics"])
@@ -832,12 +858,9 @@ def sermon_page(
     if state.get("transcript_markdown"):
         rendered = markdown_html(state["transcript_markdown"])
         transcript = f'<section class="transcript"><h2>Transcript</h2>\n{rendered}</section>'
-    readings = ""
-    if options.scripture_text == "web":
-        readings = scripture_readings_html(lookup_passages(meta.get("scripture") or []))
     body = (
         f"<article>\n<h1>{esc(title)}</h1>\n{meta_line}\n{topics}\n{summary}\n{scripture}\n"
-        f"{readings}\n{player}\n{transcript}\n</article>"
+        f"{player}\n{transcript}\n</article>"
     )
     return page_shell(options, branding, title=title, body=body, depth=3)
 

@@ -2988,7 +2988,7 @@ def test_web_data_bundle_complete_and_clean() -> None:
                 assert "\\" not in text and "|" not in text and "*" not in text
     spot_checks = {
         (1, 1, 1): "In the beginning, God created the heavens and the earth.",
-        (19, 23, 1): "Yahweh is my shepherd",
+        (19, 23, 1): "The LORD is my shepherd",
         (23, 40, 1): "Comfort",
         (40, 1, 1): "genealogy of Jesus Christ",
         (43, 3, 16): "God so loved the world",
@@ -3011,7 +3011,7 @@ def test_web_lookup_reference_forms() -> None:
 
     chapter = lookup_reference("Psalm 23")
     assert chapter is not None and len(chapter.verses) == 6
-    assert chapter.verses[0].text.startswith("Yahweh is my shepherd")
+    assert "The LORD is my shepherd" in chapter.verses[0].text
 
     verse_range = lookup_reference("Isaiah 40:1-11")
     assert verse_range is not None and len(verse_range.verses) == 11
@@ -3066,12 +3066,30 @@ def test_sermon_page_renders_collapsible_scripture_readings(tmp_path: Path) -> N
     html = sermon_page_html(store)
     assert '<section class="scripture-readings">' in html
     assert html.count("<details>") == 1
+    assert "<h3>Scripture</h3>" in html
+    assert "<ul><li>" not in html
     assert '<summary>John 3:16-17 <span class="muted">(WEB)</span></summary>' in html
     assert '<sup class="verse-num">16</sup>' in html
     assert "God so loved the world" in html
     assert "World English Bible (Public Domain)" in html
+    assert 'href="../../../search/?q=John%203%3A16-17">More sermons on John 3:16-17</a>' in html
     # readings render above the audio player
     assert html.index("scripture-readings") < html.index("audio-player")
+
+
+def test_sermon_page_mixed_resolved_and_unresolvable_scripture(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(make_request(tmp_path, scripture=("John 3:16-17", "Genesis")))
+    html = sermon_page_html(store)
+    assert '<section class="scripture-readings">' in html
+    assert html.count("<details>") == 1
+    assert 'href="../../../search/?q=John%203%3A16-17">More sermons on John 3:16-17</a>' in html
+    assert (
+        '<p class="scripture-link-only"><a href="../../../search/?q=Genesis">Genesis</a></p>'
+        in html
+    )
+    assert "<ul>" not in html
 
 
 def test_sermon_page_skips_unresolvable_references(tmp_path: Path) -> None:
@@ -3109,6 +3127,24 @@ def test_latest_json_scripture_passages_empty_when_disabled(tmp_path: Path) -> N
     publish_one(store, tmp_path, scripture_text="none")
     sermon = read_latest(store)["sermon"]
     assert sermon["scripture_passages"] == []
+
+
+def test_web_bundle_uses_updated_lord_edition() -> None:
+    from georg.modules.outputs.static_archive.scripture_text import lookup_reference
+
+    psalm = lookup_reference("Psalm 23:1")
+    assert psalm is not None
+    assert psalm.text.startswith("The LORD is my shepherd")
+    assert "Yahweh" not in psalm.text
+    assert "Psalm by David" not in psalm.text
+
+    psalm119 = lookup_reference("Psalm 119:8")
+    assert psalm119 is not None
+    assert "BETH" not in psalm119.text
+
+    song = lookup_reference("Song of Solomon 1:4")
+    assert song is not None
+    assert "They are right to love you." in song.text
 
 
 def test_web_lookup_gapped_chapter_keeps_final_verses() -> None:
