@@ -565,6 +565,17 @@ def test_theme_css_deterministic_and_external(tmp_path: Path) -> None:
     assert "<style" not in page
 
 
+def test_png_inspection_rejects_overinflated_image_data() -> None:
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0)
+    malicious = (
+        b"\x89PNG\r\n\x1a\n"
+        + png_chunk(b"IHDR", ihdr)
+        + png_chunk(b"IDAT", zlib.compress(b"\x00" + b"\xff\xff\xff\xff" * 25))
+        + png_chunk(b"IEND", b"")
+    )
+    assert not is_light_transparent_png(malicious)
+
+
 @pytest.mark.parametrize(
     "logo_bytes",
     [

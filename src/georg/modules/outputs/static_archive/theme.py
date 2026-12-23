@@ -98,6 +98,23 @@ def _linear_channel(byte: int) -> float:
     return channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4
 
 
+def _inflate_bounded(data: bytes, max_length: int) -> bytes | None:
+    decompressor = zlib.decompressobj()
+    inflated = decompressor.decompress(data, max_length + 1)
+    if (
+        len(inflated) > max_length
+        or decompressor.unconsumed_tail
+        or decompressor.unused_data
+        or not decompressor.eof
+        or decompressor.flush()
+    ):
+        return None
+    return inflated
+
+
+_MAX_INSPECTION_PIXELS = 2048 * 2048
+
+
 def is_light_transparent_png(data: bytes) -> bool:
     """Whether PNG bytes look like light artwork meant for a dark header.
 
@@ -143,7 +160,7 @@ def is_light_transparent_png(data: bytes) -> bool:
         if (
             width == 0
             or height == 0
-            or width * height > 25_000_000
+            or width * height > _MAX_INSPECTION_PIXELS
             or bit_depth != 8
             or compression != 0
             or png_filter != 0
@@ -161,9 +178,11 @@ def is_light_transparent_png(data: bytes) -> bool:
         else:
             return False
 
-        rows = _unfilter_png_rows(
-            zlib.decompress(bytes(compressed)), width=width, height=height, bpp=bpp
-        )
+        expected_size = (width * bpp + 1) * height
+        inflated = _inflate_bounded(bytes(compressed), expected_size)
+        if inflated is None:
+            return False
+        rows = _unfilter_png_rows(inflated, width=width, height=height, bpp=bpp)
         if rows is None:
             return False
 
