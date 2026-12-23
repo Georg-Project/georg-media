@@ -3285,3 +3285,63 @@ def test_play_button_css_reserves_width_for_pause_label() -> None:
     )
     assert "min-width: 4.5rem;" in css
     assert "text-align: center;" in css
+
+
+def test_feed_xml_includes_itunes_artwork_category_author_and_new_feed_url() -> None:
+    import xml.etree.ElementTree as ET
+
+    options = StaticArchiveOptions(
+        bucket="archive",
+        base_url="https://sermons.example.org",
+        church_name="Example Church",
+        archive_title="Example Church Sermons",
+        accent="#9e4c37",
+        feed_author="Example Church, Austin, TX",
+        feed_artwork_url="https://sermons.example.org/assets/podcast-artwork.jpg",
+        feed_owner_name="Example Church, Austin, TX",
+        feed_owner_email="podcast@example.org",
+        feed_migration_mode=True,
+    )
+    raw = render.feed_xml(options, []).decode()
+    ET.fromstring(raw)  # valid XML
+    assert "<itunes:author>Example Church, Austin, TX</itunes:author>" in raw
+    assert "<itunes:explicit>false</itunes:explicit>" in raw
+    assert '<itunes:image href="https://sermons.example.org/assets/podcast-artwork.jpg"/>' in raw
+    assert "<url>https://sermons.example.org/assets/podcast-artwork.jpg</url>" in raw
+    assert (
+        '<itunes:category text="Religion &amp; Spirituality">'
+        '<itunes:category text="Christianity"/></itunes:category>'
+    ) in raw
+    assert (
+        "<itunes:owner><itunes:name>Example Church, Austin, TX</itunes:name>"
+        "<itunes:email>podcast@example.org</itunes:email></itunes:owner>"
+    ) in raw
+    assert "<itunes:new-feed-url>https://sermons.example.org/feed.xml</itunes:new-feed-url>" in raw
+
+
+def test_feed_xml_resolves_relative_artwork_url_against_base() -> None:
+    options = StaticArchiveOptions(
+        bucket="archive",
+        base_url="https://sermons.example.org",
+        church_name="Example Church",
+        archive_title="Example Church Sermons",
+        accent="#9e4c37",
+        feed_artwork_url="/assets/cover.jpg",
+    )
+    raw = render.feed_xml(options, []).decode()
+    assert '<itunes:image href="https://sermons.example.org/assets/cover.jpg"/>' in raw
+    assert "<url>https://sermons.example.org/assets/cover.jpg</url>" in raw
+
+
+def test_feed_xml_custom_category_does_not_inherit_christianity_subcategory() -> None:
+    options = StaticArchiveOptions(
+        bucket="archive",
+        base_url="https://sermons.example.org",
+        church_name="Example Church",
+        archive_title="Example Church Sermons",
+        accent="#9e4c37",
+        feed_category="Education",
+    )
+    raw = render.feed_xml(options, []).decode()
+    assert '<itunes:category text="Education"/>' in raw
+    assert "Christianity" not in raw

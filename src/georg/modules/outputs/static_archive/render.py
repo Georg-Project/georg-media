@@ -1168,12 +1168,47 @@ def catalog_json(
 def feed_xml(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> bytes:
     title = options.feed_title or options.archive_title
     description = options.feed_description or f"Sermons from {options.church_name}"
+    show_author = options.feed_author or options.church_name
     owner = ""
     if options.feed_owner_email:
+        owner_name = options.feed_owner_name or options.church_name
         owner = (
-            f"<itunes:owner><itunes:email>{xml_escape(options.feed_owner_email)}"
-            "</itunes:email></itunes:owner>"
+            f"<itunes:owner><itunes:name>{xml_escape(owner_name)}</itunes:name>"
+            f"<itunes:email>{xml_escape(options.feed_owner_email)}</itunes:email></itunes:owner>\n"
         )
+    artwork = ""
+    if options.feed_artwork_url:
+        raw_art = options.feed_artwork_url.strip()
+        if raw_art.startswith("/") and not raw_art.startswith("//"):
+            raw_art = f"{options.base}{raw_art}"
+        if safe_href(raw_art):
+            art_parts = urlsplit(raw_art)
+            if art_parts.scheme.lower() in {"http", "https"} and art_parts.netloc:
+                art_attr = xml_escape(raw_art, {'"': "&quot;"})
+                artwork = (
+                    f'<itunes:image href="{art_attr}"/>\n'
+                    f"<image><url>{xml_escape(raw_art)}</url>"
+                    f"<title>{xml_escape(title)}</title>"
+                    f"<link>{xml_escape(options.base)}</link></image>\n"
+                )
+    category = ""
+    if options.feed_category:
+        cat_attr = xml_escape(options.feed_category, {'"': "&quot;"})
+        effective_subcategory = (
+            "Christianity"
+            if options.feed_subcategory is None
+            and options.feed_category == "Religion & Spirituality"
+            else options.feed_subcategory
+        )
+        if effective_subcategory:
+            sub_attr = xml_escape(effective_subcategory, {'"': "&quot;"})
+            category = (
+                f'<itunes:category text="{cat_attr}">'
+                f'<itunes:category text="{sub_attr}"/></itunes:category>\n'
+            )
+        else:
+            category = f'<itunes:category text="{cat_attr}"/>\n'
+    explicit = "true" if options.feed_explicit else "false"
     items = []
     ordered = sorted(
         states, key=lambda s: (s.get("service_date") or "", s.get("slug") or ""), reverse=True
@@ -1242,8 +1277,12 @@ def feed_xml(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> byt
         'type="application/rss+xml"/>\n'
         f"<description>{xml_escape(description)}</description>\n"
         f"<language>{xml_escape(options.feed_language)}</language>\n"
+        f"<itunes:author>{xml_escape(show_author)}</itunes:author>\n"
+        f"<itunes:explicit>{explicit}</itunes:explicit>\n"
+        f"{artwork}"
+        f"{category}"
         f"{new_feed_url}"
-        f"{owner}\n" + "\n".join(items) + "\n</channel>\n</rss>\n"
+        f"{owner}" + "\n".join(items) + "\n</channel>\n</rss>\n"
     )
     return xml.encode()
 
