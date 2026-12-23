@@ -138,6 +138,32 @@ Advent`. When no occasion exists, Georg falls back to the first Scripture refere
 then the service date. The occasion remains separately clickable in the metadata line
 so visitors can browse every sermon for that occasion.
 
+## Occasion browsing
+
+Occasion links group closely related services without changing the sermon's public
+metadata. Rows, sermon pages, `catalog.json`, and `latest.json` continue to display
+the full original occasion (for example `Christmas Eve (early)`), while the link
+targets the folded base occasion page (for example `/occasions/christmas-eve/`).
+Folding removes trailing parenthetical service modifiers, folds named sub-parts such
+as Good Friday Tenebrae or Tre Ore into `Good Friday`, folds `Midweek Lenten Service`
+time-of-day variants together, normalizes `Trinity Sunday` to `The Holy Trinity`, and
+folds a recognized liturgical day combined with a special event (after a comma,
+semicolon, or spaced dash) under the liturgical day. When a previously exact
+variant browse path folds into a base occasion, the archive writes a noindex static
+redirect page at the variant path so saved links continue to the merged page.
+
+The occasions index orders recognized observances liturgically in a **Church Year**
+section from Advent through the Last Sunday of the Church Year. Fixed observances
+within a season use their calendar position where deterministic (for example, the
+Circumcision and Name of Jesus before the Second Sunday after Christmas, and the
+Ascension before the Seventh Sunday of Easter). Fixed-date feasts,
+festivals, and commemorations follow in calendar order beginning with St. Andrew;
+unrecognized saint or feast days sort alphabetically at the end of that section.
+Other occasions and custom series are alphabetical under **Special Services**, and
+funerals and memorial services form a final alphabetical section. Section headings
+appear only when at least two sections are populated; an archive with only custom
+series remains one flat list.
+
 ## Searching Scripture references
 
 The archive has no separate Scripture index page. Scripture references on sermon pages

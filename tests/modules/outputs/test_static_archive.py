@@ -2489,3 +2489,273 @@ def test_search_indexes_generated_headings() -> None:
     )
     assert "sermon" in vocabulary
     assert "for" in vocabulary
+
+
+def test_occasion_modifiers_subparts_and_combined_events_fold_to_base_groups() -> None:
+    from georg.modules.outputs.static_archive.occasions import canonical_occasion_group
+
+    assert canonical_occasion_group("Christmas Eve (early)") == "Christmas Eve"
+    assert canonical_occasion_group("Christmas Eve (late)") == "Christmas Eve"
+    assert canonical_occasion_group("Sixth Sunday of Easter (Youth Confirmation)") == (
+        "Sixth Sunday of Easter"
+    )
+    assert canonical_occasion_group("Trinity Sunday (with Youth Confirmation)") == (
+        "The Holy Trinity"
+    )
+    assert canonical_occasion_group("Good Friday Tenebrae") == "Good Friday"
+    assert canonical_occasion_group("Good Friday Tre Ore 1") == "Good Friday"
+    assert canonical_occasion_group("Good Friday Tre Ore 7") == "Good Friday"
+    assert canonical_occasion_group("Midweek Lenten Service - Evening") == (
+        "Midweek Lenten Service"
+    )
+    assert canonical_occasion_group("Midweek Lenten Service \u2013 Evening") == (
+        "Midweek Lenten Service"
+    )
+    assert canonical_occasion_group("Midweek Lenten Service: Evening") == ("Midweek Lenten Service")
+    assert (
+        canonical_occasion_group(
+            "Twelfth Sunday after Pentecost, Installation and Commissioning of Teachers"
+        )
+        == "Twelfth Sunday after Pentecost"
+    )
+    assert (
+        canonical_occasion_group("The Day of Pentecost; Ordination of a Pastor")
+        == "The Day of Pentecost"
+    )
+
+
+def test_church_year_occasion_ordering_is_liturgical_not_alphabetical() -> None:
+    labels = {
+        "advent-3": "Third Sunday in Advent",
+        "advent-1": "First Sunday in Advent",
+        "christmas-eve": "Christmas Eve",
+        "epiphany": "The Epiphany of Our Lord",
+        "pre-lent": "Septuagesima",
+        "lent": "Ash Wednesday",
+        "holy-week": "Good Friday",
+        "easter": "The Resurrection of Our Lord",
+        "easter-6": "Sixth Sunday of Easter",
+        "ascension": "The Ascension of Our Lord",
+        "pentecost": "The Day of Pentecost",
+        "trinity": "The Holy Trinity",
+        "pentecost-12": "Twelfth Sunday after Pentecost",
+        "pentecost-2": "Second Sunday after Pentecost",
+        "last": "Last Sunday of the Church Year",
+    }
+    sections = render.sectioned_occasion_keys(tuple(labels), labels)
+    assert len(sections) == 1
+    ordered = [labels[key] for key in sections[0][1]]
+    expected = [
+        "First Sunday in Advent",
+        "Third Sunday in Advent",
+        "Christmas Eve",
+        "The Epiphany of Our Lord",
+        "Septuagesima",
+        "Ash Wednesday",
+        "Good Friday",
+        "The Resurrection of Our Lord",
+        "Sixth Sunday of Easter",
+        "The Ascension of Our Lord",
+        "The Day of Pentecost",
+        "The Holy Trinity",
+        "Second Sunday after Pentecost",
+        "Twelfth Sunday after Pentecost",
+        "Last Sunday of the Church Year",
+    ]
+    assert ordered == expected
+
+
+def test_church_year_interleaves_fixed_days_in_liturgical_sequence() -> None:
+    from georg.modules.outputs.static_archive.occasions import occasion_section, occasion_sort_key
+
+    assert (
+        occasion_sort_key("Sixth Sunday of Easter")[1]
+        < occasion_sort_key("The Ascension of Our Lord")[1]
+    )
+    assert (
+        occasion_sort_key("The Ascension of Our Lord")[1]
+        < occasion_sort_key("Seventh Sunday of Easter")[1]
+    )
+    assert (
+        occasion_sort_key("Sunday after the Ascension")[1]
+        == occasion_sort_key("Seventh Sunday of Easter")[1]
+    )
+    assert (
+        occasion_sort_key("First Sunday after Christmas")[1]
+        < occasion_sort_key("Circumcision and Name of Jesus")[1]
+    )
+    assert (
+        occasion_sort_key("Circumcision and Name of Jesus")[1]
+        < occasion_sort_key("Second Sunday after Christmas")[1]
+    )
+    assert occasion_section("Twenty-sixth Sunday after Trinity") == 1
+    assert occasion_section("Twenty-seventh Sunday after Trinity") == 1
+
+
+def test_builtin_calendar_occasion_names_use_liturgical_sections() -> None:
+    from georg.modules.outputs.static_archive.occasions import occasion_section, occasion_sort_key
+
+    assert occasion_section("Holy Saturday") == 1
+    assert occasion_sort_key("Holy Saturday")[:2] == (1, 575)
+    assert occasion_section("The Holy Innocents, Martyrs") == 2
+    assert occasion_sort_key("The Holy Innocents, Martyrs")[:2] == (2, 30)
+    assert occasion_sort_key("St. Stephen, Martyr")[:2] == (2, 20)
+    assert occasion_sort_key("St. James of Jerusalem, Brother of Jesus and Martyr")[:2] == (2, 270)
+
+
+def test_feast_special_and_funeral_sections_order_and_fallback() -> None:
+    labels = {
+        "reformation": "Reformation Day",
+        "andrew": "St. Andrew",
+        "annunciation": "The Annunciation of Our Lord",
+        "thanksgiving": "Thanksgiving Day",
+        "peter": "Confession of St. Peter",
+        "unknown-saint": "St. Example the Confessor",
+        "workshop": "A Media Workshop",
+        "funeral-a": "Funeral for John Example",
+        "memorial": "Memorial Service for Jane Example",
+    }
+    sections = render.sectioned_occasion_keys(tuple(labels), labels)
+    assert [heading for heading, _keys in sections] == [
+        "Feasts, Festivals & Commemorations",
+        "Special Services",
+        "Funerals & Memorial Services",
+    ]
+    feast_order = [labels[key] for key in sections[0][1]]
+    assert feast_order == [
+        "St. Andrew",
+        "Confession of St. Peter",
+        "The Annunciation of Our Lord",
+        "Reformation Day",
+        "Thanksgiving Day",
+        "St. Example the Confessor",
+    ]
+    assert [labels[key] for key in sections[2][1]] == [
+        "Funeral for John Example",
+        "Memorial Service for Jane Example",
+    ]
+
+    only_special = render.sectioned_occasion_keys(("workshop",), labels)
+    assert only_special == (("", ("workshop",)),)
+
+
+def test_occasion_index_uses_section_headings_and_liturgical_order(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    occasions = [
+        ("georg:test:ordering-workshop:archive", "A Media Workshop", date(2026, 1, 4)),
+        ("georg:test:ordering-reformation:archive", "Reformation Day", date(2026, 10, 31)),
+        ("georg:test:ordering-advent:archive", "First Sunday in Advent", date(2026, 11, 29)),
+        ("georg:test:ordering-funeral:archive", "Funeral for John Example", date(2026, 2, 1)),
+    ]
+    for index, (key, occasion, service_date) in enumerate(occasions):
+        output.publish(
+            make_request(
+                tmp_path,
+                key=key,
+                title=f"Ordering Sermon {index}",
+                occasion=occasion,
+                service_date=service_date,
+            )
+        )
+    index = store.objects["occasions/index.html"].decode()
+    assert "<h2>Church Year</h2>" in index
+    assert "<h2>Feasts, Festivals &amp; Commemorations</h2>" in index
+    assert "<h2>Special Services</h2>" in index
+    assert "<h2>Funerals &amp; Memorial Services</h2>" in index
+    assert index.index("First Sunday in Advent") < index.index("Reformation Day")
+    assert index.index("Reformation Day") < index.index("A Media Workshop")
+    assert index.index("A Media Workshop") < index.index("Funeral for John Example")
+
+
+def test_occasion_index_with_only_custom_series_is_flat(tmp_path: Path) -> None:
+    store = FakeS3()
+    make_output(store).publish(
+        make_request(tmp_path, occasion="A Media Workshop", title="Workshop Sermon")
+    )
+    index = store.objects["occasions/index.html"].decode()
+    assert "A Media Workshop" in index
+    assert "<h2>Special Services</h2>" not in index
+    assert "<h2>Church Year</h2>" not in index
+
+
+def test_folded_occasions_preserve_full_labels_and_link_to_base_group(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(
+        make_request(
+            tmp_path,
+            key="georg:test:christmas-early:archive",
+            title="Early Christmas Sermon",
+            occasion="Christmas Eve (early)",
+            service_date=date(2025, 12, 24),
+        )
+    )
+    output.publish(
+        make_request(
+            tmp_path,
+            key="georg:test:christmas-late:archive",
+            title="Late Christmas Sermon",
+            occasion="Christmas Eve (late)",
+            service_date=date(2025, 12, 24),
+        )
+    )
+    assert "occasions/christmas-eve/index.html" in store.objects
+    redirect = store.objects["occasions/christmas-eve-early/index.html"].decode()
+    assert 'content="0; url=../christmas-eve/index.html"' in redirect
+    assert 'href="../christmas-eve/index.html"' in redirect
+    assert 'name="robots" content="noindex"' in redirect
+
+    home = store.objects["index.html"].decode()
+    assert "Christmas Eve (early)" in home
+    assert "Christmas Eve (late)" in home
+    assert 'href="occasions/christmas-eve/index.html">Christmas Eve (early)</a>' in home
+
+    state_key = next(
+        key
+        for key in store.objects
+        if key.startswith("_meta/publications/") and b"christmas-early" in store.objects[key]
+    )
+    state = json.loads(store.objects[state_key])
+    page = store.objects[state["canonical_path"] + "index.html"].decode()
+    assert 'href="../../../occasions/christmas-eve/index.html">Christmas Eve (early)</a>' in page
+
+    catalog = json.loads(store.objects["catalog.json"])
+    early = next(row for row in catalog["sermons"] if row["title"] == "Early Christmas Sermon")
+    assert early["occasion"] == "Christmas Eve (early)"
+    assert early["occasion_url"] == "https://sermons.example.org/occasions/christmas-eve/"
+
+    latest = read_latest(store)["sermon"]
+    assert latest["occasion"] in {"Christmas Eve (early)", "Christmas Eve (late)"}
+    assert latest["occasion_url"] == "https://sermons.example.org/occasions/christmas-eve/"
+
+
+def test_normalized_metadata_leaves_entity_cleanup_to_upstream_importers() -> None:
+    raw_title = "Fish &amp; Bread"
+    raw_occasion = "Eve of the Circumcision &amp; Name of Jesus"
+    meta = render.normalized_metadata(
+        {
+            "title": raw_title,
+            "preacher": "Rev. Example",
+            "occasion": raw_occasion,
+            "topics": ["Law &amp; Gospel"],
+        }
+    )
+    assert meta["title"] == raw_title
+    assert meta["occasion"] == raw_occasion
+    assert meta["topics"] == ["Law &amp; Gospel"]
+
+    clean_occasion = "Eve of the Circumcision & Name of Jesus"
+    assert render.slugify(clean_occasion) == "eve-of-the-circumcision-name-of-jesus"
+
+
+def test_normalize_state_does_not_rewrite_transcript_artifacts() -> None:
+    transcript = "[Machine Transcription] First&#13;\n\nSecond\rparagraph."
+    state = render.normalize_state(
+        {
+            "canonical_path": "sermons/2026/x/",
+            "metadata": {},
+            "transcript_markdown": transcript,
+        }
+    )
+    assert state["transcript_markdown"] == transcript
