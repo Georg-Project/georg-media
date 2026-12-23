@@ -592,15 +592,16 @@ def page_shell(
             f'href="{root}{esc(branding.favicon_key)}">'
         )
     robots = '<meta name="robots" content="noindex">\n' if noindex else ""
-    topics_nav = f'<a href="{root}topics/index.html">Topics</a>' if branding.show_topics else ""
+    home_href = root or "./"
+    topics_nav = f'<a href="{root}topics/">Topics</a>' if branding.show_topics else ""
     nav = (
         f'<nav class="site-nav">'
-        f'<a href="{root}index.html">Sermons</a>'
-        f'<a href="{root}preachers/index.html">Preachers</a>'
-        f'<a href="{root}occasions/index.html">Occasions</a>'
-        f'<a href="{root}years/index.html">Years</a>'
+        f'<a href="{home_href}">Sermons</a>'
+        f'<a href="{root}preachers/">Preachers</a>'
+        f'<a href="{root}occasions/">Occasions</a>'
+        f'<a href="{root}years/">Years</a>'
         f"{topics_nav}"
-        f'<a href="{root}search/index.html">Search</a>'
+        f'<a href="{root}search/">Search</a>'
         f"</nav>"
     )
     header_branding = ""
@@ -715,7 +716,7 @@ def display_title(state: dict[str, Any]) -> tuple[str, bool]:
 
 
 def _metadata_href(root: str, kind: str, key: str) -> str:
-    return f"{root}{kind}/{key}/index.html"
+    return f"{root}{kind}/{key}/"
 
 
 def _context_for_state(
@@ -740,7 +741,7 @@ def _occasion_link(value: object, root: str, context: RenderContext) -> str:
 
 
 def scripture_search_href(root: str, reference: str) -> str:
-    return f"{root}search/index.html?q={quote(reference, safe='')}"
+    return f"{root}search/?q={quote(reference, safe='')}"
 
 
 def _scripture_link(value: object, root: str) -> str:
@@ -910,7 +911,7 @@ def sermon_entry_html(
     meta = state["metadata"]
     context = _context_for_state(state, options, context)
     title, _generated_heading = display_title(state)
-    href = f"{root}{state['canonical_path']}index.html"
+    href = f"{root}{state['canonical_path']}"
     details: list[str] = []
     if state.get("service_date"):
         details.append(_date_link(state["service_date"], root, context))
@@ -961,7 +962,7 @@ def _sermon_entries(
             title = meta.get("title") or "Untitled sermon"
             bits = [b for b in (state.get("service_date"), meta.get("preacher")) if b]
             detail = f' <span class="meta">{esc(" · ".join(bits))}</span>' if bits else ""
-            href = f"{root}{esc(state['canonical_path'])}index.html"
+            href = f"{root}{esc(state['canonical_path'])}"
             items.append(f'<li><a href="{href}">{esc(title)}</a>{detail}</li>')
         else:
             items.append(sermon_entry_html(options, state, root, context))
@@ -996,7 +997,7 @@ def browse_index_page(
 
     def list_items(item_keys: tuple[str, ...]) -> str:
         return "".join(
-            f'<li><a href="{root}{kind}/{esc(key)}/index.html">{esc(labels[key])}</a>'
+            f'<li><a href="{root}{kind}/{esc(key)}/">{esc(labels[key])}</a>'
             f' <span class="meta">({len(groups[key])})</span></li>'
             for key in item_keys
             if key in labels
@@ -1100,7 +1101,7 @@ def catalog_json(
             scripture_links.append(
                 {
                     "label": str(ref),
-                    "url": f"{options.base}/search/index.html?q={quote(str(ref), safe='')}",
+                    "url": f"{options.base}/search/?q={quote(str(ref), safe='')}",
                 }
             )
         topic_links = []

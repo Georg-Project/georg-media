@@ -869,7 +869,7 @@ class StaticArchiveOutput:
                     self.options,
                     branding,
                     title=browse.occasions.labels[target_key],
-                    target_href=f"../{target_key}/index.html",
+                    target_href=f"../{target_key}/",
                     depth=2,
                 ),
                 CONTENT_TYPES[".html"],

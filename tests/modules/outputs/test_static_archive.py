@@ -1924,11 +1924,12 @@ def test_dense_home_listing_links_metadata_and_defers_audio(tmp_path: Path) -> N
     assert "<audio" not in home
     assert 'data-audio-src="https://sermons.example.org/assets/media/' in home
     assert "preload=" not in home
-    assert 'href="years/2025-2026/index.html"' in home
-    assert 'href="preachers/jane-doe/index.html"' in home
-    assert 'href="occasions/first-sunday-in-advent/index.html"' in home
-    assert 'href="search/index.html?q=John%203%3A16-17"' in home
-    assert 'class="topic-chip" href="topics/hope/index.html"' in home
+    assert 'href="years/2025-2026/"' in home
+    assert 'href="preachers/jane-doe/"' in home
+    assert 'href="occasions/first-sunday-in-advent/"' in home
+    assert 'href="search/?q=John%203%3A16-17"' in home
+    assert 'class="topic-chip" href="topics/hope/"' in home
+    assert "index.html" not in home
     assert 'class="teaser"' in home
     assert "Topics</a>" in home
 
@@ -1992,7 +1993,7 @@ def test_redundant_legacy_title_normalized_to_none_on_import(tmp_path: Path) -> 
     assert state["slug"].startswith("2015-03-01-third-sunday-in-advent")
     page = store.objects[state["canonical_path"] + "index.html"].decode()
     assert "<h1>Sermon for Third Sunday in Advent</h1>" in page
-    assert "../../../occasions/third-sunday-in-advent/index.html" in page
+    assert "../../../occasions/third-sunday-in-advent/" in page
     home = store.objects["index.html"].decode()
     assert "data-audio-src" not in home
     feed = store.objects["feed.xml"].decode()
@@ -2111,8 +2112,8 @@ def test_combined_scripture_renders_individual_search_links(tmp_path: Path) -> N
     state = state_objects(store)[0]
     assert state["metadata"]["scripture"] == ["Isaiah 40:1-11", "Matthew 11:2-11"]
     page = store.objects[state["canonical_path"] + "index.html"].decode()
-    assert 'href="../../../search/index.html?q=Isaiah%2040%3A1-11"' in page
-    assert 'href="../../../search/index.html?q=Matthew%2011%3A2-11"' in page
+    assert 'href="../../../search/?q=Isaiah%2040%3A1-11"' in page
+    assert 'href="../../../search/?q=Matthew%2011%3A2-11"' in page
     assert "Isaiah 40:1-11, Matthew 11:2-11" not in page
 
     catalog = json.loads(store.objects["catalog.json"])
@@ -2122,7 +2123,7 @@ def test_combined_scripture_renders_individual_search_links(tmp_path: Path) -> N
         "Isaiah 40:1-11",
         "Matthew 11:2-11",
     ]
-    assert sermon["scripture_links"][0]["url"].endswith("/search/index.html?q=Isaiah%2040%3A1-11")
+    assert sermon["scripture_links"][0]["url"].endswith("/search/?q=Isaiah%2040%3A1-11")
     assert sermon["scripture_ranges"] == [[23040001, 23040011], [40011002, 40011011]]
 
 
@@ -2156,11 +2157,11 @@ def test_generated_title_keeps_clickable_occasion_in_metadata(tmp_path: Path) ->
     state = state_objects(store)[0]
     page = store.objects[state["canonical_path"] + "index.html"].decode()
     assert "<h1>Sermon for Third Sunday in Advent</h1>" in page
-    assert 'href="../../../occasions/third-sunday-in-advent/index.html"' in page
+    assert 'href="../../../occasions/third-sunday-in-advent/"' in page
     home = store.objects["index.html"].decode()
     assert '<h2 class="entry-title"><a' in home
     assert "Sermon for Third Sunday in Advent" in home
-    assert 'href="occasions/third-sunday-in-advent/index.html"' in home
+    assert 'href="occasions/third-sunday-in-advent/"' in home
 
 
 def test_display_title_fallbacks_are_descriptive() -> None:
@@ -2787,14 +2788,14 @@ def test_folded_occasions_preserve_full_labels_and_link_to_base_group(tmp_path: 
     )
     assert "occasions/christmas-eve/index.html" in store.objects
     redirect = store.objects["occasions/christmas-eve-early/index.html"].decode()
-    assert 'content="0; url=../christmas-eve/index.html"' in redirect
-    assert 'href="../christmas-eve/index.html"' in redirect
+    assert 'content="0; url=../christmas-eve/"' in redirect
+    assert 'href="../christmas-eve/"' in redirect
     assert 'name="robots" content="noindex"' in redirect
 
     home = store.objects["index.html"].decode()
     assert "Christmas Eve (early)" in home
     assert "Christmas Eve (late)" in home
-    assert 'href="occasions/christmas-eve/index.html">Christmas Eve (early)</a>' in home
+    assert 'href="occasions/christmas-eve/">Christmas Eve (early)</a>' in home
 
     state_key = next(
         key
@@ -2803,7 +2804,7 @@ def test_folded_occasions_preserve_full_labels_and_link_to_base_group(tmp_path: 
     )
     state = json.loads(store.objects[state_key])
     page = store.objects[state["canonical_path"] + "index.html"].decode()
-    assert 'href="../../../occasions/christmas-eve/index.html">Christmas Eve (early)</a>' in page
+    assert 'href="../../../occasions/christmas-eve/">Christmas Eve (early)</a>' in page
 
     catalog = json.loads(store.objects["catalog.json"])
     early = next(row for row in catalog["sermons"] if row["title"] == "Early Christmas Sermon")
