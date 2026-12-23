@@ -27,6 +27,10 @@ from georg.modules.outputs.static_archive.scripture import (
     encoded_ranges,
     split_scripture_references,
 )
+from georg.modules.outputs.static_archive.scripture_text import (
+    ScripturePassage,
+    lookup_passages,
+)
 
 _SAFE_SCHEMES = frozenset({"https", "http", "mailto"})
 _MD_LINK = re.compile(r"\[([^\]]+)\]\(([^)\s]+)\)")
@@ -756,6 +760,28 @@ def _date_link(value: object, root: str, context: RenderContext) -> str:
     return esc(text)
 
 
+def scripture_readings_html(passages: list[ScripturePassage]) -> str:
+    """Collapsible WEB reading blocks for the sermon detail page."""
+    if not passages:
+        return ""
+    blocks: list[str] = []
+    for passage in passages:
+        verse_html = "".join(
+            f'<sup class="verse-num">{verse.verse}</sup>{esc(verse.text)} '
+            for verse in passage.verses
+        ).rstrip()
+        blocks.append(
+            "<details>\n"
+            f"<summary>{esc(passage.reference)} "
+            '<span class="muted">(WEB)</span></summary>\n'
+            f'<p class="verses">{verse_html}</p>\n'
+            '<p class="scripture-attribution">World English Bible (Public Domain)</p>\n'
+            "</details>"
+        )
+    inner = "\n".join(blocks)
+    return f'<section class="scripture-readings">\n{inner}\n</section>'
+
+
 def sermon_page(
     options: StaticArchiveOptions,
     branding: Branding,
@@ -802,9 +828,12 @@ def sermon_page(
     if state.get("transcript_markdown"):
         rendered = markdown_html(state["transcript_markdown"])
         transcript = f'<section class="transcript"><h2>Transcript</h2>\n{rendered}</section>'
+    readings = ""
+    if options.scripture_text == "web":
+        readings = scripture_readings_html(lookup_passages(meta.get("scripture") or []))
     body = (
         f"<article>\n<h1>{esc(title)}</h1>\n{meta_line}\n{topics}\n{summary}\n{scripture}\n"
-        f"{player}\n{transcript}\n</article>"
+        f"{readings}\n{player}\n{transcript}\n</article>"
     )
     return page_shell(options, branding, title=title, body=body, depth=3)
 
@@ -1246,6 +1275,11 @@ def latest_json(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> 
             "year_url": (_absolute_browse_url(options, "years", year_key) if year_key else None),
             "topics": list(meta.get("topics") or []),
             "scripture": list(meta.get("scripture") or []),
+            "scripture_passages": (
+                [passage.json_dict() for passage in lookup_passages(meta.get("scripture") or [])]
+                if options.scripture_text == "web"
+                else []
+            ),
             "scripture_links": [
                 {
                     "label": str(ref),

@@ -2761,6 +2761,184 @@ def test_normalize_state_does_not_rewrite_transcript_artifacts() -> None:
     assert state["transcript_markdown"] == transcript
 
 
+# --- WEB Scripture text (data bundle, lookup, rendering, latest.json) ---
+
+
+def sermon_page_html(store: FakeS3) -> str:
+    key = next(k for k in store.objects if k.startswith("sermons/") and k.endswith("index.html"))
+    return store.objects[key].decode()
+
+
+def test_web_data_bundle_complete_and_clean() -> None:
+    from georg.modules.outputs.static_archive.scripture import CANONICAL_BOOKS, CHAPTER_COUNTS
+    from georg.modules.outputs.static_archive.scripture_text import _load_web
+
+    bible = _load_web()
+    assert len(bible) == 66
+    for number, _name in enumerate(CANONICAL_BOOKS, start=1):
+        assert str(number) in bible, f"missing book {number}"
+        chapters = bible[str(number)]
+        assert len(chapters) == CHAPTER_COUNTS[number - 1], f"book {number} chapter count"
+        for chapter in chapters.values():
+            assert chapter, "empty chapter"
+            for text in chapter.values():
+                assert text.strip()
+                assert "\\" not in text and "|" not in text and "*" not in text
+    spot_checks = {
+        (1, 1, 1): "In the beginning, God created the heavens and the earth.",
+        (19, 23, 1): "Yahweh is my shepherd",
+        (23, 40, 1): "Comfort",
+        (40, 1, 1): "genealogy of Jesus Christ",
+        (43, 3, 16): "God so loved the world",
+        (45, 8, 1): "no condemnation",
+        (65, 1, 1): "Jude",
+        (66, 22, 21): "Amen",
+    }
+    for (book, chapter, verse), fragment in spot_checks.items():
+        assert fragment in bible[str(book)][str(chapter)][str(verse)]
+
+
+def test_web_lookup_reference_forms() -> None:
+    from georg.modules.outputs.static_archive.scripture_text import lookup_reference
+
+    single = lookup_reference("John 3:16")
+    assert single is not None and len(single.verses) == 1
+    assert single.verses[0].chapter == 3 and single.verses[0].verse == 16
+    assert "God so loved the world" in single.verses[0].text
+    assert single.translation == "WEB"
+
+    chapter = lookup_reference("Psalm 23")
+    assert chapter is not None and len(chapter.verses) == 6
+    assert chapter.verses[0].text.startswith("Yahweh is my shepherd")
+
+    verse_range = lookup_reference("Isaiah 40:1-11")
+    assert verse_range is not None and len(verse_range.verses) == 11
+    assert verse_range.verses[0].verse == 1 and verse_range.verses[-1].verse == 11
+
+    comma_list = lookup_reference("John 3:16, 18")
+    assert comma_list is not None
+    assert [v.verse for v in comma_list.verses] == [16, 18]
+
+    cross_chapter = lookup_reference("Genesis 1:26-2:3")
+    assert cross_chapter is not None
+    assert cross_chapter.verses[0].chapter == 1 and cross_chapter.verses[0].verse == 26
+    assert cross_chapter.verses[-1].chapter == 2 and cross_chapter.verses[-1].verse == 3
+
+    jude = lookup_reference("Jude 1-5")
+    assert jude is not None and len(jude.verses) == 5
+    assert all(v.chapter == 1 for v in jude.verses)
+
+    philemon = lookup_reference("Philemon 4-7")
+    assert philemon is not None and len(philemon.verses) == 4
+    assert philemon.verses[0].verse == 4
+
+
+def test_web_lookup_skips_whole_books_and_huge_ranges() -> None:
+    from georg.modules.outputs.static_archive.scripture_text import (
+        MAX_PASSAGE_VERSES,
+        lookup_reference,
+    )
+
+    assert lookup_reference("Genesis") is None
+    assert lookup_reference("Romans") is None
+    assert lookup_reference("Psalm 119") is None  # 176 verses > 150
+    assert lookup_reference("Matthew 5-7") is not None  # 111 verses within budget
+    over = lookup_reference("Matthew 5-9")  # 183 verses > 150
+    assert over is None
+    assert lookup_reference("John 3:16", max_verses=MAX_PASSAGE_VERSES) is not None
+
+
+def test_web_lookup_passages_multiple_and_unparseable() -> None:
+    from georg.modules.outputs.static_archive.scripture_text import lookup_passages
+
+    passages = lookup_passages(("Isaiah 40:1-11; Matthew 11:2-11",))
+    assert [p.reference for p in passages] == ["Isaiah 40:1-11", "Matthew 11:2-11"]
+    assert lookup_passages(("not a reference",)) == []
+    assert lookup_passages(None) == []
+    assert lookup_passages(("Genesis",)) == []
+
+
+def test_sermon_page_renders_collapsible_scripture_readings(tmp_path: Path) -> None:
+    store = FakeS3()
+    publish_one(store, tmp_path)
+    html = sermon_page_html(store)
+    assert '<section class="scripture-readings">' in html
+    assert html.count("<details>") == 1
+    assert '<summary>John 3:16-17 <span class="muted">(WEB)</span></summary>' in html
+    assert '<sup class="verse-num">16</sup>' in html
+    assert "God so loved the world" in html
+    assert "World English Bible (Public Domain)" in html
+    # readings render above the audio player
+    assert html.index("scripture-readings") < html.index("audio-player")
+
+
+def test_sermon_page_skips_unresolvable_references(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(make_request(tmp_path, scripture=("Genesis",)))
+    html = sermon_page_html(store)
+    assert "scripture-readings" not in html
+
+
+def test_sermon_page_scripture_text_none_opt_out(tmp_path: Path) -> None:
+    store = FakeS3()
+    publish_one(store, tmp_path, scripture_text="none")
+    html = sermon_page_html(store)
+    assert "scripture-readings" not in html
+    assert "<details>" not in html
+
+
+def test_latest_json_includes_scripture_passages(tmp_path: Path) -> None:
+    store = FakeS3()
+    publish_one(store, tmp_path)
+    sermon = read_latest(store)["sermon"]
+    passages = sermon["scripture_passages"]
+    assert len(passages) == 1
+    passage = passages[0]
+    assert passage["reference"] == "John 3:16-17"
+    assert passage["translation"] == "WEB"
+    assert [v["verse"] for v in passage["verses"]] == [16, 17]
+    assert "God so loved the world" in passage["text"]
+    assert passage["verses"][0]["chapter"] == 3
+
+
+def test_latest_json_scripture_passages_empty_when_disabled(tmp_path: Path) -> None:
+    store = FakeS3()
+    publish_one(store, tmp_path, scripture_text="none")
+    sermon = read_latest(store)["sermon"]
+    assert sermon["scripture_passages"] == []
+
+
+def test_web_lookup_gapped_chapter_keeps_final_verses() -> None:
+    from georg.modules.outputs.static_archive.scripture_text import lookup_reference
+
+    # WEB Acts 8 omits the textual-variant verse 37; a reading ending at verse 40
+    # must not drop it just because the chapter holds fewer than 40 verse entries.
+    passage = lookup_reference("Acts 8:26-40")
+    assert passage is not None
+    assert passage.verses[-1].verse == 40
+    assert all(v.verse != 37 for v in passage.verses)
+
+
+def test_web_lookup_lettered_range_endpoint() -> None:
+    from georg.modules.outputs.static_archive.scripture_text import lookup_reference
+
+    passage = lookup_reference("John 1:29-42a")
+    assert passage is not None
+    assert passage.verses[0].verse == 29
+    assert passage.verses[-1].verse == 42
+
+
+def test_web_lookup_budget_counts_only_present_verses() -> None:
+    from georg.modules.outputs.static_archive.scripture_text import lookup_reference
+
+    # Exactly 150 WEB verses (Acts 8:37 is absent); the omitted verse number must
+    # not count against the budget.
+    passage = lookup_reference("Acts 5:7-8:40")
+    assert passage is not None and len(passage.verses) == 150
+    assert lookup_reference("Acts 5:6-8:40") is None  # 151 verses
+
+
 def test_search_js_syncs_play_button_across_rerenders_and_guards_stale_searches() -> None:
     from georg.modules.outputs.static_archive.search import search_js
 
