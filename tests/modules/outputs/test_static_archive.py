@@ -2701,7 +2701,10 @@ def test_folded_occasions_preserve_full_labels_and_link_to_base_group(tmp_path: 
         )
     )
     assert "occasions/christmas-eve/index.html" in store.objects
-    assert "occasions/christmas-eve-early/index.html" not in store.objects
+    redirect = store.objects["occasions/christmas-eve-early/index.html"].decode()
+    assert 'content="0; url=../christmas-eve/index.html"' in redirect
+    assert 'href="../christmas-eve/index.html"' in redirect
+    assert 'name="robots" content="noindex"' in redirect
 
     home = store.objects["index.html"].decode()
     assert "Christmas Eve (early)" in home

@@ -863,6 +863,19 @@ class StaticArchiveOutput:
                     immutable=False,
                 )
 
+        for source_key, target_key in sorted(browse.occasion_redirects.items()):
+            objects[f"occasions/{source_key}/index.html"] = Generated(
+                render.redirect_page(
+                    self.options,
+                    branding,
+                    title=browse.occasions.labels[target_key],
+                    target_href=f"../{target_key}/index.html",
+                    depth=2,
+                ),
+                CONTENT_TYPES[".html"],
+                immutable=False,
+            )
+
         # Search: immutable chunks + mutable manifest and page.
         chunks, vocabulary = search.build_chunks(published)
         for raw, digest in sorted(v for v in chunks.values()):

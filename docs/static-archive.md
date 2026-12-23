@@ -148,7 +148,9 @@ Folding removes trailing parenthetical service modifiers, folds named sub-parts 
 as Good Friday Tenebrae or Tre Ore into `Good Friday`, folds `Midweek Lenten Service`
 time-of-day variants together, normalizes `Trinity Sunday` to `The Holy Trinity`, and
 folds a recognized liturgical day combined with a special event (after a comma,
-semicolon, or spaced dash) under the liturgical day.
+semicolon, or spaced dash) under the liturgical day. When a previously exact
+variant browse path folds into a base occasion, the archive writes a noindex static
+redirect page at the variant path so saved links continue to the merged page.
 
 The occasions index orders recognized observances liturgically in a **Church Year**
 section from Advent through the Last Sunday of the Church Year. Fixed observances

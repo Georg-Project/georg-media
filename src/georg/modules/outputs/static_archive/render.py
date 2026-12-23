@@ -179,6 +179,7 @@ class BrowseData:
     years: BrowseAxis
     topics: BrowseAxis
     context: RenderContext
+    occasion_redirects: dict[str, str]
 
 
 def esc(text: object) -> str:
@@ -462,6 +463,7 @@ def build_browse_data(states: list[dict[str, Any]], options: StaticArchiveOption
     )
 
     occasions_by_label: dict[str, list[dict[str, Any]]] = {}
+    raw_occasions_by_label: dict[str, list[dict[str, Any]]] = {}
     occasion_group_by_raw: dict[str, str] = {}
     topics_by_label: dict[str, list[dict[str, Any]]] = {}
     year_groups: dict[str, list[dict[str, Any]]] = {}
@@ -471,6 +473,7 @@ def build_browse_data(states: list[dict[str, Any]], options: StaticArchiveOption
         if occasion:
             group_label = canonical_occasion_group(occasion)
             occasion_group_by_raw[occasion] = group_label
+            raw_occasions_by_label.setdefault(occasion, []).append(state)
             occasions_by_label.setdefault(group_label, []).append(state)
         for topic in meta.get("topics") or ():
             topics_by_label.setdefault(str(topic), []).append(state)
@@ -485,6 +488,17 @@ def build_browse_data(states: list[dict[str, Any]], options: StaticArchiveOption
     occasion_slugs = {
         raw: occasion_slug_by_label[group_label]
         for raw, group_label in sorted(occasion_group_by_raw.items())
+    }
+    _legacy_occasion_groups, legacy_occasion_labels = allocate_group_slugs(
+        {label: slugify(label) for label in sorted(raw_occasions_by_label)},
+        raw_occasions_by_label,
+    )
+    legacy_occasion_slug_by_label = {label: slug for slug, label in legacy_occasion_labels.items()}
+    occasion_redirects = {
+        legacy_occasion_slug_by_label[raw]: occasion_slug_by_label[group_label]
+        for raw, group_label in sorted(occasion_group_by_raw.items())
+        if legacy_occasion_slug_by_label[raw] != occasion_slug_by_label[group_label]
+        and legacy_occasion_slug_by_label[raw] not in occasion_groups
     }
     ordered_occasion_keys = tuple(
         key
@@ -523,6 +537,7 @@ def build_browse_data(states: list[dict[str, Any]], options: StaticArchiveOption
         years=years,
         topics=topics,
         context=context,
+        occasion_redirects=occasion_redirects,
     )
 
 
@@ -568,6 +583,7 @@ def page_shell(
     body: str,
     depth: int = 0,
     noindex: bool = False,
+    head_extra: str = "",
 ) -> bytes:
     """The shared page frame. `depth` is how many directories below the site root the
     page lives, so relative links to root-level assets stay valid for both the
@@ -614,7 +630,7 @@ def page_shell(
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-{robots}<title>{esc(title)} — {esc(options.archive_title)}</title>
+{robots}{head_extra}<title>{esc(title)} — {esc(options.archive_title)}</title>
 <link rel="stylesheet" href="{root}{esc(branding.theme_css_key)}">
 {favicon}
 {script}
@@ -632,6 +648,31 @@ def page_shell(
 </html>
 """
     return document.encode()
+
+
+def redirect_page(
+    options: StaticArchiveOptions,
+    branding: Branding,
+    *,
+    title: str,
+    target_href: str,
+    depth: int,
+) -> bytes:
+    """A noindex static redirect page for a renamed browse group."""
+    href = esc(target_href)
+    body = (
+        f"<h1>{esc(title)}</h1>"
+        f'<p>This occasion page has moved to <a href="{href}">{esc(title)}</a>.</p>'
+    )
+    return page_shell(
+        options,
+        branding,
+        title=f"Redirecting to {title}",
+        body=body,
+        depth=depth,
+        noindex=True,
+        head_extra=f'<meta http-equiv="refresh" content="0; url={href}">\n',
+    )
 
 
 def sermon_url(options: StaticArchiveOptions, canonical_path: str) -> str:
