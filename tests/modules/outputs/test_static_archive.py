@@ -2988,7 +2988,7 @@ def test_web_data_bundle_complete_and_clean() -> None:
                 assert "\\" not in text and "|" not in text and "*" not in text
     spot_checks = {
         (1, 1, 1): "In the beginning, God created the heavens and the earth.",
-        (19, 23, 1): "Yahweh is my shepherd",
+        (19, 23, 1): "The LORD is my shepherd",
         (23, 40, 1): "Comfort",
         (40, 1, 1): "genealogy of Jesus Christ",
         (43, 3, 16): "God so loved the world",
@@ -3011,7 +3011,7 @@ def test_web_lookup_reference_forms() -> None:
 
     chapter = lookup_reference("Psalm 23")
     assert chapter is not None and len(chapter.verses) == 6
-    assert chapter.verses[0].text.startswith("Yahweh is my shepherd")
+    assert "The LORD is my shepherd" in chapter.verses[0].text
 
     verse_range = lookup_reference("Isaiah 40:1-11")
     assert verse_range is not None and len(verse_range.verses) == 11
@@ -3127,6 +3127,15 @@ def test_latest_json_scripture_passages_empty_when_disabled(tmp_path: Path) -> N
     publish_one(store, tmp_path, scripture_text="none")
     sermon = read_latest(store)["sermon"]
     assert sermon["scripture_passages"] == []
+
+
+def test_web_bundle_uses_updated_lord_edition() -> None:
+    from georg.modules.outputs.static_archive.scripture_text import lookup_reference
+
+    psalm = lookup_reference("Psalm 23:1")
+    assert psalm is not None
+    assert "LORD is my shepherd" in psalm.text
+    assert "Yahweh" not in psalm.text
 
 
 def test_web_lookup_gapped_chapter_keeps_final_verses() -> None:
