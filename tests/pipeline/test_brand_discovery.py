@@ -458,6 +458,9 @@ def _seed_archive(engine: Engine, *, church_url: str) -> None:
                 "bucket": "b",
                 "base_url": "https://sermons.example.org",
                 "church_url": church_url,
+                "church_name": "Church",
+                "archive_title": "Sermons",
+                "accent": "#354f8c",
             },
             renditions=("sermon",),
         )
@@ -475,6 +478,9 @@ def _target_config(church_url: str) -> object:
                 "bucket": "b",
                 "base_url": "https://sermons.example.org",
                 "church_url": church_url,
+                "church_name": "Church",
+                "archive_title": "Sermons",
+                "accent": "#354f8c",
             },
         }
     )
@@ -541,7 +547,7 @@ def test_rediscovery_partial_hints_keep_other_stored_values(tmp_path: Path, engi
     _seed_archive(engine, church_url="https://www.example.org/")
     target = _target_config("https://www.example.org/")
     target = target.model_copy(
-        update={"options": {**target.options, "accent": "#111111", "background": "#222222"}}
+        update={"options": {**target.options, "accent": "#354f8c", "background": "#fafafa"}}
     )
     colors_only = b'<html><head><meta name="theme-color" content="#9e4c37"></head></html>'
 
@@ -549,7 +555,7 @@ def test_rediscovery_partial_hints_keep_other_stored_values(tmp_path: Path, engi
         config, sessions, target, fetcher=lambda url: colors_only, resolve_selector=False
     )
     assert merged.options["accent"] == "#9e4c37"  # rediscovered
-    assert merged.options["background"] == "#222222"  # untouched stored value
+    assert merged.options["background"] == "#fafafa"  # untouched stored value
 
 
 def test_rediscovery_without_church_url_is_noop(tmp_path: Path, engine: Engine) -> None:
@@ -583,6 +589,10 @@ def test_rebuild_output_rediscovers_branding(
         return BRAND_PAGE
 
     monkeypatch.setattr("georg.pipeline.brand_discovery.default_fetcher", site_up)
+    monkeypatch.setattr(
+        "georg.pipeline.brand_discovery._fetch_redirects",
+        lambda url: (BRAND_PAGE, url),
+    )
 
     seen_options: list[dict] = []
 
@@ -623,3 +633,81 @@ def test_validate_public_url_keeps_unicode_path() -> None:
     url = validate_public_url("https://example.org/café/données")
     assert url == "https://example.org/café/données"
     assert quote("/café/données", safe="/%:@!$&'()*+,;=-._~") == "/caf%C3%A9/donn%C3%A9es"
+
+
+def test_redirected_page_resolves_relative_urls_against_final_base(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After a redirect the document base changes: relative stylesheets and images
+    must resolve against the final URL, not the originally requested one."""
+    final = "https://www.example.org/en/"
+    page = (
+        b'<html><head><link rel="stylesheet" href="site.css">'
+        b'<link rel="icon" href="favicon.png"></head>'
+        b'<body><header><img src="logo.png" alt="logo"></header></body>'
+    )
+
+    def fake_fetch(url: str) -> bytes:
+        if url.endswith("site.css"):
+            return b":root{--accent:#9e4c37}"
+        return page
+
+    monkeypatch.setattr(
+        "georg.pipeline.brand_discovery._fetch_redirects", lambda url: (page, final)
+    )
+    monkeypatch.setattr("georg.pipeline.brand_discovery.default_fetcher", fake_fetch)
+    hints = discover_brand("https://example.org/")
+    assert hints.accent == "#9e4c37"
+    assert hints.logo_url == "https://www.example.org/en/logo.png"
+    assert hints.favicon_url == "https://www.example.org/en/favicon.png"
+
+
+def test_invalid_first_image_falls_back_to_remaining_candidates(
+    tmp_path: Path, engine: Engine
+) -> None:
+    """An SVG header logo fails structural validation; the PNG apple-touch-icon
+    behind it must still be imported instead of keeping the generic header."""
+    config = _config(tmp_path)
+    sessions = session_factory(engine)
+    _seed_archive(engine, church_url="https://www.example.org/")
+    target = _target_config("https://www.example.org/")
+    page = (
+        b'<html><head><link rel="apple-touch-icon" href="/touch.png"></head>'
+        b'<body><header><img src="/logo.svg" alt="logo"></header></body>'
+    )
+
+    def fake_fetch(url: str) -> bytes:
+        if url.endswith(".png"):
+            return PNG
+        if url.endswith(".svg"):
+            return b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"
+        return page
+
+    merged = rediscover_static_archive_branding(
+        config, sessions, target, fetcher=fake_fetch, resolve_selector=False
+    )
+    assert str(merged.options.get("logo_asset", "")).startswith("asset:")
+
+
+def test_dark_discovered_background_is_dropped_for_contrast(
+    tmp_path: Path, engine: Engine
+) -> None:
+    """A discovered background that breaks the archive's WCAG contrast validation
+    must be dropped rather than saved — otherwise every later rebuild fails."""
+    config = _config(tmp_path)
+    sessions = session_factory(engine)
+    _seed_archive(engine, church_url="https://www.example.org/")
+    target = _target_config("https://www.example.org/")
+    dark_page = (
+        b'<html><head><meta name="theme-color" content="#9e4c37">'
+        b"<style>body{background-color:#111111}</style></head></html>"
+    )
+
+    merged = rediscover_static_archive_branding(
+        config, sessions, target, fetcher=lambda url: dark_page, resolve_selector=False
+    )
+    # The dark background (#111111 vs dark default text) is dropped; the valid
+    # accent and church name still apply.
+    assert merged.options.get("background") != "#111111"
+    assert merged.options["accent"] == "#9e4c37"
+    assert merged.options["church_name"] == "Church"  # no name hints on that page
