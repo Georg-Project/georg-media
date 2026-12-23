@@ -3248,3 +3248,17 @@ def test_feed_xml_resolves_relative_artwork_url_against_base() -> None:
     raw = render.feed_xml(options, []).decode()
     assert '<itunes:image href="https://sermons.example.org/assets/cover.jpg"/>' in raw
     assert "<url>https://sermons.example.org/assets/cover.jpg</url>" in raw
+
+
+def test_feed_xml_custom_category_does_not_inherit_christianity_subcategory() -> None:
+    options = StaticArchiveOptions(
+        bucket="archive",
+        base_url="https://sermons.example.org",
+        church_name="Example Church",
+        archive_title="Example Church Sermons",
+        accent="#9e4c37",
+        feed_category="Education",
+    )
+    raw = render.feed_xml(options, []).decode()
+    assert '<itunes:category text="Education"/>' in raw
+    assert "Christianity" not in raw

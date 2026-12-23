@@ -1189,8 +1189,14 @@ def feed_xml(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> byt
     category = ""
     if options.feed_category:
         cat_attr = xml_escape(options.feed_category, {'"': "&quot;"})
-        if options.feed_subcategory:
-            sub_attr = xml_escape(options.feed_subcategory, {'"': "&quot;"})
+        effective_subcategory = (
+            "Christianity"
+            if options.feed_subcategory is None
+            and options.feed_category == "Religion & Spirituality"
+            else options.feed_subcategory
+        )
+        if effective_subcategory:
+            sub_attr = xml_escape(effective_subcategory, {'"': "&quot;"})
             category = (
                 f'<itunes:category text="{cat_attr}">'
                 f'<itunes:category text="{sub_attr}"/></itunes:category>\n'
