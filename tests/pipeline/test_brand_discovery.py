@@ -737,13 +737,32 @@ def test_chat_selector_rejects_hosted_endpoints() -> None:
     silently incurring paid API calls on every rebuild."""
     from georg.pipeline.branding import _is_local_endpoint, build_llm_brand_selector
 
-    assert _is_local_endpoint("http://localhost:8080/v1")
-    assert _is_local_endpoint("http://127.0.0.1:8080/v1")
-    assert _is_local_endpoint("http://192.168.1.20:8080/v1")
-    assert _is_local_endpoint("http://llama-server:8080/v1")
-    assert _is_local_endpoint("http://inference.lan/v1")
-    assert not _is_local_endpoint("https://api.openai.com/v1")
-    assert not _is_local_endpoint("https://inference.example.com/v1")
+    def fake_resolve(host: str, *_args: object, **_kwargs: object) -> list:
+        table = {
+            "localhost": "127.0.0.1",
+            "127.0.0.1": "127.0.0.1",
+            "192.168.1.20": "192.168.1.20",
+            "llama-server": "10.0.0.5",
+            "llama.home.arpa": "192.168.1.20",
+            "inference.lan": "10.1.2.3",
+            "api.openai.com": "104.18.7.192",
+            "inference.example.com": "93.184.216.34",
+        }
+        if host not in table:
+            raise OSError("DNS offline in tests")
+        return [(None, None, None, None, (table[host], 0))]
+
+    assert _is_local_endpoint("http://localhost:8080/v1", resolve=fake_resolve)
+    assert _is_local_endpoint("http://127.0.0.1:8080/v1", resolve=fake_resolve)
+    assert _is_local_endpoint("http://192.168.1.20:8080/v1", resolve=fake_resolve)
+    assert _is_local_endpoint("http://llama-server:8080/v1", resolve=fake_resolve)
+    assert _is_local_endpoint("http://llama.home.arpa:8080/v1", resolve=fake_resolve)
+    assert _is_local_endpoint("http://inference.lan/v1", resolve=fake_resolve)
+    assert not _is_local_endpoint("https://api.openai.com/v1", resolve=fake_resolve)
+    assert not _is_local_endpoint("https://inference.example.com/v1", resolve=fake_resolve)
+    # An unresolvable private-DNS name is local by construction: completion fails
+    # fast and discovery falls back to rules, never to a paid API.
+    assert _is_local_endpoint("http://llama.home.arpa/v1", resolve=fake_resolve)
 
     hosted = GeorgConfig.model_validate(
         {
@@ -761,4 +780,11 @@ def test_chat_selector_rejects_hosted_endpoints() -> None:
         }
     )
     # api.openai.com is the FormatterOptions default base_url: no selector built.
-    assert build_llm_brand_selector(hosted) is None
+    import georg.pipeline.branding as branding_mod
+
+    original = branding_mod._is_local_endpoint
+    try:
+        branding_mod._is_local_endpoint = lambda url, **kw: False  # type: ignore[assignment]
+        assert build_llm_brand_selector(hosted) is None
+    finally:
+        branding_mod._is_local_endpoint = original  # type: ignore[assignment]

@@ -14,6 +14,7 @@ the main site, the images, or the LLM ever fails a rebuild.
 
 import ipaddress
 import logging
+import socket
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -70,30 +71,43 @@ def _llama_cpp_complete(options: dict[str, Any]) -> Callable[[str], str]:
     return complete
 
 
-def _is_local_endpoint(base_url: str) -> bool:
-    """Whether a chat endpoint is a local LLM: loopback/private IP literals,
-    localhost, single-label service names (e.g. docker's `llama-server`), or
-    `.local`/`.lan`/`.internal` hostnames. Anything public-internet is not."""
+def _is_local_endpoint(
+    base_url: str,
+    *,
+    resolve: Callable[..., Any] = socket.getaddrinfo,
+) -> bool:
+    """Whether a chat endpoint is a local LLM. The host is resolved: an endpoint
+    backed only by public IPs (a hosted paid API such as api.openai.com) is never
+    a local model, however it is named. Anything else — loopback/private answers,
+    unresolvable private-DNS or service names like `llama.home.arpa` — is treated
+    as local: an unresolvable name simply fails at completion time and discovery
+    falls back to deterministic rules, never to a paid API."""
     from urllib.parse import urlsplit
 
     host = (urlsplit(base_url).hostname or "").lower().rstrip(".")
     if not host:
         return False
-    if host == "localhost" or "." not in host:
-        return True
-    if host.endswith((".local", ".lan", ".internal")):
-        return True
     try:
-        addr = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    return (
-        addr.is_loopback
-        or addr.is_private
-        or addr.is_link_local
-        or addr.is_reserved
-        or addr.is_unspecified
-    )
+        infos = resolve(host, None, type=socket.SOCK_STREAM)
+    except OSError:
+        return True  # unresolvable: completion will fail fast, never a paid API
+    addresses = {str(info[4][0]) for info in infos}
+    if not addresses:
+        return True
+    for address in addresses:
+        try:
+            addr = ipaddress.ip_address(address)
+        except ValueError:
+            continue
+        if not (
+            addr.is_loopback
+            or addr.is_private
+            or addr.is_link_local
+            or addr.is_reserved
+            or addr.is_unspecified
+        ):
+            return False
+    return True
 
 
 def _openai_chat_complete(
