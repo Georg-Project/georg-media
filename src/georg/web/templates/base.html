@@ -7,7 +7,7 @@
   {% if user %}<meta name="csrf-token" content="{{ csrf_token }}">
   <meta name="georg-page-method" content="{{ request.method }}">
   {% if page_rejected %}<meta name="georg-page-rejected">{% endif %}{% endif %}
-  <title>{% block title %}Georg{% endblock %} · Georg</title>
+  <title>{% block title %}Georg Media{% endblock %} · Georg Media</title>
   <link rel="icon" type="image/svg+xml" href="{{ url_for('static', path='georg-icon.svg').path }}">
   <link rel="stylesheet" href="{{ url_for('static', path='fonts/fonts.css').path }}">
   <link rel="stylesheet" href="{{ url_for('static', path='style.css').path }}">
@@ -17,7 +17,7 @@
 </head>
 <body>
   <header class="site">
-    <a class="brand" href="/" aria-label="Georg home"><img src="{{ url_for('static', path='georg.svg').path }}" alt="Georg"></a>
+    <a class="brand" href="/" aria-label="Georg Media home"><img src="{{ url_for('static', path='georg.svg').path }}" alt="Georg Media"></a>
     {% if user %}
     <nav aria-label="Main">
       {% macro navitem(href, label, icon, active) -%}
@@ -54,7 +54,7 @@
     {% block content %}{% endblock %}
   </main>
   <footer>
-    Georg {{ version }} · free software under the AGPL-3.0 · <a href="{{ source_url }}">Source code</a>
+    Georg Media {{ version }} · free software under the AGPL-3.0 · <a href="{{ source_url }}">Source code</a>
   </footer>
 </body>
 </html>

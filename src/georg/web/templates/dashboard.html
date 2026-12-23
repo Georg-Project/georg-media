@@ -71,7 +71,7 @@
 {% if health %}
 <section aria-labelledby="health-h">
   <h2 id="health-h">Health</h2>
-  <p>Georg {{ health.version }}{% if health.commit %} (commit <code>{{ health.commit }}</code>){% endif %}.
+  <p>Georg Media {{ health.version }}{% if health.commit %} (commit <code>{{ health.commit }}</code>){% endif %}.
     Last job finished: {{ health.last_finished.strftime("%Y-%m-%d %H:%M") ~ " UTC" if health.last_finished else "never" }}.</p>
   <div class="scroll">
   <table>

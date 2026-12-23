@@ -71,7 +71,7 @@ def test_healthy_instance_reloads_same_url_instead_of_redirecting() -> None:
     assert result["statusCode"] == 200
     assert "Location" not in result["headers"]
     assert 'http-equiv="refresh"' in result["body"]
-    assert "Georg is up" in result["body"]
+    assert "Georg Media is up" in result["body"]
 
 
 def test_stopping_instance_waits() -> None:

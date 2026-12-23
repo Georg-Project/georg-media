@@ -610,6 +610,38 @@ def test_services_list_status_follows_review_and_publication(env: Env) -> None:
     assert _status(env) == "Edited since approval"
 
 
+@pytest.mark.parametrize("env", [OUTPUTS], indirect=True)
+def test_services_list_status_counts_partial_publication(env: Env) -> None:
+    _login(env)
+    _approve(env)
+    assert _status(env) == "Approved"
+
+    _publication(env, "website")
+    assert _status(env) == "Published (1/2)"
+
+    _publication(env, "phone")
+    assert _status(env) == "Published"
+
+
+@pytest.mark.parametrize("env", [OUTPUTS], indirect=True)
+def test_services_list_partial_publication_yields_to_publishing(env: Env) -> None:
+    _login(env)
+    _approve(env)
+    _publication(env, "website")
+    with session_factory(env.engine).begin() as s:
+        PublicationRepository(s).prepare(env.sermon_id, "phone", env.revision_id, "key-phone")
+    assert _status(env) == "Publishing"
+
+
+@pytest.mark.parametrize("env", [OUTPUTS], indirect=True)
+def test_services_list_partial_publication_yields_to_failure(env: Env) -> None:
+    _login(env)
+    _approve(env)
+    _publication(env, "website")
+    _publication(env, "phone", error="SFTP refused")
+    assert _status(env) == "Publish failed (phone)"
+
+
 def test_service_without_a_revision_keeps_its_processing_status(env: Env) -> None:
     item = SourceItem(
         source_type="local_folder",
@@ -1012,7 +1044,7 @@ def test_review_warns_about_another_sermon_on_the_date(
     monkeypatch.setattr("georg.web.app.build_output", lambda *a, **k: _FakeSite(posts))
     _login(env)
     html = env.client.get(f"/sermons/{env.sermon_id}").text
-    assert "Published outside Georg for this date" in html
+    assert "Published outside Georg Media for this date" in html
     assert '<a href="https://church.example/old/">Old &amp;lt;sermon&amp;gt;</a>' in html
 
 
@@ -1036,7 +1068,7 @@ def test_review_ignores_its_own_publication(env: Env, monkeypatch: pytest.Monkey
     monkeypatch.setattr("georg.web.app.build_output", lambda *a, **k: _FakeSite(posts))
     _login(env)
     html = env.client.get(f"/sermons/{env.sermon_id}").text
-    assert "Published outside Georg" not in html
+    assert "Published outside Georg Media" not in html
 
 
 @pytest.mark.parametrize("env", [WORDPRESS], indirect=True)
@@ -1058,7 +1090,7 @@ def test_review_without_wordpress_output_does_no_lookup(
 
     monkeypatch.setattr("georg.web.app.build_output", fail)
     _login(env)
-    assert "Published outside Georg" not in env.client.get(f"/sermons/{env.sermon_id}").text
+    assert "Published outside Georg Media" not in env.client.get(f"/sermons/{env.sermon_id}").text
 
 
 def _add_service(env: Env, day: date, ref: str) -> int:
@@ -1085,7 +1117,7 @@ def test_services_list_marks_dates_the_website_already_has(
     html = env.client.get("/services").text
     marker = f'href="https://church.example/old/" data-same-date="{env.service_id}"'
     assert f'<a class="badge warning" {marker}' in html
-    assert "Published outside Georg for this date: Old sermon" in html
+    assert "Published outside Georg Media for this date: Old sermon" in html
     assert f'data-same-date="{other}"' not in html
     assert site.calls == [(date(2026, 10, 25), date(2026, 11, 1))]
 
@@ -1118,7 +1150,7 @@ def test_service_page_warns_about_another_sermon_on_the_date(
     monkeypatch.setattr("georg.web.app.build_output", lambda *a, **k: _FakeSite(posts))
     _login(env)
     html = env.client.get(f"/services/{service_id}").text
-    assert "Published outside Georg for this date:" in html
+    assert "Published outside Georg Media for this date:" in html
     assert '<a href="https://church.example/old/">Old sermon</a>' in html
 
 
@@ -1761,7 +1793,7 @@ def test_activity_page_lists_events_and_filters(env: Env) -> None:
     assert "<h1>Activity</h1>" in html
     assert "approved revision" in html
     assert "Now running and queued" in html
-    assert "What Georg did" in html
+    assert "What Georg Media did" in html
     reviews = env.client.get("/activity?kind=review").text
     assert "approved revision" in reviews
     discovery = env.client.get("/activity?kind=discovery").text

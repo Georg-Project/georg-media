@@ -19,7 +19,7 @@
       <td><a href="/services/{{ row.service.id }}">{{ row.service.title or row.service.source_ref }}</a></td>
       <td><span class="badge" data-status="{{ row.service.id }}">{{ row.status }}</span>
         {% for post in row.same_date %}<a class="badge warning" href="{{ post.link }}" data-same-date="{{ row.service.id }}"
-          title="Published outside Georg for this date: {{ post.title }}">Published outside Georg</a>{% endfor %}
+          title="Published outside Georg Media for this date: {{ post.title }}">Published outside Georg Media</a>{% endfor %}
         {% if row.service.purged_at %}<span class="badge" data-purged="{{ row.service.id }}">Files removed</span>{% endif %}</td>
     </tr>
   {% endfor %}

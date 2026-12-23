@@ -71,4 +71,4 @@ notify = ["reviewer@example.org"]
 # The public hostname: CloudFront serves it whether the instance is running or
 # not (the wake page answers when the instance is stopped and starts it on demand).
 base_url = "https://georg.stpaulaustin.org"
-smtp = { host = "email-smtp.us-east-2.amazonaws.com", username = "env:GEORG_SMTP_USER", password = "env:GEORG_SMTP_PASSWORD", sender = "Georg <georg@georg.stpaulaustin.org>" }
+smtp = { host = "email-smtp.us-east-2.amazonaws.com", username = "env:GEORG_SMTP_USER", password = "env:GEORG_SMTP_PASSWORD", sender = "Georg Media <georg@example.org>" }

@@ -3,7 +3,7 @@
 {% block content %}
 <p class="hint"><a href="/admin/settings">&larr; Back to Settings</a></p>
 <h1>Sign-in methods</h1>
-<p class="hint">Local Georg usernames and passwords always remain available as the fallback
+<p class="hint">Local Georg Media usernames and passwords always remain available as the fallback
   sign-in. WordPress SSO and OIDC sign-in can each be enabled, alone or together.</p>
 
 <h2 class="section-heading">WordPress sign-in</h2>
@@ -15,7 +15,7 @@
   <table class="settings">
     <tbody>
       <tr><th scope="row">Sign-in mode</th>
-        <td><span class="badge{% if not mode_wordpress %} warning{% endif %}">{{ "WordPress" if mode_wordpress else "Georg passwords" }}</span></td></tr>
+        <td><span class="badge{% if not mode_wordpress %} warning{% endif %}">{{ "WordPress" if mode_wordpress else "Georg Media passwords" }}</span></td></tr>
       {% if current %}
       <tr><th scope="row">Website</th><td>{{ current.site_url or "—" }}</td></tr>
       <tr><th scope="row">Version</th><td>v{{ current_number }}</td></tr>
@@ -34,7 +34,7 @@
     sign-in above the local-password fallback; the Users page is hidden from the navigation and
     becomes read-only because roles are managed in WordPress; the Account page is hidden (404)
     because passwords and email addresses come from WordPress.</p>
-  <p><strong>When it is disabled:</strong> <code>/login</code> uses Georg usernames and passwords;
+  <p><strong>When it is disabled:</strong> <code>/login</code> uses Georg Media usernames and passwords;
     the Users and Account pages return to local management. Accounts that only ever signed in
     through WordPress have no local password until an admin sets one.</p>
 </section>
@@ -43,7 +43,7 @@
 <section aria-labelledby="s-fill">
   <h2 id="s-fill">Quick-fill from a WordPress output</h2>
   <p class="hint">Copy the website address and key details from a publishing output already
-    configured in Georg.</p>
+    configured in Georg Media.</p>
   <ul>
     {% for output in outputs %}
     <li><a href="/admin/sign-in?fill={{ output.name }}">Fill from WordPress output <code>{{ output.name }}</code></a>
@@ -58,7 +58,7 @@
   {% if not secrets_key_configured %}
   <p class="flash" role="status">
     <strong>Database secrets are not enabled yet.</strong>
-    To save the key directly in Georg, set
+    To save the key directly in Georg Media, set
     <code>GEORG_SECRETS_KEY</code> (run <code>georg secrets generate-key</code>).
     <code>env:NAME</code> references can only be configured in <code>georg.toml</code> on the server.
   </p>
@@ -135,9 +135,9 @@
   {% if other_signin_path %}
   {% if oidc_verified_path and local_admin_count == 0 %}
   <p>Disabling leaves OIDC sign-in (enabled with a verified sign-in) as the remaining
-    sign-in path. Local Georg passwords stay available for any account that has one.</p>
+    sign-in path. Local Georg Media passwords stay available for any account that has one.</p>
   {% else %}
-  <p>Disabling returns sign-in to Georg usernames and passwords. The local admin
+  <p>Disabling returns sign-in to Georg Media usernames and passwords. The local admin
     {{ local_admin_names | map("string") | join(", ") }} can sign in afterwards.</p>
   {% endif %}
   <form method="post" action="/admin/sign-in/disable" class="inline">
@@ -229,7 +229,7 @@
 <section aria-labelledby="s-oidc-impact">
   <h2 id="s-oidc-impact">What changing this does</h2>
   <p><strong>When OIDC sign-in is enabled:</strong> <code>/login</code> offers the identity
-    provider's sign-in button above the local-password form; local Georg passwords remain
+    provider's sign-in button above the local-password form; local Georg Media passwords remain
     available as fallback for every account that has one, and break-glass recovery
     (<code>georg auth local-admin-link</code>) always works.</p>
   <p><strong>When it is disabled:</strong> <code>/login</code> no longer shows the OIDC button.
@@ -242,7 +242,7 @@
   {% if not oidc.secrets_key_configured %}
   <p class="flash" role="status">
     <strong>Database secrets are not enabled yet.</strong>
-    To save the client secret directly in Georg,
+    To save the client secret directly in Georg Media,
     set <code>GEORG_SECRETS_KEY</code> (run <code>georg secrets generate-key</code>).
     <code>env:NAME</code> references can only be configured in <code>georg.toml</code> on the server.
   </p>
@@ -321,10 +321,10 @@
         <tr>
           <th scope="row"><label for="f-oidc-attest">Admin presence</label></th>
           <td><label class="toggle"><input type="checkbox" id="f-oidc-attest" name="attest_admin" value="true">
-              At least one account with the Georg <code>admin</code> role exists at this
+              At least one account with the Georg Media <code>admin</code> role exists at this
               identity provider</label>
             <br><span class="hint">Required before enabling. Without an admin-roled account at
-              the provider, nobody could administer Georg through OIDC sign-in.</span></td>
+              the provider, nobody could administer Georg Media through OIDC sign-in.</span></td>
         </tr>
       </tbody>
     </table>
@@ -345,10 +345,10 @@
   <h2 id="s-oidc-disable">Disable OIDC sign-in</h2>
   {% if oidc.disable_allowed %}
   {% if oidc.wordpress_enabled %}
-  <p>WordPress sign-in is enabled and remains as a working sign-in path. Local Georg
+  <p>WordPress sign-in is enabled and remains as a working sign-in path. Local Georg Media
     passwords also stay available for any account that has one.</p>
   {% else %}
-  <p>Disabling leaves Georg usernames and passwords. The local admin
+  <p>Disabling leaves Georg Media usernames and passwords. The local admin
     {{ oidc.local_admin_names | map("string") | join(", ") }} can sign in afterwards.</p>
   {% endif %}
   <form method="post" action="/admin/sign-in/oidc/disable" class="inline">

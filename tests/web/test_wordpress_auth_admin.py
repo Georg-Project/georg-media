@@ -356,7 +356,7 @@ def test_signin_page_status_summary(env: Any) -> None:
     _login(client)
     page = client.get("/admin/sign-in")
     assert page.status_code == 200
-    assert "Georg passwords" in page.text
+    assert "Georg Media passwords" in page.text
     assert "Never" in page.text or "Not configured" in page.text
     assert SECRET not in page.text
 
