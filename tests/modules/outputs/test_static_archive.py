@@ -133,7 +133,7 @@ def png_chunk(kind: bytes, data: bytes) -> bytes:
     )
 
 
-def make_rgba_logo_png(*, transparent: bool, light: bool) -> bytes:
+def make_rgba_logo_png(*, transparent: bool, light: bool, idat_padding: int = 0) -> bytes:
     width, height = 10, 2
     color = b"\xff\xff\xff" if light else b"\x10\x20\x30"
     rows = []
@@ -147,7 +147,7 @@ def make_rgba_logo_png(*, transparent: bool, light: bool) -> bytes:
     return (
         b"\x89PNG\r\n\x1a\n"
         + png_chunk(b"IHDR", ihdr)
-        + png_chunk(b"IDAT", zlib.compress(b"".join(rows)))
+        + png_chunk(b"IDAT", zlib.compress(b"".join(rows)) + b"\x00" * idat_padding)
         + png_chunk(b"IEND", b"")
     )
 
@@ -563,6 +563,11 @@ def test_theme_css_deterministic_and_external(tmp_path: Path) -> None:
     page = store.objects[page_key].decode()
     assert theme_key in page
     assert "<style" not in page
+
+
+def test_png_inspection_ignores_trailing_idat_padding() -> None:
+    logo = make_rgba_logo_png(transparent=True, light=True, idat_padding=8)
+    assert is_light_transparent_png(logo)
 
 
 def test_png_inspection_rejects_overinflated_image_data() -> None:

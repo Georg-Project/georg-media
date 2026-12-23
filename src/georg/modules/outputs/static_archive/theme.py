@@ -104,7 +104,6 @@ def _inflate_bounded(data: bytes, max_length: int) -> bytes | None:
     if (
         len(inflated) > max_length
         or decompressor.unconsumed_tail
-        or decompressor.unused_data
         or not decompressor.eof
         or decompressor.flush()
     ):
