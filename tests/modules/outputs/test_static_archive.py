@@ -2907,3 +2907,23 @@ def test_latest_json_scripture_passages_empty_when_disabled(tmp_path: Path) -> N
     publish_one(store, tmp_path, scripture_text="none")
     sermon = read_latest(store)["sermon"]
     assert sermon["scripture_passages"] == []
+
+
+def test_web_lookup_gapped_chapter_keeps_final_verses() -> None:
+    from georg.modules.outputs.static_archive.scripture_text import lookup_reference
+
+    # WEB Acts 8 omits the textual-variant verse 37; a reading ending at verse 40
+    # must not drop it just because the chapter holds fewer than 40 verse entries.
+    passage = lookup_reference("Acts 8:26-40")
+    assert passage is not None
+    assert passage.verses[-1].verse == 40
+    assert all(v.verse != 37 for v in passage.verses)
+
+
+def test_web_lookup_lettered_range_endpoint() -> None:
+    from georg.modules.outputs.static_archive.scripture_text import lookup_reference
+
+    passage = lookup_reference("John 1:29-42a")
+    assert passage is not None
+    assert passage.verses[0].verse == 29
+    assert passage.verses[-1].verse == 42
