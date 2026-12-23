@@ -336,7 +336,7 @@ def split_scripture_references(values: object) -> list[str]:
     return references
 
 
-_REFERENCE_NUMBERS = re.compile(r"(\d+)(?::(\d+)[a-z]?)?(?:-(\d+)(?::(\d+)[a-z]?)?)?")
+_REFERENCE_NUMBERS = re.compile(r"(\d+)(?::(\d+)[a-z]?)?(?:-(\d+)[a-z]?(?::(\d+)[a-z]?)?)?")
 
 
 def _valid_chapter(value: int) -> bool:
