@@ -120,6 +120,14 @@ class StaticArchiveOptions(BaseModel):
     )
     allow_insecure_base_url: bool = False
     """Allow an http:// base_url (local testing only)."""
+    scripture_text: Literal["none", "web"] = Field(
+        default="web",
+        description=(
+            "Inline Scripture passage text on sermon detail pages and in latest.json. "
+            "web renders Public Domain World English Bible readings in collapsible "
+            "sections; none disables inline Scripture text."
+        ),
+    )
     year_grouping: Literal["church", "calendar"] = Field(
         default="church",
         description=(

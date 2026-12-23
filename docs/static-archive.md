@@ -175,6 +175,33 @@ than only exact strings, so `Isaiah 40:5-10` finds sermons citing either
 `Isaiah 40:1-11, Matthew 11:2-11` is displayed as individually clickable references;
 same-book verse lists such as `John 3:16, 18` remain one reference.
 
+## Inline Scripture readings (World English Bible)
+
+Sermon detail pages show the actual Scripture text for each citation in collapsible
+reading sections directly above the audio player. Each reference renders as an
+expandable block — for example `Isaiah 40:1-11 (WEB)` — with verse numbers and the
+passage text, so visitors can follow the readings without leaving the archive. Whole
+chapters (`Psalm 23`), single verses, verse ranges, comma lists (same-book comma lists
+such as `John 3:16, 18`), cross-chapter ranges (`Genesis 1:26-2:3`),
+and single-chapter books (`Jude 1-5`) all resolve. Bare whole-book references (such
+as `Genesis` or `Romans`) and spans longer than 150 verses (such as `Psalm 119`)
+are not expanded inline, keeping sermon pages compact; their search links continue
+to work as before. Listing rows stay compact: the readings appear only on sermon
+detail pages. `latest.json` carries the same passages under `scripture_passages` as
+`{reference, translation, verses, text}` objects so main-site embeds can display
+the readings too.
+
+The text is the **World English Bible (WEB)**, a modern-English translation in the
+**Public Domain** — no license fees, attribution requirements, or usage restrictions
+apply to the text itself. Georg bundles the 66 canonical Protestant books as a
+compressed, deterministic data file inside the application package, converted offline
+at development time from the USFM source published at
+[eBible.org](https://ebible.org/web/) (`eng-web`, the WEB with the Protestant canon).
+The bundle ships inside the Python wheel, so passage lookup is local, deterministic,
+and never touches the network at build time or runtime. Inline Scripture text is on
+by default; set the output option `scripture_text` to `none` in the output
+configuration to disable it.
+
 ## Embedding the latest sermon on your main website
 
 Every build writes `latest.json` at the archive root with the newest published sermon:
@@ -192,6 +219,14 @@ Every build writes `latest.json` at the archive root with the newest published s
     "occasion_url": null,
     "year_url": "https://sermons.example.org/years/2025-2026/",
     "scripture": ["John 3:16-17"],
+    "scripture_passages": [
+      {
+        "reference": "John 3:16-17",
+        "translation": "WEB",
+        "verses": [{"chapter": 3, "verse": 16, "text": "..."}],
+        "text": "For God so loved the world..."
+      }
+    ],
     "scripture_links": [
       {
         "label": "John 3:16-17",
