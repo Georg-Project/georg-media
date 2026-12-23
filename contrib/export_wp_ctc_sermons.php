@@ -54,8 +54,9 @@ function exporter_decode_entities(string $text): string {
 }
 
 function exporter_strip_carriage_artifacts(string $text): string {
-    $text = preg_replace('/&#(?:13|x0?d);/i', '', $text) ?? $text;
-    return str_replace("\r", '', $text);
+    $text = preg_replace('/&#(?:13|x0?d);/i', "\r", $text) ?? $text;
+    $text = str_replace("\r\n", "\n", $text);
+    return str_replace("\r", "\n", $text);
 }
 
 function exporter_clean_metadata_text(string $text): string {

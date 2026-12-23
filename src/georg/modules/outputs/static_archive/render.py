@@ -259,8 +259,9 @@ def _clean_optional_text(value: object) -> str | None:
 def clean_transcript_markdown(markdown: object) -> str:
     """Transcript Markdown without WordPress carriage-return artifacts."""
     text = str(markdown)
-    text = re.sub(r"&#(?:13|x0?d);", "", text, flags=re.IGNORECASE)
-    return text.replace("\r", "")
+    text = re.sub(r"&#(?:13|x0?d);", "\r", text, flags=re.IGNORECASE)
+    text = text.replace("\r\n", "\n")
+    return text.replace("\r", "\n")
 
 
 def normalized_metadata(metadata: dict[str, Any]) -> dict[str, Any]:

@@ -2736,6 +2736,8 @@ def test_transcript_carriage_entities_are_removed_without_empty_paragraphs() -> 
     assert "&#13;" not in cleaned
     assert "\r" not in cleaned
     assert "[Machine Transcription]" in cleaned
+    assert render.clean_transcript_markdown("First\rSecond") == "First\nSecond"
+    assert render.clean_transcript_markdown("First&#13;Second") == "First\nSecond"
 
     rendered = render.markdown_html(transcript)
     assert "&#13;" not in rendered
