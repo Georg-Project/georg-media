@@ -95,10 +95,10 @@ def _span_verses(
         chapter_data = book.get(str(chapter))
         if not chapter_data:
             continue
-        verse_count = len(chapter_data)
+        max_verse = max(int(number) for number in chapter_data)
         start_verse = span.start_verse if chapter == span.start_chapter else 1
         end_verse = span.end_verse if chapter == end_chapter else 999
-        end_verse = min(end_verse, verse_count)
+        end_verse = min(end_verse, max_verse)
         for verse in range(start_verse, end_verse + 1):
             budget -= 1
             if budget < 0:
