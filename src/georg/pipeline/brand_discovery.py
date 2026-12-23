@@ -418,7 +418,7 @@ def _resolve_url(base_url: str, href: str) -> str | None:
         return None
     try:
         return validate_public_url(urljoin(base_url, href))
-    except BrandFetchError:
+    except (BrandFetchError, ValueError):
         return None
 
 

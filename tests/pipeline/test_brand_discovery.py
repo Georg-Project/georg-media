@@ -316,6 +316,15 @@ def test_logo_fallback_apple_touch_icon_then_og_image() -> None:
     assert hints.logo_url == "https://www.example.org/share.png"
 
 
+def test_malformed_srcset_urls_are_dropped_without_aborting_discovery() -> None:
+    html = b"""<html><body>
+    <img srcset="//[invalid-ipv6/image.png 512w" alt="decoration">
+    <header><img src="/logo.png" srcset="/logo-640.png 640w" alt="logo"></header>
+    </body></html>"""
+    candidates = extract_brand_candidates(html, base_url="https://www.example.org/")
+    assert candidates.logo_urls[0] == "https://www.example.org/logo-640.png"
+
+
 def test_private_image_urls_are_dropped() -> None:
     html = b"""<html><head>
     <link rel="icon" href="http://169.254.169.254/favicon.png">
