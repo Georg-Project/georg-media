@@ -18,6 +18,11 @@ from typing import Any
 from urllib.parse import quote, urlsplit
 from xml.sax.saxutils import escape as xml_escape
 
+from georg.modules.outputs.static_archive.occasions import (
+    canonical_occasion_group,
+    decode_entities,
+    sectioned_occasion_keys,
+)
 from georg.modules.outputs.static_archive.options import StaticArchiveOptions
 from georg.modules.outputs.static_archive.scripture import (
     encoded_ranges,
@@ -89,6 +94,7 @@ def markdown_html(markdown: str) -> str:
     Supports headings, paragraphs, unordered lists, links, bold and italic.
     Everything else is plain escaped text; raw HTML is always inert.
     """
+    markdown = clean_transcript_markdown(markdown)
     out: list[str] = []
     for block in re.split(r"\n\s*\n", markdown.strip()):
         lines = block.split("\n")
@@ -246,8 +252,15 @@ def redundant_title(title: str | None, *occasions: str | None) -> bool:
 def _clean_optional_text(value: object) -> str | None:
     if value is None:
         return None
-    text = str(value).strip()
+    text = " ".join(decode_entities(str(value)).replace("\r", " ").split())
     return text or None
+
+
+def clean_transcript_markdown(markdown: object) -> str:
+    """Transcript Markdown without WordPress carriage-return artifacts."""
+    text = str(markdown)
+    text = re.sub(r"&#(?:13|x0?d);", "", text, flags=re.IGNORECASE)
+    return text.replace("\r", "")
 
 
 def normalized_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
@@ -271,7 +284,18 @@ def normalized_metadata(metadata: dict[str, Any]) -> dict[str, Any]:
             if topic and topic not in topics:
                 topics.append(topic)
     meta["topics"] = topics
-    meta["scripture"] = split_scripture_references(meta.get("scripture"))
+    raw_scripture = meta.get("scripture")
+    if isinstance(raw_scripture, str):
+        scripture_input: object = decode_entities(raw_scripture)
+    elif isinstance(raw_scripture, (list, tuple)):
+        scripture_input = [decode_entities(str(value)) for value in raw_scripture]
+    else:
+        scripture_input = raw_scripture
+    meta["scripture"] = [
+        reference
+        for value in split_scripture_references(scripture_input)
+        if (reference := _clean_optional_text(value))
+    ]
     return meta
 
 
@@ -279,6 +303,8 @@ def normalize_state(state: dict[str, Any]) -> dict[str, Any]:
     """A shallow state copy with normalized public metadata."""
     normalized = dict(state)
     normalized["metadata"] = normalized_metadata(dict(state.get("metadata") or {}))
+    if state.get("transcript_markdown") is not None:
+        normalized["transcript_markdown"] = clean_transcript_markdown(state["transcript_markdown"])
     return normalized
 
 
@@ -435,13 +461,16 @@ def build_browse_data(states: list[dict[str, Any]], options: StaticArchiveOption
     )
 
     occasions_by_label: dict[str, list[dict[str, Any]]] = {}
+    occasion_group_by_raw: dict[str, str] = {}
     topics_by_label: dict[str, list[dict[str, Any]]] = {}
     year_groups: dict[str, list[dict[str, Any]]] = {}
     for state in normalized_states:
         meta = state.get("metadata") or {}
         occasion = effective_occasion(meta)
         if occasion:
-            occasions_by_label.setdefault(occasion, []).append(state)
+            group_label = canonical_occasion_group(occasion)
+            occasion_group_by_raw[occasion] = group_label
+            occasions_by_label.setdefault(group_label, []).append(state)
         for topic in meta.get("topics") or ():
             topics_by_label.setdefault(str(topic), []).append(state)
         key = year_key_for_iso(str(state.get("service_date") or ""), options.year_grouping)
@@ -451,7 +480,23 @@ def build_browse_data(states: list[dict[str, Any]], options: StaticArchiveOption
     occasion_groups, occasion_labels = allocate_group_slugs(
         {label: slugify(label) for label in sorted(occasions_by_label)}, occasions_by_label
     )
-    occasions = _ordered_browse_axis(occasion_groups, occasion_labels, mode="name")
+    occasion_slug_by_label = {label: slug for slug, label in occasion_labels.items()}
+    occasion_slugs = {
+        raw: occasion_slug_by_label[group_label]
+        for raw, group_label in sorted(occasion_group_by_raw.items())
+    }
+    ordered_occasion_keys = tuple(
+        key
+        for _heading, section_keys in sectioned_occasion_keys(
+            tuple(occasion_groups), occasion_labels
+        )
+        for key in section_keys
+    )
+    occasions = BrowseAxis(
+        groups=occasion_groups,
+        labels=occasion_labels,
+        ordered_keys=ordered_occasion_keys,
+    )
     topic_groups, topic_labels = allocate_group_slugs(
         {label: slugify(label) for label in sorted(topics_by_label)}, topics_by_label
     )
@@ -466,7 +511,7 @@ def build_browse_data(states: list[dict[str, Any]], options: StaticArchiveOption
     context = RenderContext(
         preacher_slugs=preacher_slugs,
         preacher_labels=preacher_display_by_slug,
-        occasion_slugs={label: slug for slug, label in occasion_labels.items()},
+        occasion_slugs=occasion_slugs,
         topic_slugs={label: slug for slug, label in topic_labels.items()},
         year_grouping=options.year_grouping,
         show_topics=bool(topic_groups),
@@ -664,7 +709,7 @@ def _preacher_link(raw: object, root: str, context: RenderContext) -> str:
 
 def _occasion_link(value: object, root: str, context: RenderContext) -> str:
     label = str(value)
-    slug = context.occasion_slugs.get(label) or slugify(label)
+    slug = context.occasion_slugs.get(label) or slugify(canonical_occasion_group(label))
     return f'<a href="{esc(_metadata_href(root, "occasions", slug))}">{esc(label)}</a>'
 
 
@@ -773,7 +818,8 @@ _MD_LINK_TEXT = re.compile(r"\[([^\]]+)\]\([^)\s]+\)")
 
 def plain_text(markdown: str) -> str:
     """Transcript Markdown reduced to plain paragraphs (links become their labels)."""
-    text = _MD_LINK_TEXT.sub(r"\1", markdown)
+    text = clean_transcript_markdown(markdown)
+    text = _MD_LINK_TEXT.sub(r"\1", text)
     text = re.sub(r"[*_#`]+", "", text)
     paragraphs = [" ".join(block.split()) for block in re.split(r"\n\s*\n", text.strip())]
     return "\n\n".join(p for p in paragraphs if p)
@@ -899,17 +945,31 @@ def browse_index_page(
     root = "../" * depth
     title_text = heading or kind.capitalize()
     keys = ordered_keys or tuple(sorted(labels, key=lambda key: (labels[key].lower(), labels[key])))
-    items = "".join(
-        f'<li><a href="{root}{kind}/{esc(key)}/index.html">{esc(labels[key])}</a>'
-        f' <span class="meta">({len(groups[key])})</span></li>'
-        for key in keys
-        if key in labels
-    )
-    body = (
-        f"<h1>{esc(title_text)}</h1>\n<ul>{items}</ul>"
-        if items
-        else (f"<h1>{esc(title_text)}</h1>\n<p>No entries yet.</p>")
-    )
+
+    def list_items(item_keys: tuple[str, ...]) -> str:
+        return "".join(
+            f'<li><a href="{root}{kind}/{esc(key)}/index.html">{esc(labels[key])}</a>'
+            f' <span class="meta">({len(groups[key])})</span></li>'
+            for key in item_keys
+            if key in labels
+        )
+
+    body = ""
+    if kind == "occasions":
+        sections = sectioned_occasion_keys(keys, labels)
+        if len(sections) > 1:
+            content = "".join(
+                f"<h2>{esc(heading)}</h2>\n<ul>{list_items(section_keys)}</ul>"
+                for heading, section_keys in sections
+            )
+            body = f"<h1>{esc(title_text)}</h1>\n{content}"
+    if not body:
+        items = list_items(keys)
+        body = (
+            f"<h1>{esc(title_text)}</h1>\n<ul>{items}</ul>"
+            if items
+            else (f"<h1>{esc(title_text)}</h1>\n<p>No entries yet.</p>")
+        )
     return page_shell(options, branding, title=title_text, body=body, depth=depth)
 
 
@@ -979,7 +1039,9 @@ def catalog_json(
         occasion = effective_occasion(meta)
         occasion_url = (
             _absolute_browse_url(
-                options, "occasions", context.occasion_slugs.get(occasion) or slugify(occasion)
+                options,
+                "occasions",
+                context.occasion_slugs.get(occasion) or slugify(canonical_occasion_group(occasion)),
             )
             if occasion
             else None
@@ -1147,7 +1209,9 @@ def latest_json(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> 
         occasion = effective_occasion(meta)
         occasion_url = None
         if occasion:
-            occasion_slug = context.occasion_slugs.get(occasion) or slugify(occasion)
+            occasion_slug = context.occasion_slugs.get(occasion) or slugify(
+                canonical_occasion_group(occasion)
+            )
             occasion_url = _absolute_browse_url(options, "occasions", occasion_slug)
         year_key = year_key_for_iso(str(state.get("service_date") or ""), context.year_grouping)
         sermon = {

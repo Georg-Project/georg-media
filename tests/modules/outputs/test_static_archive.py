@@ -2489,3 +2489,298 @@ def test_search_indexes_generated_headings() -> None:
     )
     assert "sermon" in vocabulary
     assert "for" in vocabulary
+
+
+def test_occasion_modifiers_subparts_and_combined_events_fold_to_base_groups() -> None:
+    from georg.modules.outputs.static_archive.occasions import canonical_occasion_group
+
+    assert canonical_occasion_group("Christmas Eve (early)") == "Christmas Eve"
+    assert canonical_occasion_group("Christmas Eve (late)") == "Christmas Eve"
+    assert canonical_occasion_group("Sixth Sunday of Easter (Youth Confirmation)") == (
+        "Sixth Sunday of Easter"
+    )
+    assert canonical_occasion_group("Trinity Sunday (with Youth Confirmation)") == (
+        "The Holy Trinity"
+    )
+    assert canonical_occasion_group("Good Friday Tenebrae") == "Good Friday"
+    assert canonical_occasion_group("Good Friday Tre Ore 1") == "Good Friday"
+    assert canonical_occasion_group("Good Friday Tre Ore 7") == "Good Friday"
+    assert canonical_occasion_group("Midweek Lenten Service - Evening") == (
+        "Midweek Lenten Service"
+    )
+    assert canonical_occasion_group("Midweek Lenten Service \u2013 Evening") == (
+        "Midweek Lenten Service"
+    )
+    assert canonical_occasion_group("Midweek Lenten Service: Evening") == ("Midweek Lenten Service")
+    assert (
+        canonical_occasion_group(
+            "Twelfth Sunday after Pentecost, Installation and Commissioning of Teachers"
+        )
+        == "Twelfth Sunday after Pentecost"
+    )
+    assert (
+        canonical_occasion_group("The Day of Pentecost; Ordination of a Pastor")
+        == "The Day of Pentecost"
+    )
+
+
+def test_church_year_occasion_ordering_is_liturgical_not_alphabetical() -> None:
+    labels = {
+        "advent-3": "Third Sunday in Advent",
+        "advent-1": "First Sunday in Advent",
+        "christmas-eve": "Christmas Eve",
+        "epiphany": "The Epiphany of Our Lord",
+        "pre-lent": "Septuagesima",
+        "lent": "Ash Wednesday",
+        "holy-week": "Good Friday",
+        "easter": "The Resurrection of Our Lord",
+        "easter-6": "Sixth Sunday of Easter",
+        "ascension": "The Ascension of Our Lord",
+        "pentecost": "The Day of Pentecost",
+        "trinity": "The Holy Trinity",
+        "pentecost-12": "Twelfth Sunday after Pentecost",
+        "pentecost-2": "Second Sunday after Pentecost",
+        "last": "Last Sunday of the Church Year",
+    }
+    sections = render.sectioned_occasion_keys(tuple(labels), labels)
+    assert len(sections) == 1
+    ordered = [labels[key] for key in sections[0][1]]
+    expected = [
+        "First Sunday in Advent",
+        "Third Sunday in Advent",
+        "Christmas Eve",
+        "The Epiphany of Our Lord",
+        "Septuagesima",
+        "Ash Wednesday",
+        "Good Friday",
+        "The Resurrection of Our Lord",
+        "Sixth Sunday of Easter",
+        "The Ascension of Our Lord",
+        "The Day of Pentecost",
+        "The Holy Trinity",
+        "Second Sunday after Pentecost",
+        "Twelfth Sunday after Pentecost",
+        "Last Sunday of the Church Year",
+    ]
+    assert ordered == expected
+
+
+def test_feast_special_and_funeral_sections_order_and_fallback() -> None:
+    labels = {
+        "reformation": "Reformation Day",
+        "andrew": "St. Andrew",
+        "annunciation": "The Annunciation of Our Lord",
+        "thanksgiving": "Thanksgiving Day",
+        "peter": "Confession of St. Peter",
+        "unknown-saint": "St. Example the Confessor",
+        "workshop": "A Media Workshop",
+        "funeral-a": "Funeral for John Example",
+        "memorial": "Memorial Service for Jane Example",
+    }
+    sections = render.sectioned_occasion_keys(tuple(labels), labels)
+    assert [heading for heading, _keys in sections] == [
+        "Feasts, Festivals & Commemorations",
+        "Special Services",
+        "Funerals & Memorial Services",
+    ]
+    feast_order = [labels[key] for key in sections[0][1]]
+    assert feast_order == [
+        "St. Andrew",
+        "Confession of St. Peter",
+        "The Annunciation of Our Lord",
+        "Reformation Day",
+        "Thanksgiving Day",
+        "St. Example the Confessor",
+    ]
+    assert [labels[key] for key in sections[2][1]] == [
+        "Funeral for John Example",
+        "Memorial Service for Jane Example",
+    ]
+
+    only_special = render.sectioned_occasion_keys(("workshop",), labels)
+    assert only_special == (("", ("workshop",)),)
+
+
+def test_occasion_index_uses_section_headings_and_liturgical_order(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    occasions = [
+        ("georg:test:ordering-workshop:archive", "A Media Workshop", date(2026, 1, 4)),
+        ("georg:test:ordering-reformation:archive", "Reformation Day", date(2026, 10, 31)),
+        ("georg:test:ordering-advent:archive", "First Sunday in Advent", date(2026, 11, 29)),
+        ("georg:test:ordering-funeral:archive", "Funeral for John Example", date(2026, 2, 1)),
+    ]
+    for index, (key, occasion, service_date) in enumerate(occasions):
+        output.publish(
+            make_request(
+                tmp_path,
+                key=key,
+                title=f"Ordering Sermon {index}",
+                occasion=occasion,
+                service_date=service_date,
+            )
+        )
+    index = store.objects["occasions/index.html"].decode()
+    assert "<h2>Church Year</h2>" in index
+    assert "<h2>Feasts, Festivals &amp; Commemorations</h2>" in index
+    assert "<h2>Special Services</h2>" in index
+    assert "<h2>Funerals &amp; Memorial Services</h2>" in index
+    assert index.index("First Sunday in Advent") < index.index("Reformation Day")
+    assert index.index("Reformation Day") < index.index("A Media Workshop")
+    assert index.index("A Media Workshop") < index.index("Funeral for John Example")
+
+
+def test_occasion_index_with_only_custom_series_is_flat(tmp_path: Path) -> None:
+    store = FakeS3()
+    make_output(store).publish(
+        make_request(tmp_path, occasion="A Media Workshop", title="Workshop Sermon")
+    )
+    index = store.objects["occasions/index.html"].decode()
+    assert "A Media Workshop" in index
+    assert "<h2>Special Services</h2>" not in index
+    assert "<h2>Church Year</h2>" not in index
+
+
+def test_folded_occasions_preserve_full_labels_and_link_to_base_group(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(
+        make_request(
+            tmp_path,
+            key="georg:test:christmas-early:archive",
+            title="Early Christmas Sermon",
+            occasion="Christmas Eve (early)",
+            service_date=date(2025, 12, 24),
+        )
+    )
+    output.publish(
+        make_request(
+            tmp_path,
+            key="georg:test:christmas-late:archive",
+            title="Late Christmas Sermon",
+            occasion="Christmas Eve (late)",
+            service_date=date(2025, 12, 24),
+        )
+    )
+    assert "occasions/christmas-eve/index.html" in store.objects
+    assert "occasions/christmas-eve-early/index.html" not in store.objects
+
+    home = store.objects["index.html"].decode()
+    assert "Christmas Eve (early)" in home
+    assert "Christmas Eve (late)" in home
+    assert 'href="occasions/christmas-eve/index.html">Christmas Eve (early)</a>' in home
+
+    state_key = next(
+        key
+        for key in store.objects
+        if key.startswith("_meta/publications/") and b"christmas-early" in store.objects[key]
+    )
+    state = json.loads(store.objects[state_key])
+    page = store.objects[state["canonical_path"] + "index.html"].decode()
+    assert 'href="../../../occasions/christmas-eve/index.html">Christmas Eve (early)</a>' in page
+
+    catalog = json.loads(store.objects["catalog.json"])
+    early = next(row for row in catalog["sermons"] if row["title"] == "Early Christmas Sermon")
+    assert early["occasion"] == "Christmas Eve (early)"
+    assert early["occasion_url"] == "https://sermons.example.org/occasions/christmas-eve/"
+
+    latest = read_latest(store)["sermon"]
+    assert latest["occasion"] in {"Christmas Eve (early)", "Christmas Eve (late)"}
+    assert latest["occasion_url"] == "https://sermons.example.org/occasions/christmas-eve/"
+
+
+def test_normalized_metadata_decodes_entities_without_double_escaping_or_amp_slug() -> None:
+    meta = render.normalized_metadata(
+        {
+            "title": "Fish &amp;amp; Bread",
+            "preacher": "Rev. Example &amp; Co.",
+            "occasion": "Eve of the Circumcision &amp; Name of Jesus",
+            "scripture": ("1 John &amp; 2 John",),
+            "topics": ["Law &amp;amp; Gospel"],
+        }
+    )
+    assert meta["title"] == "Fish & Bread"
+    assert meta["preacher"] == "Rev. Example & Co."
+    assert meta["occasion"] == "Eve of the Circumcision & Name of Jesus"
+    assert meta["scripture"] == ["1 John & 2 John"]
+    assert meta["topics"] == ["Law & Gospel"]
+
+    html = render.markdown_html("plain")
+    assert html == "<p>plain</p>"
+    occasion_slug = render.slugify(str(meta["occasion"]))
+    assert occasion_slug == "eve-of-the-circumcision-name-of-jesus"
+    assert "-amp-" not in occasion_slug
+
+    state = render.normalize_state(
+        {
+            "canonical_path": "sermons/2026/x/",
+            "metadata": {"occasion": meta["occasion"], "title": meta["title"]},
+        }
+    )
+    output = make_output(FakeS3())
+    branding, _assets = output._branding()
+    page = render.sermon_page(output.options, branding, state).decode()
+    assert "Fish &amp; Bread" in page
+    assert "Fish &amp;amp; Bread" not in page
+    assert "Eve of the Circumcision &amp; Name of Jesus" in page
+    assert "Eve of the Circumcision &amp;amp; Name of Jesus" not in page
+
+
+def test_transcript_carriage_entities_are_removed_without_empty_paragraphs() -> None:
+    transcript = (
+        "[Machine Transcription] First paragraph&#13;\n\n"
+        "&#13;\n\n"
+        "Second paragraph\r\ncontinues here."
+    )
+    cleaned = render.clean_transcript_markdown(transcript)
+    assert "&#13;" not in cleaned
+    assert "\r" not in cleaned
+    assert "[Machine Transcription]" in cleaned
+
+    rendered = render.markdown_html(transcript)
+    assert "&#13;" not in rendered
+    assert "<p></p>" not in rendered
+    assert "[Machine Transcription] First paragraph" in rendered
+    assert "Second paragraph\ncontinues" not in rendered  # newline inside one paragraph is folded
+    assert "Second paragraph continues here." in rendered
+
+    plain = render.plain_text(transcript)
+    assert "&#13;" not in plain
+    assert "\r" not in plain
+    assert "[Machine Transcription] First paragraph" in plain
+
+    teaser = render.teaser_text({"transcript_markdown": transcript})
+    assert teaser.startswith("First paragraph")
+    assert "Machine Transcription" not in teaser
+    assert "&#13;" not in teaser
+    assert "\r" not in teaser
+
+
+def test_publish_normalizes_entities_and_transcript_artifacts(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(
+        make_request(
+            tmp_path,
+            title="Fish &amp; Bread",
+            occasion="Eve of the Circumcision &amp; Name of Jesus",
+            transcript="First&#13;\n\n&#13;\n\nSecond\rparagraph.",
+        )
+    )
+    page_key = next(
+        key for key in store.objects if key.startswith("sermons/") and key.endswith("/index.html")
+    )
+    page = store.objects[page_key].decode()
+    assert "Fish &amp; Bread" in page
+    assert "&amp;amp;" not in page
+    assert "occasions/eve-of-the-circumcision-name-of-jesus/index.html" in page
+    assert "&#13;" not in page
+    assert "<p></p>" not in page
+
+    home = store.objects["index.html"].decode()
+    assert "&#13;" not in home
+    assert "FirstSecond" not in home  # paragraphs remain distinct in the teaser source structure
+    latest = read_latest(store)["sermon"]
+    assert "&#13;" not in latest["transcript"]
+    assert "\r" not in latest["transcript"]
+    assert "<p></p>" not in latest["transcript"]

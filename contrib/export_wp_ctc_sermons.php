@@ -42,12 +42,34 @@ function exporter_has_flag(array $args, string $name): bool {
     return in_array('--' . $name, $args, true);
 }
 
+function exporter_decode_entities(string $text): string {
+    for ($i = 0; $i < 3; $i++) {
+        $decoded = html_entity_decode($text, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        if ($decoded === $text) {
+            break;
+        }
+        $text = $decoded;
+    }
+    return $text;
+}
+
+function exporter_strip_carriage_artifacts(string $text): string {
+    $text = preg_replace('/&#(?:13|x0?d);/i', '', $text) ?? $text;
+    return str_replace("\r", '', $text);
+}
+
+function exporter_clean_metadata_text(string $text): string {
+    $text = exporter_strip_carriage_artifacts(exporter_decode_entities($text));
+    $text = preg_replace('/\s+/u', ' ', trim($text)) ?? '';
+    return trim($text);
+}
+
 function exporter_terms(int $post_id, string $taxonomy): string {
     $terms = wp_get_post_terms($post_id, $taxonomy, ['fields' => 'names']);
     if (is_wp_error($terms) || !is_array($terms)) {
         return '';
     }
-    return implode('; ', array_map('strval', $terms));
+    return implode('; ', array_map('exporter_clean_metadata_text', array_map('strval', $terms)));
 }
 
 function exporter_first_text(int $post_id, string $taxonomy, array $meta_keys): string {
@@ -58,16 +80,14 @@ function exporter_first_text(int $post_id, string $taxonomy, array $meta_keys): 
     foreach ($meta_keys as $key) {
         $meta = get_post_meta($post_id, $key, true);
         if (is_string($meta) && trim($meta) !== '') {
-            return trim($meta);
+            return exporter_clean_metadata_text($meta);
         }
     }
     return '';
 }
 
 function exporter_markdown_text(string $text): string {
-    $text = html_entity_decode($text, ENT_QUOTES | ENT_HTML5, 'UTF-8');
-    $text = preg_replace('/\s+/u', ' ', trim($text)) ?? '';
-    return trim($text);
+    return exporter_clean_metadata_text($text);
 }
 
 function exporter_html_to_markdown(string $html): string {
@@ -80,7 +100,7 @@ function exporter_html_to_markdown(string $html): string {
     $html = preg_replace('/<\/(p|div|blockquote|ul|ol|li)>/i', "\n\n", $html) ?? '';
     $html = preg_replace('/<(p|div|blockquote|ul|ol)\b[^>]*>/i', '', $html) ?? '';
     $html = strip_tags($html);
-    $html = html_entity_decode($html, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    $html = exporter_strip_carriage_artifacts(exporter_decode_entities($html));
     $html = str_replace("\r\n", "\n", $html);
     $lines = [];
     foreach (explode("\n", $html) as $line) {
@@ -293,7 +313,7 @@ foreach ($posts as $post) {
     $row = [
         'legacy_id' => 'wp-ctc-' . $post_id,
         'date' => $post_dates['date'] ?? gmdate('Y-m-d', $gmt_timestamp),
-        'title' => html_entity_decode((string) get_the_title($post_id), ENT_QUOTES | ENT_HTML5, 'UTF-8'),
+        'title' => exporter_clean_metadata_text((string) get_the_title($post_id)),
         'preacher' => exporter_first_text($post_id, 'ctc_sermon_speaker', ['ctc_sermon_speaker', '_ctc_sermon_speaker']),
         'series' => exporter_first_text($post_id, 'ctc_sermon_series', ['ctc_sermon_series', '_ctc_sermon_series']),
         'scripture' => exporter_first_text($post_id, 'ctc_sermon_book', ['ctc_sermon_book', '_ctc_sermon_book']),
