@@ -46,10 +46,6 @@
     {% else %}
     <input id="f-{{ spec.name }}" type="text" name="opt_{{ spec.name }}" value="{{ item.value }}" size="42">
     {% endif %}
-    {% if spec.name == "church_url" and module_type == "static_archive" %}
-    <button type="button" class="small" id="discover-brand-btn" data-url-input="f-church_url">Discover from main website</button>
-    <span id="discover-brand-result" class="hint" aria-live="polite"></span>
-    {% endif %}
     {% if err %}<div class="error" role="alert">{{ err }}</div>{% endif %}
     {% if spec.help_text %}<div class="hint">{{ spec.help_text }}</div>{% endif %}
   </td>

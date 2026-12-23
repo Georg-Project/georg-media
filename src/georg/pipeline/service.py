@@ -862,6 +862,17 @@ def rebuild_output(
     target_config = next((c for c in config.outputs if c.name == output_name), None)
     if target_config is None:
         raise ModuleError(f"no output named {output_name!r}")
+    if target_config.type == "static_archive":
+        from georg.pipeline.branding import rediscover_static_archive_branding
+
+        try:
+            target_config = rediscover_static_archive_branding(config, sessions, target_config)
+        except Exception:
+            log.warning(
+                "brand rediscovery failed for %r; rebuilding with stored branding",
+                output_name,
+                exc_info=True,
+            )
     resolver = make_secret_resolver(sessions)
     output = build_output(
         target_config,

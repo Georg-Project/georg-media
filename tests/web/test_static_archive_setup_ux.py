@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Tests for the static archive admin setup UX: inline field errors with preserved
 input values, HTMX fragments and redirects, provider auth_mode defaults, the advanced
-settings section, color pickers, the feed language select, and offline brand discovery."""
+settings section, color pickers, and the feed language select."""
 
-import json
 import re
 from collections.abc import Iterator
 from pathlib import Path
@@ -22,12 +21,6 @@ from georg.modules.outputs.static_archive.options import StaticArchiveOptions
 from georg.storage.local import LocalStore
 from georg.web import create_app
 from georg.web.auth import hash_password
-from georg.web.brand_discovery import (
-    BrandFetchError,
-    discover_brand,
-    extract_brand_hints,
-    validate_public_url,
-)
 
 PASSWORD = "correct horse battery"
 
@@ -126,7 +119,13 @@ def test_form_has_advanced_details_color_pickers_and_language_select(
     assert 'class="color-text"' in html
     assert '<select id="f-feed_language"' in html
     assert '<option value="es-mx">' in html
-    assert 'id="discover-brand-btn"' in html
+    # Branding is auto-discovered from the main website on every rebuild: the form
+    # no longer prompts for name, title, accent, background, logo, or favicon.
+    for gone in ("f-church_name", "f-archive_title", "f-accent", "f-background"):
+        assert f'id="{gone}"' not in html
+    assert "discover-brand" not in html
+    assert "asset_logo" not in html
+    assert "asset_favicon" not in html
     # Browser forms never instruct admins to type env: references.
     assert "env:" not in html
 
@@ -139,11 +138,11 @@ def test_validation_error_preserves_values_and_highlights_field(
     token = _csrf(_new_form_page(client))
     resp = client.post(
         "/admin/inputs-outputs/new",
-        data=_archive_form(token, opt_accent="not-a-color", opt_bucket="kept-bucket"),
+        data=_archive_form(token, opt_surface="not-a-color", opt_bucket="kept-bucket"),
     )
     assert resp.status_code == 400
     # The offending field is highlighted inline with its error.
-    assert 'data-field="accent"' in resp.text
+    assert 'data-field="surface"' in resp.text
     assert "field-error" in resp.text
     # Non-secret submitted values survive the failed save.
     assert 'value="kept-bucket"' in resp.text
@@ -156,10 +155,10 @@ def test_name_error_preserves_options(env: tuple[TestClient, Engine]) -> None:
     token = _csrf(_new_form_page(client))
     resp = client.post(
         "/admin/inputs-outputs/new",
-        data=_archive_form(token, name="Bad Name", opt_church_name="Kept Church"),
+        data=_archive_form(token, name="Bad Name", opt_feed_title="Kept Title"),
     )
     assert resp.status_code == 400
-    assert 'value="Kept Church"' in resp.text
+    assert 'value="Kept Title"' in resp.text
 
 
 def test_htmx_error_returns_fragment_success_redirects(env: tuple[TestClient, Engine]) -> None:
@@ -168,7 +167,7 @@ def test_htmx_error_returns_fragment_success_redirects(env: tuple[TestClient, En
     token = _csrf(_new_form_page(client))
     bad = client.post(
         "/admin/inputs-outputs/new",
-        data=_archive_form(token, opt_accent="nope"),
+        data=_archive_form(token, opt_surface="nope"),
         headers={"hx-request": "true"},
     )
     assert bad.status_code == 400
@@ -199,7 +198,7 @@ def test_htmx_edit_error_returns_fragment(env: tuple[TestClient, Engine]) -> Non
         module_id = mod.id
     page = client.get(f"/admin/inputs-outputs/{module_id}/edit")
     edit_token = _csrf(page.text)
-    form = _archive_form(edit_token, opt_accent="bad")
+    form = _archive_form(edit_token, opt_surface="bad")
     form.pop("name", None)
     resp = client.post(
         f"/admin/inputs-outputs/{module_id}/edit",
@@ -245,91 +244,6 @@ def test_auth_mode_defaults_to_access_key_for_non_aws_providers() -> None:
     assert aws.auth_mode == "instance_role"
 
 
-def test_validate_public_url_rejects_private_targets() -> None:
-    for url in (
-        "http://169.254.169.254/latest/meta-data",
-        "http://127.0.0.1/admin",
-        "http://[::1]/",
-        "ftp://example.org",
-        "notaurl",
-    ):
-        with pytest.raises(BrandFetchError):
-            validate_public_url(url)
-    assert validate_public_url("https://example.org") == "https://example.org"
-
-
-def test_extract_brand_hints_from_html() -> None:
-    html = b"""<html><head>
-    <title>Welcome | Grace Community Church</title>
-    <meta property="og:site_name" content="Grace Community Church">
-    <meta name="theme-color" content="#3A5F8C">
-    </head><body></body></html>"""
-    hints = extract_brand_hints(html)
-    assert hints.church_name == "Grace Community Church"
-    assert hints.archive_title == "Grace Community Church Sermons"
-    assert hints.accent == "#3a5f8c"
-
-
-def test_extract_brand_hints_css_variable_fallback() -> None:
-    html = (
-        b"<html><head><title>Services - Hope Church</title>"
-        b"<style>:root{--primary:#AA1020}</style></head></html>"
-    )
-    hints = extract_brand_hints(html)
-    assert hints.accent == "#aa1020"
-    assert hints.church_name == "Hope Church"
-
-
-def test_discover_brand_offline_with_fake_fetcher() -> None:
-    def fake_fetch(url: str) -> bytes:
-        return b'<html><head><meta property="og:site_name" content="Fellowship"></head></html>'
-
-    hints = discover_brand("https://church.example.org", fetcher=fake_fetch)
-    assert hints.church_name == "Fellowship"
-
-    def broken_fetch(url: str) -> bytes:
-        raise OSError("no network in tests")
-
-    with pytest.raises(BrandFetchError):
-        discover_brand("https://church.example.org", fetcher=broken_fetch)
-
-
-def test_discover_brand_endpoint_offline(
-    env: tuple[TestClient, Engine], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    client, _ = env
-    _login(client)
-
-    def fake_fetch(url: str) -> bytes:
-        return (
-            b'<html><head><meta property="og:site_name" content="Grace Church">'
-            b'<meta name="theme-color" content="#102030"></head></html>'
-        )
-
-    monkeypatch.setattr("georg.web.brand_discovery.default_fetcher", fake_fetch)
-    page = _new_form_page(client)
-    token = _csrf(page)
-    resp = client.post(
-        "/admin/inputs-outputs/discover-brand",
-        data={"csrf_token": token, "url": "https://www.example.org"},
-    )
-    assert resp.status_code == 200
-    payload = json.loads(resp.text)
-    assert payload["church_name"] == "Grace Church"
-    assert payload["accent"] == "#102030"
-
-    reject = client.post(
-        "/admin/inputs-outputs/discover-brand",
-        data={"csrf_token": token, "url": "http://169.254.169.254/"},
-    )
-    assert reject.status_code == 422
-
-    empty = client.post(
-        "/admin/inputs-outputs/discover-brand", data={"csrf_token": token, "url": ""}
-    )
-    assert empty.status_code == 400
-
-
 def test_parse_error_preserves_later_fields() -> None:
     """Regression test: a malformed value in one field must not reset the fields after
     it — every other submitted value round-trips through the re-rendered form."""
@@ -350,12 +264,6 @@ def test_parse_error_preserves_later_fields() -> None:
     # Fields submitted after the broken one are still parsed, not dropped.
     assert options.get("feed_owner_email") == "kept@example.org"
     assert options.get("church_name") == "Grace"
-
-
-def test_extract_brand_hints_apostrophe_in_double_quotes() -> None:
-    html = b'<html><head><meta property="og:site_name" content="St. Paul\'s Church"></head></html>'
-    hints = extract_brand_hints(html)
-    assert hints.church_name == "St. Paul's Church"
 
 
 def test_absent_conditional_fields_carry_forward_on_edit() -> None:
@@ -429,34 +337,3 @@ def test_json_error_keeps_raw_text_for_editing() -> None:
     spec = next(s for s in fields_for("wordpress") if s.name == "term_fields")
     rendered = format_field_value(spec, options)
     assert rendered == "{not valid json"
-
-
-def test_extract_brand_hints_multiline_content() -> None:
-    html = (
-        b'<html><head><meta property="og:site_name" content="Grace\nCommunity Church">'
-        b"</head></html>"
-    )
-    hints = extract_brand_hints(html)
-    assert hints.church_name == "Grace Community Church"
-
-
-def test_extract_brand_hints_collapses_line_breaks() -> None:
-    """Single-line inputs cannot hold line breaks; the joined words must keep
-    their separating space."""
-    html = (
-        b'<html><head><meta property="og:site_name" content="Grace\nCommunity Church">'
-        b"</head></html>"
-    )
-    hints = extract_brand_hints(html)
-    assert hints.church_name == "Grace Community Church"
-
-
-def test_fetch_once_quotes_non_ascii_paths() -> None:
-    """Non-ASCII URL paths must be percent-encoded instead of crashing http.client."""
-    from georg.web.brand_discovery import validate_public_url
-
-    url = validate_public_url("https://example.org/café/données")
-    assert url == "https://example.org/café/données"  # validation keeps the Unicode form
-    from urllib.parse import quote
-
-    assert quote("/café/données", safe="/%:@!$&'()*+,;=-._~") == "/caf%C3%A9/donn%C3%A9es"
