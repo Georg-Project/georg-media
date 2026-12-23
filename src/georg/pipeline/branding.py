@@ -13,7 +13,7 @@ the main site, the images, or the LLM ever fails a rebuild.
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -35,7 +35,7 @@ from georg.db.repositories import ModuleConfigRepository
 from georg.pipeline.brand_discovery import (
     BrandSelector,
     Fetcher,
-    discover_brand,
+    discover_brand_full,
     fetch_brand_image,
     make_llm_selector,
 )
@@ -75,23 +75,23 @@ def _openai_chat_complete(
     """A prompt→text completion backed by the configured OpenAI-compatible endpoint
     (typically a local llama.cpp server)."""
     from georg.llm.chat import ChatClient
+    from georg.modules.processors.format.openai_chat import FormatterOptions
 
-    base_url = str(options.get("base_url") or "").strip()
-    model = str(options.get("model") or "").strip()
-    api_key = str(options.get("api_key") or "")
-    if not base_url or not model or not api_key:
-        raise ConfigError("chat formatter is missing base_url, model, or api_key")
+    try:
+        formatter_options = FormatterOptions.model_validate(options)
+    except Exception as exc:
+        raise ConfigError(f"chat formatter options are incomplete: {exc}") from exc
     client = ChatClient(
-        base_url=base_url,
-        api_key=resolve_with(api_key, resolver),
-        timeout_s=float(options.get("timeout_s") or 120.0),
+        base_url=formatter_options.base_url,
+        api_key=resolve_with(formatter_options.api_key, resolver),
+        timeout_s=formatter_options.timeout_s,
         attempts=1,
     )
 
     def complete(prompt: str) -> str:
         result = client.complete(
             [{"role": "user", "content": prompt}],
-            model=model,
+            model=formatter_options.model,
             temperature=0.0,
         )
         return result.content
@@ -174,7 +174,7 @@ def rediscover_static_archive_branding(
             selector = None
 
     try:
-        hints = discover_brand(church_url, fetcher=fetcher, selector=selector)
+        hints, candidates = discover_brand_full(church_url, fetcher=fetcher, selector=selector)
     except Exception as exc:
         log.info(
             "brand discovery: %s unreachable or unusable (%s); keeping stored branding",
@@ -191,16 +191,28 @@ def rediscover_static_archive_branding(
         updates["accent"] = hints.accent
     if hints.background:
         updates["background"] = hints.background
-    logo_ref = _discover_image_asset(
-        hints.logo_url, kind="logo", data_dir=config.data_dir, fetcher=fetcher
-    )
-    if logo_ref:
-        updates["logo_asset"] = logo_ref
-    favicon_ref = _discover_image_asset(
-        hints.favicon_url, kind="favicon", data_dir=config.data_dir, fetcher=fetcher
-    )
-    if favicon_ref:
-        updates["favicon_asset"] = favicon_ref
+
+    # The LLM/deterministic pick is only the first try: a candidate that fails to
+    # download or validate (an SVG header logo, an oversized PNG) must not block
+    # the remaining valid candidates.
+    for kind, key, picked, urls in (
+        ("logo", "logo_asset", hints.logo_url, candidates.logo_urls),
+        ("favicon", "favicon_asset", hints.favicon_url, candidates.favicon_urls),
+    ):
+        ordered = [u for u in dict.fromkeys([picked or "", *urls]) if u]
+        for image_url in ordered:
+            ref = _discover_image_asset(
+                image_url, kind=kind, data_dir=config.data_dir, fetcher=fetcher
+            )
+            if ref:
+                updates[key] = ref
+                break
+
+    # Never let discovered colors break the archive's contrast validation: a dark
+    # discovered background against the dark default text would make the options
+    # model reject the whole configuration and fail every later rebuild. Drop the
+    # fewest color updates needed to keep the merged configuration valid.
+    updates = _contrast_safe_updates(target_config.options, updates)
 
     if not updates:
         return target_config
@@ -236,3 +248,44 @@ def _persist_branding(
             save_module_version(session, mod.id, options=stored)
     except Exception as exc:
         log.warning("brand discovery: could not persist discovered branding: %s", exc)
+
+
+def _archive_options_valid(options: Mapping[str, Any]) -> bool:
+    """Whether the static archive options model accepts these options (including
+    its WCAG contrast rules)."""
+    from georg.modules.outputs.static_archive.options import StaticArchiveOptions
+
+    # Only model fields take part in validation: `logo_asset`/`favicon_asset`
+    # references are resolved to paths at construction time and are irrelevant
+    # to the contrast rules, and an `asset:` reference is not a valid path value.
+    try:
+        StaticArchiveOptions.model_validate(
+            {
+                k: v
+                for k, v in options.items()
+                if v is not None and k in StaticArchiveOptions.model_fields
+            }
+        )
+    except Exception:
+        return False
+    return True
+
+
+def _contrast_safe_updates(stored: Mapping[str, Any], updates: dict[str, Any]) -> dict[str, Any]:
+    """Drop the fewest discovered color updates needed for the merged options to
+    stay valid: both colors, then without the background, then without the accent,
+    then neither. Non-color updates are never dropped."""
+    if "accent" not in updates and "background" not in updates:
+        return updates
+    if _archive_options_valid({**stored, **updates}):
+        return updates
+    for drop in (("background",), ("accent",), ("accent", "background")):
+        reduced = {k: v for k, v in updates.items() if k not in drop}
+        if _archive_options_valid({**stored, **reduced}):
+            log.info(
+                "brand discovery: dropped discovered %s to keep archive contrast valid",
+                " and ".join(drop),
+            )
+            return reduced
+    log.info("brand discovery: discovered colors rejected; archive contrast validation fails")
+    return {k: v for k, v in updates.items() if k not in ("accent", "background")}
