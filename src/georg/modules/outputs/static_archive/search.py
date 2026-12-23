@@ -38,13 +38,51 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
     var base = button.getAttribute("data-base-label");
     if (base) button.setAttribute("aria-label", base);
   }
+  function setPlayingButton(button) {
+    if (!button) return;
+    if (!button.getAttribute("data-base-label")) {
+      button.setAttribute("data-base-label", button.getAttribute("aria-label") || "Play sermon");
+    }
+    currentButton = button;
+    button.classList.add("playing");
+    button.textContent = "Pause";
+    button.setAttribute(
+      "aria-label",
+      (button.getAttribute("data-base-label") || "Play sermon").replace(/^Play/, "Pause")
+    );
+  }
+  function syncPlayingButton() {
+    if (!sharedAudio || sharedAudio.paused) return;
+    var activeSrc = sharedAudio.getAttribute("src");
+    if (!activeSrc) return;
+    if (currentButton && document.contains(currentButton) &&
+        currentButton.getAttribute("data-audio-src") === activeSrc) {
+      setPlayingButton(currentButton);
+      return;
+    }
+    var buttons = document.querySelectorAll(".play-button[data-audio-src]");
+    for (var i = 0; i < buttons.length; i++) {
+      if (buttons[i].getAttribute("data-audio-src") === activeSrc) {
+        setPlayingButton(buttons[i]);
+        return;
+      }
+    }
+  }
   function player() {
     if (!sharedAudio) {
       sharedAudio = document.createElement("audio");
       sharedAudio.preload = "none";
       sharedAudio.addEventListener("ended", function () {
-        resetButton(currentButton);
-        currentButton = null;
+        if (sharedAudio.paused || sharedAudio.ended) {
+          resetButton(currentButton);
+          currentButton = null;
+        }
+      });
+      sharedAudio.addEventListener("pause", function () {
+        if (sharedAudio.paused) resetButton(currentButton);
+      });
+      sharedAudio.addEventListener("play", function () {
+        syncPlayingButton();
       });
     }
     return sharedAudio;
@@ -57,11 +95,14 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
     if (!button) return;
     event.preventDefault();
     var audio = player();
-    if (!button.getAttribute("data-base-label")) {
-      button.setAttribute("data-base-label", button.getAttribute("aria-label") || "Play sermon");
-    }
-    if (currentButton === button && !audio.paused) {
+    var src = button.getAttribute("data-audio-src");
+    var detachedActive = !currentButton || !document.contains(currentButton);
+    if (
+      !audio.paused &&
+      (currentButton === button || (detachedActive && audio.getAttribute("src") === src))
+    ) {
       audio.pause();
+      resetButton(currentButton);
       resetButton(button);
       currentButton = null;
       return;
@@ -70,15 +111,8 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
       audio.pause();
       resetButton(currentButton);
     }
-    var src = button.getAttribute("data-audio-src");
     if (audio.getAttribute("src") !== src) audio.setAttribute("src", src);
-    currentButton = button;
-    button.classList.add("playing");
-    button.textContent = "Pause";
-    button.setAttribute(
-      "aria-label",
-      (button.getAttribute("data-base-label") || "Play sermon").replace(/^Play/, "Pause")
-    );
+    setPlayingButton(button);
     var played = audio.play();
     if (played && played.catch) played.catch(function () {
       resetButton(button);
@@ -294,12 +328,17 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
       '</div></div></li>';
   }
   var timer = null;
+  var searchSeq = 0;
   function runSearch() {
+    var seq = ++searchSeq;
     var query = terms(input.value);
-    results.innerHTML = "";
-    if (!query.length) return;
+    if (!query.length) {
+      results.innerHTML = "";
+      return;
+    }
     var scriptureQuery = parseReferences(input.value);
     Promise.all([manifest(), catalog()]).then(function (both) {
+      if (seq !== searchSeq) return;
       var index = both[0], cat = both[1];
       if (!index || !cat) return;
       var docs = cat.sermons || [];
@@ -318,6 +357,7 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
       return Promise.all(Object.keys(chunkKeys).map(function (k) {
         return fetchJson(root + k);
       })).then(function (chunks) {
+        if (seq !== searchSeq) return;
         var missing = false;
         var common = null;
         query.forEach(function (t) {
@@ -347,6 +387,7 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
         results.innerHTML = rows.map(function (id) {
           return docs[id] ? renderEntry(docs[id]) : "";
         }).join("");
+        syncPlayingButton();
       });
     });
   }
