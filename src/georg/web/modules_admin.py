@@ -465,7 +465,14 @@ def register_module_routes(
                 error=str(exc),
             )
         apply_database_settings()
-        flash(request, f"Added {kind} {name} (v1).")
+        suffix = ""
+        if kind == "output" and module_type == "static_archive":
+            # A new archive starts on neutral placeholder branding: queue a rebuild
+            # right away so automatic brand discovery from `church_url` replaces it
+            # before sermons accumulate placeholder-branded pages.
+            if _enqueue_rebuild(queue, name) is not None:
+                suffix = " Archive rebuild queued."
+        flash(request, f"Added {kind} {name} (v1).{suffix}")
         if request.headers.get("hx-request"):
             return Response(status_code=200, headers={"HX-Redirect": "/admin/inputs-outputs"})
         return redirect("/admin/inputs-outputs")
