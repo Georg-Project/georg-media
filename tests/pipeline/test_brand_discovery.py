@@ -270,6 +270,21 @@ def test_srcset_web_variant_precedes_oversized_master_logo() -> None:
     assert "https://www.example.org/assets/logo-2400.png" in candidates.logo_urls
 
 
+def test_supported_src_format_keeps_wordmark_group_before_square_png() -> None:
+    html = b"""<html><body>
+    <header>
+      <img src="/assets/wordmark.png" srcset="/assets/wordmark.jpg 640w" alt="logo">
+      <img src="/assets/square.png" alt="logo">
+    </header>
+    </body></html>"""
+    candidates = extract_brand_candidates(html, base_url="https://www.example.org/")
+    assert candidates.logo_urls[:3] == (
+        "https://www.example.org/assets/wordmark.jpg",
+        "https://www.example.org/assets/wordmark.png",
+        "https://www.example.org/assets/square.png",
+    )
+
+
 def test_srcset_url_may_contain_comma() -> None:
     html = b"""<html><body>
     <header><img src="/assets/logo-master.png"

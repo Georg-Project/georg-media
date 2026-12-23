@@ -540,8 +540,7 @@ def _logo_candidates(html: str, base_url: str) -> list[LogoInfo]:
             ordered.append((src_url, None))
         ordered.extend((url, width) for width, url in oversized)
 
-        first_url = ordered[0][0]
-        group_rank = -score * 100 + _raster_preference(first_url)
+        group_rank = -score * 100 + min(_raster_preference(url) for url, _width in ordered)
         emitted: set[str] = set()
         order = 0
         for url, srcset_width in ordered:
