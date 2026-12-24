@@ -94,7 +94,9 @@ Add it under **Admin → Inputs & Outputs → Add output → Static sermon archi
   size, and self-hostable WOFF2 files. Fetches are restricted to public http(s) hosts;
   images and fonts are structurally validated and stored content-addressed, and the
   archive publishes fonts itself rather than referencing a third-party font CDN.
-  Discovered values persist as the fallback for later main-site outages. Text colors
+  When a local LLM is configured, it judges only bounded normalized evidence and
+  exact extracted candidates, never the raw page or invented URLs. Discovered values
+  persist as the fallback for later main-site outages. Text colors
   are checked for WCAG contrast; impossible combinations are rejected and borderline
   ones produce a warning. SVG logos are not supported because SVG can carry active
   content. Curated system-font stacks remain the fallback when typography cannot be

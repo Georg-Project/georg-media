@@ -45,6 +45,7 @@ from georg.pipeline.brand_discovery import (
 )
 
 log = logging.getLogger(__name__)
+MAX_DISCOVERY_ASSET_ATTEMPTS = 3
 
 
 def _llama_cpp_complete(options: dict[str, Any]) -> Callable[[str], str]:
@@ -286,12 +287,29 @@ def rediscover_static_archive_branding(
                 updates[key] = ref
                 break
 
-    for key, picked, urls in (
-        ("body_woff2_asset", hints.body_woff2_url, candidates.body_woff2_urls),
-        ("heading_woff2_asset", hints.heading_woff2_url, candidates.heading_woff2_urls),
+    for key, picked, urls, pairs, family in (
+        (
+            "body_woff2_asset",
+            hints.body_woff2_url,
+            candidates.body_woff2_urls,
+            candidates.body_woff2_family_urls,
+            hints.body_font_family,
+        ),
+        (
+            "heading_woff2_asset",
+            hints.heading_woff2_url,
+            candidates.heading_woff2_urls,
+            candidates.heading_woff2_family_urls,
+            hints.heading_font_family,
+        ),
     ):
-        ordered = [u for u in dict.fromkeys([picked or "", *urls]) if u]
-        for font_url in ordered:
+        family_urls = [url for url_family, url in pairs if url_family == family]
+        # The family association is security-critical: a file discovered for one
+        # family must never be emitted under another family's name. Older synthetic
+        # candidates without pair metadata retain the prior ordered-list behavior.
+        fallback_urls = family_urls if pairs else list(urls)
+        ordered = [u for u in dict.fromkeys([picked or "", *fallback_urls]) if u]
+        for font_url in ordered[:MAX_DISCOVERY_ASSET_ATTEMPTS]:
             ref = _discover_font_asset(font_url, data_dir=config.data_dir, fetcher=fetcher)
             if ref:
                 updates[key] = ref
@@ -306,7 +324,12 @@ def rediscover_static_archive_branding(
         ("body_woff2_asset", "body_font_family", hints.body_font_family),
         ("heading_woff2_asset", "heading_font_family", hints.heading_font_family),
     ):
-        if family and family != target_config.options.get(family_key) and asset_key not in updates:
+        if (
+            family
+            and family != target_config.options.get(family_key)
+            and asset_key not in updates
+            and target_config.options.get(asset_key)
+        ):
             updates[asset_key] = None
 
     # Never let discovered colors break the archive's contrast validation: a dark

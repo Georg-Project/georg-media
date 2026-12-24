@@ -274,11 +274,14 @@ the church name (archive title is always `<church name> Sermons`), accent and
 readable text-background colors, logo, standard favicon, apple touch icon,
 body/heading font families, body font size, and self-hostable WOFF2 font files.
 Extraction is deterministic candidate gathering from the HTML and up to two
-external stylesheets; Georg's configured
-local LLM then picks among exactly those candidates, and any pick that is not
-an exact extracted candidate is rejected — a hallucinated color or URL can never
-reach the archive. When no LLM is available or it fails, deterministic rules
-choose instead. Discovered logo/favicon bytes are downloaded through the same
+external stylesheets. Georg's configured local LLM does not receive the raw
+site: it receives only bounded normalized evidence (for example readable
+color/font-size frequencies, inline heading font observations, and font-file
+associations) plus the exact extracted candidates. It may judge frequency and
+emphasis, but any pick that is not an exact extracted candidate is rejected — a
+hallucinated color or URL can never reach the archive. When no LLM is available
+or it fails, deterministic rules choose instead. Discovered logo/favicon bytes
+are downloaded through the same
 SSRF-validated path and must pass the same structural validation and byte limits
 as a manual upload before being stored content-addressed. Discovered WOFF2
 bytes use the same SSRF-validated fetch path, are checked for the WOFF2 magic
@@ -339,9 +342,10 @@ Because the values live in a generated static CSS file, the HTML needs no inline
 
 Automatic background discovery resolves simple `var(--token, fallback)`
 references before reading stylesheet and inline `background`/`background-color`
-declarations. Readable light colors are ranked first by how often content rules
-use them; on ties, a warm or tinted paper color outranks pure white, while dark
-hero colors are only fallback candidates. The LLM receives the same grounded
+declarations. Custom property definitions such as `--button-background` are not
+themselves counted as painted content backgrounds. Readable light colors are
+ranked first by how often content rules use them; on ties, a warm or tinted paper
+color outranks pure white, while dark hero colors are only fallback candidates. The LLM receives the same grounded
 ordered candidates and is instructed to choose the paper background used for
 most written content. When the selected background is non-white and `surface`
 is still the archive default, the generated stylesheet derives the surface by
@@ -350,24 +354,31 @@ is never rewritten.
 
 #### Fonts
 
-Font selection is normally discovered from the main site's CSS, but never as
-arbitrary font CSS. Family names are constrained to plain alphanumeric font
-names, the body size is clamped to a readable pixel range, and the archive falls
-back to curated high-quality system stacks whenever discovery is incomplete:
+Font selection is normally discovered from the main site's CSS and inline
+heading/paragraph styles, but never as arbitrary font CSS. Family names are
+constrained to plain alphanumeric font names. Readable body sizes (14–22 px)
+are ranked by frequency across ordinary body/paragraph declarations and inline
+paragraph styles; clamped out-of-range reset/display sizes never outrank a
+frequent readable size. The archive falls back to curated high-quality system
+stacks whenever discovery is incomplete:
 
 - **System serif:** a traditional reading-oriented stack;
 - **System sans:** a clean modern stack;
 - **Classic pairing:** serif headings with sans navigation/metadata, still using local system fonts.
 
-When the main site declares matching WOFF2 files in `@font-face`, Georg
-downloads the regular Latin variant preferentially through the SSRF-safe
+When the main site declares matching upright WOFF2 files in `@font-face`, Georg
+resolves stylesheet-relative font URLs against the stylesheet (not the HTML
+page), downloads the regular Latin variant preferentially through the SSRF-safe
 brand-discovery path, validates the WOFF2 magic bytes and size, stores it
 content-addressed as a configuration asset, and publishes it immutable under
-`assets/branding/font-<sha256>.woff2`. The generated stylesheet emits only
-relative same-origin `@font-face` URLs. A stored WOFF2 is associated with the
-family it was discovered for: if a later main-site design changes that family
-and no replacement WOFF2 can be fetched, the stale file association is cleared
-rather than serving the old bytes under the new name. Copying rather than merely
+`assets/branding/font-<sha256>.woff2`. Italic or oblique faces are not registered
+as regular archive text. The generated stylesheet emits only relative same-origin
+`@font-face` URLs. A stored WOFF2 is associated with the family it was discovered
+for: discovery never substitutes bytes downloaded for a different family, a
+bounded number of unavailable candidates is tried per rebuild, and if a later
+main-site design changes that family without a replacement WOFF2, the stale file
+association is cleared rather than serving the old bytes under the new name.
+Copying rather than merely
 referencing a font makes redistribution rights an operator responsibility: the
 church must confirm that its font licenses permit self-hosting those public files
 in the archive. Third-party font CDNs such as Google Fonts are never referenced
