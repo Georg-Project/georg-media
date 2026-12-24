@@ -711,6 +711,37 @@ def test_css_variable_expansion_is_bounded() -> None:
     assert "#f3ecdf" not in _resolve_css_vars("var(--x11)", props)
 
 
+def test_font_face_matching_uses_css_case_insensitive_family_semantics() -> None:
+    html = b"""<style>
+    @font-face{font-family:'body serif';src:url('/body.woff2') format('woff2')}
+    body{font-family:'Body Serif';font-size:16px}
+    </style>"""
+    candidates = extract_brand_candidates(html, base_url="https://www.example.org/")
+    assert candidates.body_font_families == ("Body Serif",)
+    assert candidates.body_woff2_family_urls == (
+        ("Body Serif", "https://www.example.org/body.woff2"),
+    )
+
+
+def test_navigation_and_footer_sizes_do_not_outrank_paragraph_sizes() -> None:
+    html = b"""<style>
+    body nav{font-size:14px}
+    body footer{font-size:14px}
+    body nav p{font-size:14px}
+    p{font-size:17px}
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_sizes_px == (17,)
+
+
+def test_inline_font_shorthand_supplies_heading_family_and_body_size() -> None:
+    html = b"""<h1 style="font:700 30px/1.2 &quot;Display Serif&quot;,serif">Sermon</h1>
+    <p style="font:400 16px/1.6 serif">Readable sermon text</p>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.heading_font_families[0] == "Display Serif"
+    assert candidates.body_font_sizes_px[0] == 16
+
+
 def test_llm_receives_normalized_evidence_not_raw_page() -> None:
     html = b"""<style>
     article{background:#f3ecdf}

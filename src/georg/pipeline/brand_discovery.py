@@ -870,14 +870,14 @@ def _rule_fonts(
             if any(
                 re.search(rf"(?:^|\s){re.escape(name)}(?:\s|$|[:.#\[])", part)
                 for name in ("h1", "h2")
-            ):
+            ) or re.search(r"(?:^|[\s>+~])(?:nav|footer|header)(?=$|[\s>+~:.#\[])", part):
                 continue
             part_rank: int | None
             if ".framer-text" in part:
                 part_rank = 0
             elif re.search(r"(?:^|\s)p(?:\s|$|[:.#\[])", part):
                 part_rank = 1
-            elif re.search(r"(?:^|\s)body(?:\s|$|[:.#\[])", part):
+            elif re.fullmatch(r"body(?:[.:#\[][^\s]+)*", part):
                 part_rank = 2
             else:
                 part_rank = None
@@ -1010,12 +1010,16 @@ def _inline_heading_font_families(html: str, props: Mapping[str, str]) -> list[s
         r"(?<![A-Za-z0-9_-])font-family)\s*:\s*([^;]+)",
         re.IGNORECASE,
     )
+    shorthand_re = re.compile(r"(?<![A-Za-z0-9_-])font\s*:\s*([^;]+)", re.IGNORECASE)
     for match in re.finditer(r"<h[12]\b[^>]*>", html, re.IGNORECASE | re.DOTALL):
         style = _attr(match.group(0), "style")
         if not style:
             continue
         for declaration in declaration_re.finditer(style):
             families.extend(_font_family_names(declaration.group(1), props))
+        for declaration in shorthand_re.finditer(style):
+            shorthand_families, _size, _readable = _font_shorthand(declaration.group(1), props)
+            families.extend(shorthand_families)
     return families
 
 
@@ -1026,6 +1030,7 @@ def _inline_paragraph_font_sizes(html: str, props: Mapping[str, str]) -> list[in
         r"(?:--framer-font-size|--font-body-size|(?<![A-Za-z0-9_-])font-size)\s*:\s*([^;]+)",
         re.IGNORECASE,
     )
+    shorthand_re = re.compile(r"(?<![A-Za-z0-9_-])font\s*:\s*([^;]+)", re.IGNORECASE)
     for match in re.finditer(r"<p\b[^>]*>", html, re.IGNORECASE | re.DOTALL):
         style = _attr(match.group(0), "style")
         if not style:
@@ -1034,7 +1039,23 @@ def _inline_paragraph_font_sizes(html: str, props: Mapping[str, str]) -> list[in
             number = _font_size_number(declaration.group(1), props)
             if number is not None and 14 <= number <= 22:
                 sizes.append(number)
+        for declaration in shorthand_re.finditer(style):
+            _families, size, readable = _font_shorthand(declaration.group(1), props)
+            if size is not None and readable:
+                sizes.append(size)
     return sizes
+
+
+def _dedup_font_families(families: list[str]) -> tuple[str, ...]:
+    """Font families deduplicated with CSS's case-insensitive matching semantics."""
+    seen: set[str] = set()
+    output: list[str] = []
+    for family in families:
+        key = family.casefold()
+        if key not in seen:
+            seen.add(key)
+            output.append(family)
+    return tuple(output)
 
 
 def _typography_candidates(
@@ -1091,24 +1112,31 @@ def _typography_candidates(
     body_sizes = [*readable_sizes, *clamped_sizes]
 
     font_faces = _font_face_sources(css, base_url, props)
+    font_face_urls: dict[str, list[str]] = {}
+    for face_family, urls in font_faces.items():
+        key = face_family.casefold()
+        font_face_urls.setdefault(key, [])
+        for url in urls:
+            if url not in font_face_urls[key]:
+                font_face_urls[key].append(url)
     # Non-placeholder @font-face families are discoverable fallback names even
     # when a rule does not explicitly apply them yet.
-    heading_names = set(heading_families)
+    heading_names = {family.casefold() for family in heading_families}
     face_families = [
         family
         for family in font_faces
-        if "placeholder" not in family.lower() and family not in heading_names
+        if "placeholder" not in family.lower() and family.casefold() not in heading_names
     ]
     body_families.extend(face_families)
 
-    body_family_tuple = _dedup(body_families)
-    heading_family_tuple = _dedup(heading_families)
+    body_family_tuple = _dedup_font_families(body_families)
+    heading_family_tuple = _dedup_font_families(heading_families)
     body_pairs: list[tuple[str, str]] = []
     for family in body_family_tuple:
-        body_pairs.extend((family, url) for url in font_faces.get(family, ()))
+        body_pairs.extend((family, url) for url in font_face_urls.get(family.casefold(), ()))
     heading_pairs: list[tuple[str, str]] = []
     for family in heading_family_tuple:
-        heading_pairs.extend((family, url) for url in font_faces.get(family, ()))
+        heading_pairs.extend((family, url) for url in font_face_urls.get(family.casefold(), ()))
     body_urls = [url for _family, url in body_pairs]
     heading_urls = [url for _family, url in heading_pairs]
     return (
