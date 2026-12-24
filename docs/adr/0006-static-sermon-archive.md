@@ -360,7 +360,8 @@ are ranked by frequency across ordinary body/paragraph declarations and inline
 paragraph styles; clamped out-of-range reset/display sizes never outrank a
 frequent readable size. Header, navigation, and footer chrome selectors are not
 body-text evidence, and WOFF2 matching follows CSS's case-insensitive font-family
-semantics. The archive falls back to curated high-quality system stacks whenever
+semantics. Conditional at-rule bodies are ignored rather than guessing which
+viewport or feature context applies. The archive falls back to curated high-quality system stacks whenever
 discovery is incomplete:
 
 - **System serif:** a traditional reading-oriented stack;
