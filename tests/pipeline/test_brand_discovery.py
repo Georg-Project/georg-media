@@ -846,6 +846,24 @@ def test_escaped_apostrophe_in_selector_does_not_hide_rule() -> None:
     assert candidates.body_font_sizes_px == (17,)
 
 
+def test_escaped_child_selector_after_header_is_chrome() -> None:
+    html = b"""<style>
+    header \\p{font-size:14px}
+    p{font-size:17px}
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_sizes_px == (17,)
+
+
+def test_attribute_compound_after_header_preserves_descendant_context() -> None:
+    html = b"""<style>
+    header [data-x] p{font-size:14px}
+    p{font-size:17px}
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_sizes_px == (17,)
+
+
 def test_qualified_body_selector_supplies_typography() -> None:
     html = b"""<style>
     html > body{font-family:'Body Serif';font-size:18px}

@@ -874,9 +874,16 @@ def _selector_sequence(selector: str) -> tuple[list[str], list[str]]:
             current.clear()
             awaiting_combinator = True
 
+    def append_compound_char(char: str) -> None:
+        nonlocal awaiting_combinator
+        if awaiting_combinator:
+            combinators.append(" ")
+            awaiting_combinator = False
+        current.append(char)
+
     for char in selector.strip():
         if quote is not None:
-            current.append(char)
+            append_compound_char(char)
             if escaped:
                 escaped = False
             elif char == "\\":
@@ -886,34 +893,34 @@ def _selector_sequence(selector: str) -> tuple[list[str], list[str]]:
             continue
         if escaped:
             escaped = False
-            current.append(char)
+            append_compound_char(char)
             continue
         if char == "\\":
             escaped = True
-            current.append(char)
+            append_compound_char(char)
             continue
         if char in "\"'":
             quote = char
-            current.append(char)
+            append_compound_char(char)
             continue
         if char == "[":
             square_depth += 1
-            current.append(char)
+            append_compound_char(char)
             continue
         if char == "]" and square_depth:
             square_depth -= 1
-            current.append(char)
+            append_compound_char(char)
             continue
         if char == "(":
             paren_depth += 1
-            current.append(char)
+            append_compound_char(char)
             continue
         if char == ")" and paren_depth:
             paren_depth -= 1
-            current.append(char)
+            append_compound_char(char)
             continue
         if square_depth or paren_depth:
-            current.append(char)
+            append_compound_char(char)
             continue
         if char in ">+~":
             flush_compound()
@@ -922,10 +929,7 @@ def _selector_sequence(selector: str) -> tuple[list[str], list[str]]:
         elif char.isspace():
             flush_compound()
         else:
-            if awaiting_combinator:
-                combinators.append(" ")
-                awaiting_combinator = False
-            current.append(char)
+            append_compound_char(char)
     flush_compound()
     return compounds, combinators
 
@@ -976,7 +980,9 @@ def _selector_in_context(selector: str, names: tuple[str, ...]) -> bool:
     for index in range(len(compounds) - 1, -1, -1):
         if not _compound_has_tag(compounds[index], names):
             continue
-        if index == len(compounds) - 1 or combinators[index] not in "+~":
+        if index == len(compounds) - 1:
+            return True
+        if index >= len(combinators) or combinators[index] not in "+~":
             return True
     return False
 
