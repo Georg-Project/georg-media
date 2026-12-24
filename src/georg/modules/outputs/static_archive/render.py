@@ -1244,11 +1244,9 @@ def feed_xml(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> byt
             author = f"<itunes:author>{xml_escape(str(meta['preacher']))}</itunes:author>"
         duration = ""
         if audio.get("duration_ms"):
-            seconds = audio["duration_ms"] // 1000
-            duration = (
-                f"<itunes:duration>{seconds // 3600}:{(seconds % 3600) // 60:02d}:"
-                f"{seconds % 60:02d}</itunes:duration>"
-            )
+            seconds = round(audio["duration_ms"] / 1000)
+            if seconds > 0:
+                duration = f"<itunes:duration>{seconds}</itunes:duration>"
         items.append(
             "<item>"
             f"<title>{item_title}</title>"
@@ -1267,6 +1265,11 @@ def feed_xml(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> byt
         new_feed_url = (
             f"<itunes:new-feed-url>{xml_escape(options.base)}/feed.xml</itunes:new-feed-url>\n"
         )
+    keywords = ""
+    if options.feed_keywords and options.feed_keywords.strip():
+        keywords = (
+            f"<itunes:keywords>{xml_escape(options.feed_keywords.strip())}</itunes:keywords>\n"
+        )
     xml = (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" '
@@ -1281,6 +1284,7 @@ def feed_xml(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> byt
         f"<itunes:explicit>{explicit}</itunes:explicit>\n"
         f"{artwork}"
         f"{category}"
+        f"{keywords}"
         f"{new_feed_url}"
         f"{owner}" + "\n".join(items) + "\n</channel>\n</rss>\n"
     )
