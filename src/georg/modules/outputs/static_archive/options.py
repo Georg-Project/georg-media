@@ -104,6 +104,7 @@ class StaticArchiveOptions(BaseModel):
     feed_artwork_url: str | None = None
     feed_category: str = "Religion & Spirituality"
     feed_subcategory: str | None = None
+    feed_keywords: str | None = None
     feed_explicit: bool = False
     feed_owner_name: str | None = None
     feed_owner_email: str | None = None

@@ -94,6 +94,7 @@ def make_output(
     invalidator: FakeInvalidator | None = None,
     name: str = "archive",
     http_get: Any = None,
+    duration_prober: Any = None,
     **options: Any,
 ) -> StaticArchiveOutput:
     opts = {
@@ -117,7 +118,12 @@ def make_output(
         name=name, type="static_archive", options=opts, renditions=("sermon",), transcript=True
     )
     return StaticArchiveOutput(
-        config, store=store, invalidator=invalidator, clock=fixed_clock, http_get=http_get
+        config,
+        store=store,
+        invalidator=invalidator,
+        clock=fixed_clock,
+        http_get=http_get,
+        duration_prober=duration_prober,
     )
 
 
@@ -1597,9 +1603,7 @@ def test_import_external_sermon(tmp_path: Path) -> None:
         '<enclosure url="https://podcast-files.example.org/audio/2015-03-01-sermon.mp3" '
         'length="24117248" type="audio/mpeg"/>' in feed
     )
-    seconds = 1_830_000 // 1000
-    expected_duration = f"{seconds // 3600}:{(seconds % 3600) // 60:02d}:{seconds % 60:02d}"
-    assert f"<itunes:duration>{expected_duration}</itunes:duration>" in feed
+    assert "<itunes:duration>1830</itunes:duration>" in feed
 
     catalog = json.loads(store.objects["catalog.json"])
     assert catalog["sermons"][0]["audio_url"] == (
@@ -3300,6 +3304,7 @@ def test_feed_xml_includes_itunes_artwork_category_author_and_new_feed_url() -> 
         feed_artwork_url="https://sermons.example.org/assets/podcast-artwork.jpg",
         feed_owner_name="Example Church, Austin, TX",
         feed_owner_email="podcast@example.org",
+        feed_keywords="lutheran, christian, sermons",
         feed_migration_mode=True,
     )
     raw = render.feed_xml(options, []).decode()
@@ -3312,6 +3317,7 @@ def test_feed_xml_includes_itunes_artwork_category_author_and_new_feed_url() -> 
         '<itunes:category text="Religion &amp; Spirituality">'
         '<itunes:category text="Christianity"/></itunes:category>'
     ) in raw
+    assert "<itunes:keywords>lutheran, christian, sermons</itunes:keywords>" in raw
     assert (
         "<itunes:owner><itunes:name>Example Church, Austin, TX</itunes:name>"
         "<itunes:email>podcast@example.org</itunes:email></itunes:owner>"
@@ -3345,3 +3351,57 @@ def test_feed_xml_custom_category_does_not_inherit_christianity_subcategory() ->
     raw = render.feed_xml(options, []).decode()
     assert '<itunes:category text="Education"/>' in raw
     assert "Christianity" not in raw
+
+
+def test_rebuild_backfills_missing_audio_durations_once_and_emits_integer_seconds() -> None:
+    store = FakeS3()
+    probed: list[tuple[bytes, str]] = []
+
+    def fake_prober(data: bytes, suffix: str) -> int | None:
+        probed.append((data, suffix))
+        return 1_065_400
+
+    output = make_output(store, duration_prober=fake_prober)
+    output.import_external_sermons(
+        [
+            import_item(
+                legacy_id="legacy-1",
+                url="https://sermons.example.org/audio/legacy-1.mp3",
+                key="audio/legacy-1.mp3",
+                duration_ms=None,
+            ),
+            import_item(
+                legacy_id="legacy-known",
+                url="https://sermons.example.org/audio/legacy-known.mp3",
+                key="audio/legacy-known.mp3",
+                duration_ms=900_000,
+            ),
+            import_item(
+                legacy_id="legacy-missing",
+                url="https://sermons.example.org/audio/legacy-missing.mp3",
+                key="audio/legacy-missing.mp3",
+                duration_ms=None,
+            ),
+        ]
+    )
+    assert probed == []
+
+    store.objects["audio/legacy-1.mp3"] = b"fake-mp3-bytes-1"
+    store.objects["audio/legacy-missing.mp3"] = b""  # empty/unprobeable
+
+    output.rebuild()
+    assert probed == [(b"fake-mp3-bytes-1", ".mp3")]
+
+    feed = store.objects["feed.xml"].decode()
+    assert "<itunes:duration>1065</itunes:duration>" in feed
+    assert "<itunes:duration>900</itunes:duration>" in feed
+
+    states = {s["legacy_id"]: s for s in state_objects(store)}
+    assert states["legacy-1"]["audio"]["duration_ms"] == 1_065_400
+    assert states["legacy-known"]["audio"]["duration_ms"] == 900_000
+    assert states["legacy-missing"]["audio"]["duration_ms"] is None
+
+    # Second rebuild does not re-probe the already-persisted duration.
+    probed.clear()
+    output.rebuild()
+    assert probed == []
