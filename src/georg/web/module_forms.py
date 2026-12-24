@@ -61,7 +61,19 @@ UI_CREATABLE_OUTPUT_TYPES: Final[tuple[str, ...]] = (
 # stores logical `asset:<sha256>:<ext>` references (`logo_asset`); core resolves them
 # into these path options when constructing the output (ADR 0006 §7).
 HIDDEN_FIELDS: Final[dict[str, frozenset[str]]] = {
-    "static_archive": frozenset({"logo_path", "favicon_path", "allow_insecure_base_url"}),
+    "static_archive": frozenset(
+        {
+            "logo_path",
+            "favicon_path",
+            "apple_touch_icon_path",
+            "body_woff2_path",
+            "heading_woff2_path",
+            "body_font_family",
+            "heading_font_family",
+            "body_font_size_px",
+            "allow_insecure_base_url",
+        }
+    ),
 }
 
 
@@ -646,4 +658,15 @@ def apply_asset_uploads(
             continue
         if key in existing_options:
             options[key] = existing_options[key]
+    # Discovery-managed assets (apple touch icons and self-hosted fonts) are not
+    # manual upload fields, but an unrelated admin edit must not silently drop
+    # their last-known persisted references.
+    discovery_managed_assets = {
+        "apple_touch_icon_asset",
+        "body_woff2_asset",
+        "heading_woff2_asset",
+    }
+    for key, value in existing_options.items():
+        if key in discovery_managed_assets and key not in options:
+            options[key] = value
     return None

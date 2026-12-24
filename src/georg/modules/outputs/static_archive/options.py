@@ -12,6 +12,7 @@ from georg.core.errors import ConfigError
 
 FONT_PRESETS = frozenset({"system_serif", "system_sans", "classic_pairing"})
 HEX_COLOR = re.compile(r"^#[0-9a-fA-F]{6}$")
+FONT_NAME = re.compile(r"^[A-Za-z0-9 \-]{1,60}$")
 
 
 def check_hex_color(value: str, field: str) -> str:
@@ -91,6 +92,18 @@ class StaticArchiveOptions(BaseModel):
     """Resolved local path of the validated logo asset (PNG or WebP)."""
     favicon_path: str | None = None
     """Resolved local path of the validated favicon asset (PNG or ICO)."""
+    apple_touch_icon_path: str | None = None
+    """Resolved local path of the validated apple touch icon asset (PNG or ICO)."""
+    body_woff2_path: str | None = None
+    """Resolved local path of the validated self-hosted body WOFF2 font."""
+    heading_woff2_path: str | None = None
+    """Resolved local path of the validated self-hosted heading WOFF2 font."""
+    body_font_family: str | None = None
+    """Discovered main-site body font family, sanitized to a plain font name."""
+    heading_font_family: str | None = None
+    """Discovered main-site heading font family, sanitized to a plain font name."""
+    body_font_size_px: int | None = Field(default=None, ge=14, le=22)
+    """Discovered main-site body text size in pixels, clamped to readable bounds."""
     accent: str
     background: str = "#ffffff"
     surface: str = "#f6f3ed"
@@ -157,6 +170,15 @@ class StaticArchiveOptions(BaseModel):
     @classmethod
     def _color(cls, value: str, info: object) -> str:
         return check_hex_color(value, getattr(info, "field_name", "color"))
+
+    @field_validator("body_font_family", "heading_font_family")
+    @classmethod
+    def _font_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not FONT_NAME.fullmatch(value):
+            raise ValueError("font family must be a plain sanitized font name")
+        return value
 
     @model_validator(mode="before")
     @classmethod
@@ -246,6 +268,24 @@ class StaticArchiveOptions(BaseModel):
         if self.favicon_path is None:
             return None
         path = Path(self.favicon_path)
+        return path.read_bytes() if path.is_file() else None
+
+    def apple_touch_icon_bytes(self) -> bytes | None:
+        if self.apple_touch_icon_path is None:
+            return None
+        path = Path(self.apple_touch_icon_path)
+        return path.read_bytes() if path.is_file() else None
+
+    def body_woff2_bytes(self) -> bytes | None:
+        if self.body_woff2_path is None:
+            return None
+        path = Path(self.body_woff2_path)
+        return path.read_bytes() if path.is_file() else None
+
+    def heading_woff2_bytes(self) -> bytes | None:
+        if self.heading_woff2_path is None:
+            return None
+        path = Path(self.heading_woff2_path)
         return path.read_bytes() if path.is_file() else None
 
 

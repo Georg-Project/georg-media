@@ -262,6 +262,45 @@ def test_upload_replace_and_clear_logo(env: tuple[TestClient, Engine, GeorgConfi
     assert "logo_asset" not in ver.options
 
 
+def test_discovery_managed_branding_survives_unrelated_admin_edit(
+    env: tuple[TestClient, Engine, GeorgConfig],
+) -> None:
+    client, engine, _cfg = env
+    _login(client, "root")
+    _create_archive(client)
+    mod = _module(engine)
+    discovered = {
+        "apple_touch_icon_asset": "asset:" + "a" * 64 + ":png",
+        "body_woff2_asset": "asset:" + "b" * 64 + ":woff2",
+        "heading_woff2_asset": "asset:" + "c" * 64 + ":woff2",
+        "body_font_family": "Source Serif 4",
+        "heading_font_family": "Inter Display",
+        "body_font_size_px": 17,
+    }
+    with session_factory(engine).begin() as s:
+        repo = ModuleConfigRepository(s)
+        ver = repo.current_version(mod.id)
+        repo.add_version(
+            mod.id,
+            options={**ver.options, **discovered},
+            renditions=ver.renditions,
+            transcript=ver.transcript,
+        )
+
+    page = client.get(f"/admin/inputs-outputs/{mod.id}/edit")
+    token = _csrf(page.text)
+    resp = client.post(
+        f"/admin/inputs-outputs/{mod.id}/edit",
+        data=_archive_form(token),
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303, resp.text[:2000]
+    with session_factory(engine)() as s:
+        ver = ModuleConfigRepository(s).current_version(mod.id)
+    for key, value in discovered.items():
+        assert ver.options[key] == value
+
+
 def test_svg_and_malformed_uploads_rejected(env: tuple[TestClient, Engine, GeorgConfig]) -> None:
     client, engine, _ = env
     _login(client, "root")

@@ -35,6 +35,37 @@ FONT_STACKS = {
         "ui": _SANS,
     },
 }
+DEFAULT_SURFACE = "#f6f3ed"
+
+
+def effective_surface(options: StaticArchiveOptions) -> str:
+    """Surface color harmonized with a discovered warm paper background.
+
+    The neutral archive default predates automatic paper-background discovery.
+    When it is still unchanged and the discovered reading background is tinted,
+    derive a nearly imperceptible tint from that paper color instead of putting
+    cool gray cards on warm paper. Explicit surface overrides are never altered.
+    """
+    if options.background != "#ffffff" and options.surface == DEFAULT_SURFACE:
+        return _mix(options.background, options.text, 0.05)
+    return options.surface
+
+
+def _font_stack(discovered: str | None, fallback: str) -> str:
+    return f"'{discovered}', {fallback}" if discovered else fallback
+
+
+def _font_face(family: str, url: str) -> list[str]:
+    return [
+        "@font-face {",
+        f"  font-family: '{family}';",
+        f'  src: url("{url}") format("woff2");',
+        "  font-weight: 400;",
+        "  font-style: normal;",
+        "  font-display: swap;",
+        "}",
+        "",
+    ]
 
 
 def _mix(hex_color: str, other: str, amount: float) -> str:
@@ -229,24 +260,49 @@ def _dark_header_background(accent: str) -> str:
     return "#1b2430"
 
 
-def theme_css(options: StaticArchiveOptions, *, logo_on_dark: bool = False) -> str:
+def theme_css(
+    options: StaticArchiveOptions,
+    *,
+    logo_on_dark: bool = False,
+    body_woff2_url: str | None = None,
+    heading_woff2_url: str | None = None,
+) -> str:
     """The complete generated stylesheet; deterministic for fixed options."""
-    fonts = FONT_STACKS[options.font_preset]
+    preset_fonts = FONT_STACKS[options.font_preset]
+    fonts = {
+        "body": _font_stack(options.body_font_family, preset_fonts["body"]),
+        "heading": _font_stack(options.heading_font_family, preset_fonts["heading"]),
+        "ui": preset_fonts["ui"],
+    }
+    surface = effective_surface(options)
     hover = _mix(options.accent, options.text, 0.25)
-    border = _mix(options.surface, options.text, 0.18)
+    border = _mix(surface, options.text, 0.18)
     focus = options.accent
-    dark_header = logo_on_dark and relative_luminance(options.surface) > 0.4
+    dark_header = logo_on_dark and relative_luminance(surface) > 0.4
     header_background = _dark_header_background(options.accent) if dark_header else "var(--surface)"
     header_border = (
         "1px solid rgba(255, 255, 255, 0.18)" if dark_header else "1px solid var(--border)"
     )
     header_color = "#ffffff" if dark_header else "inherit"
+    font_face_lines: list[str] = []
+    if options.body_font_family and body_woff2_url:
+        font_face_lines.extend(_font_face(options.body_font_family, body_woff2_url))
+    if (
+        options.heading_font_family
+        and heading_woff2_url
+        and options.heading_font_family != options.body_font_family
+    ):
+        font_face_lines.extend(_font_face(options.heading_font_family, heading_woff2_url))
+    font_size = (
+        f"  font-size: {options.body_font_size_px}px;" if options.body_font_size_px else None
+    )
     lines = [
+        *font_face_lines,
         ":root {",
         f"  --accent: {options.accent};",
         f"  --accent-hover: {hover};",
         f"  --background: {options.background};",
-        f"  --surface: {options.surface};",
+        f"  --surface: {surface};",
         f"  --text: {options.text};",
         f"  --muted-text: {options.muted_text};",
         f"  --border: {border};",
@@ -259,6 +315,7 @@ def theme_css(options: StaticArchiveOptions, *, logo_on_dark: bool = False) -> s
         "  color: var(--text);",
         f"  font-family: {fonts['body']};",
         "  line-height: 1.6;",
+        *([font_size] if font_size else []),
         "}",
         "h1, h2, h3 {",
         f"  font-family: {fonts['heading']};",
@@ -369,7 +426,10 @@ def theme_css(options: StaticArchiveOptions, *, logo_on_dark: bool = False) -> s
         "  font-size: 0.9rem;",
         "}",
         ".audio-player { width: 100%; margin: 1rem 0; }",
-        ".transcript { margin-top: 1.5rem; }",
+        ".transcript {",
+        "  margin-top: 1.5rem;",
+        "  background: var(--background);",
+        "}",
         ".tombstone-note {",
         "  background: var(--surface);",
         "  border: 1px solid var(--border);",

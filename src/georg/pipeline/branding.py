@@ -23,10 +23,12 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from georg.core.assets import (
     MAX_FAVICON_BYTES,
+    MAX_FONT_BYTES,
     MAX_LOGO_BYTES,
     AssetError,
     store_asset,
     validate_favicon,
+    validate_font,
     validate_logo,
 )
 from georg.core.config import GeorgConfig, OutputConfig
@@ -43,6 +45,7 @@ from georg.pipeline.brand_discovery import (
 )
 
 log = logging.getLogger(__name__)
+MAX_DISCOVERY_ASSET_ATTEMPTS = 3
 
 
 def _llama_cpp_complete(options: dict[str, Any]) -> Callable[[str], str]:
@@ -187,6 +190,26 @@ def _discover_image_asset(
     return store_asset(data_dir, data, ext)
 
 
+def _discover_font_asset(
+    url: str | None,
+    *,
+    data_dir: Path,
+    fetcher: Fetcher | None,
+) -> str | None:
+    """Download, validate, and content-addressably store a discovered WOFF2 font."""
+    if not url:
+        return None
+    data = fetch_brand_image(url, max_bytes=MAX_FONT_BYTES, fetcher=fetcher)
+    if data is None:
+        return None
+    try:
+        ext = validate_font(data)
+    except (AssetError, ConfigError) as exc:
+        log.info("brand discovery: discovered font failed validation: %s", exc)
+        return None
+    return store_asset(data_dir, data, ext)
+
+
 def rediscover_static_archive_branding(
     config: GeorgConfig,
     sessions: sessionmaker[Session],
@@ -235,6 +258,12 @@ def rediscover_static_archive_branding(
         updates["accent"] = hints.accent
     if hints.background:
         updates["background"] = hints.background
+    if hints.body_font_family:
+        updates["body_font_family"] = hints.body_font_family
+    if hints.heading_font_family:
+        updates["heading_font_family"] = hints.heading_font_family
+    if hints.body_font_size_px is not None:
+        updates["body_font_size_px"] = hints.body_font_size_px
 
     # The LLM/deterministic pick is only the first try: a candidate that fails to
     # download or validate (an SVG header logo, an oversized PNG) must not block
@@ -242,6 +271,12 @@ def rediscover_static_archive_branding(
     for kind, key, picked, urls in (
         ("logo", "logo_asset", hints.logo_url, candidates.logo_urls),
         ("favicon", "favicon_asset", hints.favicon_url, candidates.favicon_urls),
+        (
+            "favicon",
+            "apple_touch_icon_asset",
+            hints.apple_touch_icon_url,
+            tuple(dict.fromkeys([*candidates.apple_touch_icon_urls, *candidates.favicon_urls])),
+        ),
     ):
         ordered = [u for u in dict.fromkeys([picked or "", *urls]) if u]
         for image_url in ordered:
@@ -251,6 +286,51 @@ def rediscover_static_archive_branding(
             if ref:
                 updates[key] = ref
                 break
+
+    for key, picked, urls, pairs, family in (
+        (
+            "body_woff2_asset",
+            hints.body_woff2_url,
+            candidates.body_woff2_urls,
+            candidates.body_woff2_family_urls,
+            hints.body_font_family,
+        ),
+        (
+            "heading_woff2_asset",
+            hints.heading_woff2_url,
+            candidates.heading_woff2_urls,
+            candidates.heading_woff2_family_urls,
+            hints.heading_font_family,
+        ),
+    ):
+        family_urls = [url for url_family, url in pairs if url_family == family]
+        # The family association is security-critical: a file discovered for one
+        # family must never be emitted under another family's name. Older synthetic
+        # candidates without pair metadata retain the prior ordered-list behavior.
+        fallback_urls = family_urls if pairs else list(urls)
+        ordered = [u for u in dict.fromkeys([picked or "", *fallback_urls]) if u]
+        for font_url in ordered[:MAX_DISCOVERY_ASSET_ATTEMPTS]:
+            ref = _discover_font_asset(font_url, data_dir=config.data_dir, fetcher=fetcher)
+            if ref:
+                updates[key] = ref
+                break
+
+    # A WOFF2 asset is meaningful only for the font family it was discovered
+    # with. If the main site changes family and no replacement font can be
+    # fetched, clear the stale association rather than serving the old font
+    # bytes under the new family name. A temporary fetch failure for an
+    # unchanged family keeps the last-known matching font as intended fallback.
+    for asset_key, family_key, family in (
+        ("body_woff2_asset", "body_font_family", hints.body_font_family),
+        ("heading_woff2_asset", "heading_font_family", hints.heading_font_family),
+    ):
+        if (
+            family
+            and family != target_config.options.get(family_key)
+            and asset_key not in updates
+            and target_config.options.get(asset_key)
+        ):
+            updates[asset_key] = None
 
     # Never let discovered colors break the archive's contrast validation: a dark
     # discovered background against the dark default text would make the options
@@ -288,7 +368,11 @@ def _persist_branding(
             stored = dict(version.options)
             if all(stored.get(key) == value for key, value in updates.items()):
                 return
-            stored.update(updates)
+            for key, value in updates.items():
+                if value is None and key.endswith("_asset"):
+                    stored.pop(key, None)
+                else:
+                    stored[key] = value
             save_module_version(session, mod.id, options=stored)
     except Exception as exc:
         log.warning("brand discovery: could not persist discovered branding: %s", exc)
@@ -299,9 +383,9 @@ def _archive_options_valid(options: Mapping[str, Any]) -> bool:
     its WCAG contrast rules)."""
     from georg.modules.outputs.static_archive.options import StaticArchiveOptions
 
-    # Only model fields take part in validation: `logo_asset`/`favicon_asset`
-    # references are resolved to paths at construction time and are irrelevant
-    # to the contrast rules, and an `asset:` reference is not a valid path value.
+    # Only model fields take part in validation: image/font `_asset` references
+    # are resolved to paths at construction time and are irrelevant to the
+    # contrast rules, and an `asset:` reference is not a valid path value.
     try:
         validated = StaticArchiveOptions.model_validate(
             {

@@ -3353,6 +3353,96 @@ def test_feed_xml_custom_category_does_not_inherit_christianity_subcategory() ->
     assert "Christianity" not in raw
 
 
+def test_self_hosted_main_site_typography_and_icon_parity(tmp_path: Path) -> None:
+    body_font = b"wOF2" + b"body-font".ljust(44, b"\x00")
+    heading_font = b"wOF2" + b"heading-font".ljust(44, b"\x00")
+    body_path = tmp_path / "body.woff2"
+    heading_path = tmp_path / "heading.woff2"
+    favicon_path = tmp_path / "favicon.png"
+    touch_path = tmp_path / "touch.png"
+    body_path.write_bytes(body_font)
+    heading_path.write_bytes(heading_font)
+    favicon_path.write_bytes(make_rgba_logo_png(transparent=False, light=False))
+    touch_path.write_bytes(make_rgba_logo_png(transparent=False, light=True))
+
+    store = FakeS3()
+    output = make_output(
+        store,
+        background="#f3ecdf",
+        body_font_family="Source Serif 4",
+        heading_font_family="Inter Display",
+        body_font_size_px=17,
+        body_woff2_path=str(body_path),
+        heading_woff2_path=str(heading_path),
+        favicon_path=str(favicon_path),
+        apple_touch_icon_path=str(touch_path),
+    )
+    output.publish(make_request(tmp_path))
+
+    font_keys = sorted(key for key in store.objects if key.startswith("assets/branding/font-"))
+    assert len(font_keys) == 2
+    assert all(key.endswith(".woff2") for key in font_keys)
+    assert all(store.cache_control[key].endswith("immutable") for key in font_keys)
+    body_key = next(key for key in font_keys if store.objects[key] == body_font)
+    heading_key = next(key for key in font_keys if store.objects[key] == heading_font)
+
+    theme_key = next(key for key in store.objects if key.startswith("assets/theme/"))
+    css = store.objects[theme_key].decode()
+    assert css.count("@font-face") == 2
+    assert "font-family: 'Source Serif 4';" in css
+    assert "font-family: 'Inter Display';" in css
+    assert f'url("../branding/{body_key.rsplit("/", 1)[-1]}") format("woff2")' in css
+    assert f'url("../branding/{heading_key.rsplit("/", 1)[-1]}") format("woff2")' in css
+    assert "font-family: 'Source Serif 4', Georgia" in css
+    assert "font-family: 'Inter Display', Georgia" in css
+    assert "font-size: 17px;" in css
+    assert ".transcript" in css and "background: var(--background);" in css
+    assert "--surface: #f6f3ed;" not in css  # warm paper derives a harmonious tint
+
+    index = store.objects["index.html"].decode()
+    assert 'rel="icon"' in index
+    assert 'rel="apple-touch-icon"' in index
+    assert "assets/branding/favicon-" in index
+    assert "assets/branding/apple-touch-icon-" in index
+
+
+def test_same_body_and_heading_font_family_emits_one_font_face() -> None:
+    from georg.modules.outputs.static_archive.theme import theme_css
+
+    options = StaticArchiveOptions(
+        bucket="archive",
+        base_url="https://sermons.example.org",
+        church_name="Example Church",
+        archive_title="Sermons",
+        accent="#354f8c",
+        body_font_family="Inter",
+        heading_font_family="Inter",
+    )
+    css = theme_css(
+        options,
+        body_woff2_url="../branding/font-body.woff2",
+        heading_woff2_url="../branding/font-heading.woff2",
+    )
+    assert css.count("@font-face") == 1
+    assert "font-heading.woff2" not in css
+
+
+def test_discovered_font_options_are_sanitized() -> None:
+    base = {
+        "bucket": "archive",
+        "base_url": "https://sermons.example.org",
+        "church_name": "Example Church",
+        "archive_title": "Sermons",
+        "accent": "#354f8c",
+    }
+    import pydantic
+
+    with pytest.raises(pydantic.ValidationError):
+        StaticArchiveOptions.model_validate({**base, "body_font_family": "Bad;behavior:url(x)"})
+    with pytest.raises(pydantic.ValidationError):
+        StaticArchiveOptions.model_validate({**base, "body_font_size_px": 30})
+
+
 def test_rebuild_backfills_missing_audio_durations_once_and_emits_integer_seconds() -> None:
     store = FakeS3()
     probed: list[tuple[bytes, str]] = []

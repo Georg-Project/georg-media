@@ -21,16 +21,19 @@ from georg.core.errors import ConfigError
 OUTPUT_ASSETS_DIR: Final = "output-assets"
 MAX_LOGO_BYTES: Final = 256 * 1024
 MAX_FAVICON_BYTES: Final = 64 * 1024
+MAX_FONT_BYTES: Final = 512 * 1024
 MAX_LOGO_DIMENSION: Final = 2048
 MAX_FAVICON_DIMENSION: Final = 256
 
 LOGO_EXTENSIONS: Final = frozenset({"png", "webp"})
 FAVICON_EXTENSIONS: Final = frozenset({"png", "ico"})
+FONT_EXTENSIONS: Final = frozenset({"woff2"})
 
-ASSET_REF_RE: Final = re.compile(r"^asset:([0-9a-f]{64}):(png|webp|ico)$")
+ASSET_REF_RE: Final = re.compile(r"^asset:([0-9a-f]{64}):(png|webp|ico|woff2)$")
 
 _PNG_MAGIC: Final = b"\x89PNG\r\n\x1a\n"
 _ICO_MAGIC: Final = b"\x00\x00\x01\x00"
+_WOFF2_MAGIC: Final = b"wOF2"
 
 
 class AssetError(ConfigError):
@@ -187,6 +190,19 @@ def validate_favicon(data: bytes) -> str:
         _ico_check(data)
         return "ico"
     raise AssetError("the favicon must be a PNG or ICO image")
+
+
+def validate_font(data: bytes) -> str:
+    """Validate self-hosted WOFF2 font bytes; return "woff2". Raises AssetError."""
+    if not data:
+        raise AssetError("the font file is empty")
+    if len(data) > MAX_FONT_BYTES:
+        raise AssetError(f"the font is larger than {MAX_FONT_BYTES // 1024} KiB")
+    if not data.startswith(_WOFF2_MAGIC):
+        raise AssetError("the font must be a WOFF2 file")
+    if len(data) < 48:
+        raise AssetError("truncated WOFF2 header")
+    return "woff2"
 
 
 def assets_root(data_dir: Path) -> Path:

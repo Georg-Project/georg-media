@@ -9,6 +9,7 @@ import pytest
 
 from georg.core.assets import (
     MAX_FAVICON_BYTES,
+    MAX_FONT_BYTES,
     MAX_LOGO_BYTES,
     AssetError,
     parse_asset_ref,
@@ -16,6 +17,7 @@ from georg.core.assets import (
     resolve_output_asset_options,
     store_asset,
     validate_favicon,
+    validate_font,
     validate_logo,
 )
 from georg.core.errors import ConfigError
@@ -51,6 +53,25 @@ def _ico() -> bytes:
     header = b"\x00\x00\x01\x00" + struct.pack("<H", 1)
     entry = bytes([16, 16, 0, 0]) + struct.pack("<HHII", 1, 32, len(png), 6 + 16)
     return header + entry + png
+
+
+def test_validate_font_woff2() -> None:
+    woff2 = b"wOF2" + b"\x00" * 44
+    assert validate_font(woff2) == "woff2"
+    with pytest.raises(AssetError, match="WOFF2"):
+        validate_font(b"OTTO" + b"\x00" * 44)
+    with pytest.raises(AssetError, match="truncated"):
+        validate_font(b"wOF2")
+    with pytest.raises(AssetError, match="512 KiB"):
+        validate_font(b"wOF2" + b"\x00" * MAX_FONT_BYTES)
+
+
+def test_store_font_asset_content_addressed(tmp_path: Path) -> None:
+    data = b"wOF2" + b"\x00" * 44
+    ref = store_asset(tmp_path, data, "woff2")
+    digest, ext = parse_asset_ref(ref)
+    assert ext == "woff2"
+    assert (tmp_path / "output-assets" / f"{digest}.woff2").read_bytes() == data
 
 
 def test_validate_logo_png() -> None:
