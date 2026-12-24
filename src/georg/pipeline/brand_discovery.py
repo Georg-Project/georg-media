@@ -848,11 +848,87 @@ def _font_shorthand(value: str, props: Mapping[str, str]) -> tuple[list[str], in
     return _font_family_names(resolved[match.end() :], props), size, readable
 
 
-def _selector_is(selector: str, names: tuple[str, ...]) -> bool:
-    for part in selector.split(","):
-        part = part.strip().lower()
-        if any(re.search(rf"(?:^|\s){re.escape(name)}(?:\s|$|[:.#\[])", part) for name in names):
-            return True
+def _selector_sequence(selector: str) -> tuple[list[str], list[str]]:
+    """Split a complex selector into compounds and combinators.
+
+    This deliberately small parser tracks quotes, attributes, and pseudo-function
+    nesting well enough for the tag relationships used in typography discovery.
+    """
+    compounds: list[str] = []
+    combinators: list[str] = []
+    current: list[str] = []
+    quote: str | None = None
+    escaped = False
+    square_depth = 0
+    paren_depth = 0
+    awaiting_combinator = False
+
+    def flush_compound() -> None:
+        nonlocal awaiting_combinator
+        if current:
+            compounds.append("".join(current))
+            current.clear()
+            awaiting_combinator = True
+
+    for char in selector.strip():
+        if quote is not None:
+            current.append(char)
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = None
+            continue
+        if char in "\"'":
+            quote = char
+            current.append(char)
+            continue
+        if char == "[":
+            square_depth += 1
+            current.append(char)
+            continue
+        if char == "]" and square_depth:
+            square_depth -= 1
+            current.append(char)
+            continue
+        if char == "(":
+            paren_depth += 1
+            current.append(char)
+            continue
+        if char == ")" and paren_depth:
+            paren_depth -= 1
+            current.append(char)
+            continue
+        if square_depth or paren_depth:
+            current.append(char)
+            continue
+        if char in ">+~":
+            flush_compound()
+            combinators.append(char)
+            awaiting_combinator = False
+        elif char.isspace():
+            flush_compound()
+        else:
+            if awaiting_combinator:
+                combinators.append(" ")
+                awaiting_combinator = False
+            current.append(char)
+    flush_compound()
+    return compounds, combinators
+
+
+def _compound_has_tag(compound: str, names: tuple[str, ...]) -> bool:
+    return any(re.match(rf"{re.escape(name)}(?:$|[.:#\[])", compound) for name in names)
+
+
+def _selector_in_context(selector: str, names: tuple[str, ...]) -> bool:
+    """Whether the selector target is, or remains inside, one of the named elements."""
+    compounds, combinators = _selector_sequence(selector)
+    for index in range(len(compounds) - 1, -1, -1):
+        if not _compound_has_tag(compounds[index], names):
+            continue
+        return index == len(compounds) - 1 or combinators[index] not in "+~"
     return False
 
 
@@ -894,25 +970,24 @@ def _rule_fonts(
     body_size_entries: list[tuple[int, int, int, int]] = []
     for index, selector, block in _iter_css_rules(css):
         body_rank: int | None = None
-        for part in selector.split(","):
-            part = part.strip().lower()
-            if any(
-                re.search(rf"(?:^|\s){re.escape(name)}(?:\s|$|[:.#\[])", part)
-                for name in ("h1", "h2")
-            ) or re.search(r"(?:^|[\s>+~])(?:nav|footer|header)(?=$|[\s>+~:.#\[])", part):
+        parts = [part.strip().lower() for part in selector.split(",")]
+        is_heading = any(_selector_in_context(part, ("h1", "h2")) for part in parts)
+        for part in parts:
+            if _selector_in_context(part, ("h1", "h2", "nav", "footer", "header")):
                 continue
+            compounds, _combinators = _selector_sequence(part)
+            terminal = compounds[-1] if compounds else part
             part_rank: int | None
             if ".framer-text" in part:
                 part_rank = 0
-            elif re.search(r"(?:^|\s)p(?:\s|$|[:.#\[])", part):
+            elif re.fullmatch(r"p(?:[.:#\[][^\s>+~]+)*", terminal):
                 part_rank = 1
-            elif re.fullmatch(r"body(?:[.:#\[][^\s]+)*", part):
+            elif re.fullmatch(r"body(?:[.:#\[][^\s>+~]+)*", terminal):
                 part_rank = 2
             else:
                 part_rank = None
             if part_rank is not None:
                 body_rank = part_rank if body_rank is None else min(body_rank, part_rank)
-        is_heading = _selector_is(selector, ("h1", "h2"))
         for declaration in re.finditer(
             r"(?<![A-Za-z0-9_-])(font-family|font-size|font)\s*:\s*([^;{}]+)",
             block,

@@ -745,6 +745,24 @@ def test_navigation_and_footer_sizes_do_not_outrank_paragraph_sizes() -> None:
     assert candidates.body_font_sizes_px == (17,)
 
 
+def test_qualified_body_selector_supplies_typography() -> None:
+    html = b"""<style>
+    html > body{font-family:'Body Serif';font-size:18px}
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_families == ("Body Serif",)
+    assert candidates.body_font_sizes_px == (18,)
+
+
+def test_paragraph_after_header_still_supplies_typography() -> None:
+    html = b"""<style>
+    article > header + p{font-size:17px}
+    header p{font-size:14px}
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_sizes_px == (17,)
+
+
 def test_inline_font_shorthand_supplies_heading_family_and_body_size() -> None:
     html = b"""<h1 style="font:700 30px/1.2 &quot;Display Serif&quot;,serif">Sermon</h1>
     <p style="font:400 16px/1.6 serif">Readable sermon text</p>"""
