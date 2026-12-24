@@ -926,6 +926,38 @@ def _compound_has_tag(compound: str, names: tuple[str, ...]) -> bool:
     return any(re.match(rf"{re.escape(name)}(?:$|[.:#\[])", compound) for name in names)
 
 
+def _split_css_selector_list(selector: str) -> list[str]:
+    parts: list[str] = []
+    start = 0
+    quote: str | None = None
+    escaped = False
+    square_depth = 0
+    paren_depth = 0
+    for index, char in enumerate(selector):
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = None
+        elif char in "\"'":
+            quote = char
+        elif char == "[":
+            square_depth += 1
+        elif char == "]" and square_depth:
+            square_depth -= 1
+        elif char == "(":
+            paren_depth += 1
+        elif char == ")" and paren_depth:
+            paren_depth -= 1
+        elif char == "," and not square_depth and not paren_depth:
+            parts.append(selector[start:index])
+            start = index + 1
+    parts.append(selector[start:])
+    return parts
+
+
 def _selector_in_context(selector: str, names: tuple[str, ...]) -> bool:
     """Whether the selector target is, or remains inside, one of the named elements."""
     compounds, combinators = _selector_sequence(selector)
@@ -1079,7 +1111,7 @@ def _rule_fonts(
     body_size_entries: list[tuple[int, int, int, int]] = []
     for index, selector, block in _iter_css_rules(css):
         body_rank: int | None = None
-        parts = [part.strip().lower() for part in selector.split(",")]
+        parts = [part.strip().lower() for part in _split_css_selector_list(selector)]
         is_heading = any(_selector_in_context(part, ("h1", "h2")) for part in parts)
         for part in parts:
             if _selector_in_context(part, ("h1", "h2", "nav", "footer", "header")):

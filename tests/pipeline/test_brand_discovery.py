@@ -822,6 +822,14 @@ def test_paragraph_after_heading_inside_header_is_chrome() -> None:
     assert candidates.body_font_sizes_px == (17,)
 
 
+def test_quoted_comma_in_attribute_selector_does_not_split_rule() -> None:
+    html = b"""<style>
+    p[data-note="a,b"]{font-size:17px}
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_sizes_px == (17,)
+
+
 def test_qualified_body_selector_supplies_typography() -> None:
     html = b"""<style>
     html > body{font-family:'Body Serif';font-size:18px}
