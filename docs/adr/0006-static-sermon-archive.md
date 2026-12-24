@@ -281,8 +281,7 @@ associations) plus the exact extracted candidates. It may judge frequency and
 emphasis, but any pick that is not an exact extracted candidate is rejected — a
 hallucinated color or URL can never reach the archive. When no LLM is available
 or it fails, deterministic rules choose instead. Discovered logo/favicon bytes
-are downloaded through the same
-SSRF-validated path and must pass the same structural validation and byte limits
+are downloaded through the same SSRF-validated path and must pass the same structural validation and byte limits
 as a manual upload before being stored content-addressed. Discovered WOFF2
 bytes use the same SSRF-validated fetch path, are checked for the WOFF2 magic
 header and a strict byte cap, and are likewise stored content-addressed.
@@ -345,8 +344,8 @@ references before reading stylesheet and inline `background`/`background-color`
 declarations. Custom property definitions such as `--button-background` are not
 themselves counted as painted content backgrounds. Readable light colors are
 ranked first by how often content rules use them; on ties, a warm or tinted paper
-color outranks pure white, while dark hero colors are only fallback candidates. The LLM receives the same grounded
-ordered candidates and is instructed to choose the paper background used for
+color outranks pure white, while dark hero colors are only fallback candidates.
+The LLM receives the same grounded ordered candidates and is instructed to choose the paper background used for
 most written content. When the selected background is non-white and `surface`
 is still the archive default, the generated stylesheet derives the surface by
 mixing 5% of the text color into that background; an explicit surface override
@@ -378,12 +377,10 @@ for: discovery never substitutes bytes downloaded for a different family, a
 bounded number of unavailable candidates is tried per rebuild, and if a later
 main-site design changes that family without a replacement WOFF2, the stale file
 association is cleared rather than serving the old bytes under the new name.
-Copying rather than merely
-referencing a font makes redistribution rights an operator responsibility: the
+Copying rather than merely referencing a font makes redistribution rights an operator responsibility: the
 church must confirm that its font licenses permit self-hosting those public files
 in the archive. Third-party font CDNs such as Google Fonts are never referenced
-by the archive: self-hosting keeps CSP strict
-(`font-src 'self'`), avoids leaking visitor IP addresses and browsing behavior
+by the archive: self-hosting keeps CSP strict (`font-src 'self'`), avoids leaking visitor IP addresses and browsing behavior
 to a font provider, and keeps the archive usable when external services are
 unreachable.
 
