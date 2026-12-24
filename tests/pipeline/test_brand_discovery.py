@@ -745,6 +745,15 @@ def test_navigation_and_footer_sizes_do_not_outrank_paragraph_sizes() -> None:
     assert candidates.body_font_sizes_px == (17,)
 
 
+def test_inline_font_size_order_determines_effective_paragraph_size() -> None:
+    html = b"""
+    <p style="font:400 14px/1.5 serif;font-size:18px">Overridden upward</p>
+    <p style="font-size:18px;font:400 16px/1.5 serif">Overridden downward</p>
+    """
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_sizes_px == (18, 16)
+
+
 def test_qualified_body_selector_supplies_typography() -> None:
     html = b"""<style>
     html > body{font-family:'Body Serif';font-size:18px}

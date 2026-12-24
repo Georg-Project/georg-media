@@ -1128,25 +1128,41 @@ def _inline_heading_font_families(html: str, props: Mapping[str, str]) -> list[s
 
 
 def _inline_paragraph_font_sizes(html: str, props: Mapping[str, str]) -> list[int]:
-    """Readable paragraph font sizes declared inline, in document order."""
+    """Effective readable paragraph font sizes declared inline, in document order."""
     sizes: list[int] = []
     declaration_re = re.compile(
-        r"(?:--framer-font-size|--font-body-size|(?<![A-Za-z0-9_-])font-size)\s*:\s*([^;]+)",
+        r"(--framer-font-size|--font-body-size|(?<![A-Za-z0-9_-])font-size|"
+        r"(?<![A-Za-z0-9_-])font)\s*:\s*([^;]+)",
         re.IGNORECASE,
     )
-    shorthand_re = re.compile(r"(?<![A-Za-z0-9_-])font\s*:\s*([^;]+)", re.IGNORECASE)
     for match in re.finditer(r"<p\b[^>]*>", html, re.IGNORECASE | re.DOTALL):
         style = _attr(match.group(0), "style")
         if not style:
             continue
+        direct_seen = False
+        direct_size: int | None = None
+        custom_size: int | None = None
         for declaration in declaration_re.finditer(style):
-            number = _font_size_number(declaration.group(1), props)
-            if number is not None and 14 <= number <= 22:
-                sizes.append(number)
-        for declaration in shorthand_re.finditer(style):
-            _families, size, readable = _font_shorthand(declaration.group(1), props)
-            if size is not None and readable:
-                sizes.append(size)
+            prop, value = declaration.group(1).lower(), declaration.group(2)
+            if prop in ("--framer-font-size", "--font-body-size"):
+                number = _font_size_number(value, props)
+                if number is not None and 14 <= number <= 22:
+                    custom_size = number
+            elif prop == "font-size":
+                number = _font_size_number(value, props)
+                if number is not None:
+                    direct_seen = True
+                    direct_size = number if 14 <= number <= 22 else None
+            else:
+                _families, size, readable = _font_shorthand(value, props)
+                if size is not None:
+                    direct_seen = True
+                    direct_size = size if readable else None
+        if direct_seen:
+            if direct_size is not None:
+                sizes.append(direct_size)
+        elif custom_size is not None:
+            sizes.append(custom_size)
     return sizes
 
 
