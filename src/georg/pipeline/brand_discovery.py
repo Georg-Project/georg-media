@@ -20,7 +20,7 @@ import math
 import re
 import socket
 import ssl
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from html import unescape
 from typing import Protocol
@@ -856,14 +856,43 @@ def _selector_is(selector: str, names: tuple[str, ...]) -> bool:
     return False
 
 
+def _iter_css_rules(css: str) -> Iterator[tuple[int, str, str]]:
+    """Yield top-level rules in one linear scan, skipping conditional at-rule bodies."""
+    position = 0
+    index = 0
+    while position < len(css):
+        open_index = css.find("{", position)
+        if open_index < 0:
+            return
+        selector = css[position:open_index].strip()
+        if selector.startswith("@"):
+            depth = 1
+            cursor = open_index + 1
+            while cursor < len(css) and depth:
+                if css[cursor] == "{":
+                    depth += 1
+                elif css[cursor] == "}":
+                    depth -= 1
+                cursor += 1
+            if depth:
+                return
+            position = cursor
+            continue
+        close_index = css.find("}", open_index + 1)
+        if close_index < 0:
+            return
+        yield index, selector, css[open_index + 1 : close_index]
+        index += 1
+        position = close_index + 1
+
+
 def _rule_fonts(
     css: str, props: Mapping[str, str]
 ) -> tuple[list[str], list[str], list[tuple[int, bool]]]:
     body_family_entries: list[tuple[int, int, list[str]]] = []
     heading_families: list[str] = []
     body_size_entries: list[tuple[int, int, int, int]] = []
-    for index, match in enumerate(re.finditer(r"([^{}@]+)\{([^{}]*)\}", css)):
-        selector, block = match.group(1).strip(), match.group(2)
+    for index, selector, block in _iter_css_rules(css):
         body_rank: int | None = None
         for part in selector.split(","):
             part = part.strip().lower()

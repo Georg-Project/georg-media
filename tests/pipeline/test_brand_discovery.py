@@ -5,6 +5,7 @@ and the rebuild-time persist-and-fallback integration. No test touches the netwo
 every fetch and every LLM completion is injected."""
 
 import struct
+import time
 import zlib
 from pathlib import Path
 
@@ -709,6 +710,16 @@ def test_css_variable_expansion_is_bounded() -> None:
         props[f"--x{index}"] = f"var({previous}) var({previous})"
     assert len(_resolve_css_vars("var(--x11)", props)) <= 4096
     assert "#f3ecdf" not in _resolve_css_vars("var(--x11)", props)
+
+
+def test_malformed_large_css_does_not_stall_typography_scan() -> None:
+    css = ("font-family:'unterminated';" * 20_000).encode()
+    html = b"<style>" + css + b"</style>"
+    started = time.perf_counter()
+    candidates = extract_brand_candidates(html)
+    elapsed = time.perf_counter() - started
+    assert candidates.body_font_families == ()
+    assert elapsed < 1.0
 
 
 def test_font_face_matching_uses_css_case_insensitive_family_semantics() -> None:
