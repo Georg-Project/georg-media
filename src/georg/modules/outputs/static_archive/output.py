@@ -1307,13 +1307,17 @@ class StaticArchiveOutput:
             key = audio.get("key")
             return key if isinstance(key, str) and key else None
         url = audio.get("url")
+        key = audio.get("key")
         if isinstance(url, str) and url:
             base_prefix = f"{self.options.base}/"
             if url.startswith(base_prefix):
                 rel = unquote(urlsplit(url[len(base_prefix) :]).path).lstrip("/")
                 return self._key(rel) if rel else None
+            if isinstance(key, str) and key:
+                url_path = unquote(urlsplit(url).path).lstrip("/")
+                if url_path == key.lstrip("/"):
+                    return key
             return None
-        key = audio.get("key")
         return key if isinstance(key, str) and key else None
 
     def _fill_missing_durations(self, states: list[dict[str, Any]]) -> None:

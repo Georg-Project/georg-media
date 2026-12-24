@@ -3427,6 +3427,12 @@ def test_rebuild_duration_backfill_handles_csv_replaced_url_and_concurrent_edit(
                 duration_ms=None,
             ),
             import_item(
+                legacy_id="legacy-host-same-key",
+                url="https://media.legacy.example.org/audio/legacy-host.mp3",
+                key="audio/legacy-host.mp3",
+                duration_ms=None,
+            ),
+            import_item(
                 legacy_id="concurrent-edit",
                 title="Old Title",
                 url="https://sermons.example.org/audio/concurrent.mp3",
@@ -3438,6 +3444,7 @@ def test_rebuild_duration_backfill_handles_csv_replaced_url_and_concurrent_edit(
 
     store.objects["audio/csv-no-key.mp3"] = b"csv-audio"
     store.objects["audio/old-stale.mp3"] = b"stale-audio"
+    store.objects["audio/legacy-host.mp3"] = b"legacy-host-audio"
     store.objects["audio/concurrent.mp3"] = b"concurrent-audio"
 
     def prober_with_concurrent_edit(data: bytes, suffix: str) -> int | None:
@@ -3457,10 +3464,12 @@ def test_rebuild_duration_backfill_handles_csv_replaced_url_and_concurrent_edit(
 
     # CSV import without key was probed; replaced external URL did NOT probe stale key.
     assert b"csv-audio" in probed_bytes
+    assert b"legacy-host-audio" in probed_bytes
     assert b"stale-audio" not in probed_bytes
 
     states = {s["legacy_id"]: s for s in state_objects(store)}
     assert states["csv-no-key"]["audio"]["duration_ms"] == 720_000
+    assert states["legacy-host-same-key"]["audio"]["duration_ms"] == 720_000
     assert states["replaced-external"]["audio"]["duration_ms"] is None
     assert states["concurrent-edit"]["audio"]["duration_ms"] == 720_000
     assert states["concurrent-edit"]["metadata"]["title"] == "Corrected Title"
