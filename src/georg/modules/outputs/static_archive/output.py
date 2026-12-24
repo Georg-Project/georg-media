@@ -16,14 +16,17 @@ import hashlib
 import json
 import logging
 import re
+import tempfile
 import urllib.error
 import urllib.request
 import uuid
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
+from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from pydantic import ValidationError
 
@@ -31,6 +34,7 @@ from georg.core.checks import CheckResult
 from georg.core.config import OutputConfig, resolve_secret
 from georg.core.errors import ConfigError, ModuleError
 from georg.core.types import ArtifactRef, ExternalRef, PublicationRequest
+from georg.media import ffmpeg
 from georg.modules.outputs.static_archive import render, search
 from georg.modules.outputs.static_archive.importing import (
     deterministic_legacy_id,
@@ -172,6 +176,27 @@ class LegacyAudioObject:
     """Byte length from HEAD, or None when the object could not be probed."""
 
 
+DurationProber = Callable[[bytes, str], int | None]
+
+
+def _probe_audio_duration_ms(data: bytes, suffix: str = ".mp3") -> int | None:
+    """Best-effort audio duration probe using ffprobe; returns None on failure."""
+    ext = suffix if suffix.startswith(".") and len(suffix) <= 10 else ".mp3"
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as handle:
+            handle.write(data)
+            tmp_path = Path(handle.name)
+        duration_ms = ffmpeg.probe(tmp_path).duration_ms
+        return duration_ms if duration_ms > 0 else None
+    except Exception as exc:
+        log.warning("static_archive: audio duration probe failed: %s", exc)
+        return None
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+
 class StaticArchiveOutput:
     """`OutputTarget` of type "static_archive"."""
 
@@ -183,6 +208,7 @@ class StaticArchiveOutput:
         invalidator: Invalidator | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         http_get: HttpGet | None = None,
+        duration_prober: DurationProber | None = None,
     ) -> None:
         try:
             self.options = StaticArchiveOptions.model_validate(config.options)
@@ -199,6 +225,7 @@ class StaticArchiveOutput:
         self.wants_transcript = config.transcript
         self._clock = clock
         self._http_get = http_get or _urllib_get
+        self._duration_prober = duration_prober or _probe_audio_duration_ms
         if store is None:
             store = default_store(
                 bucket=resolve_secret(opts.bucket),
@@ -1319,14 +1346,100 @@ class StaticArchiveOutput:
             message += " Warnings: " + "; ".join(warnings) + "."
         return CheckResult(True, message)
 
+    def _probe_key_for_audio(self, audio: dict[str, Any]) -> str | None:
+        """Bucket object key to probe for duration, or None when not in this archive."""
+        if not audio.get("external"):
+            key = audio.get("key")
+            return key if isinstance(key, str) and key else None
+        url = audio.get("url")
+        key = audio.get("key")
+        if isinstance(url, str) and url:
+            base_prefix = f"{self.options.base}/"
+            if url.startswith(base_prefix):
+                rel = unquote(urlsplit(url[len(base_prefix) :]).path).lstrip("/")
+                return self._key(rel) if rel else None
+            if isinstance(key, str) and key:
+                url_path = unquote(urlsplit(url).path).lstrip("/")
+                if url_path == key.lstrip("/"):
+                    return key
+            return None
+        return key if isinstance(key, str) and key else None
+
+    def _fill_missing_durations(self, states: list[dict[str, Any]]) -> None:
+        """Probe and persist duration_ms for published audio states that lack it."""
+        missing_by_key: dict[str, list[dict[str, Any]]] = {}
+        for state in states:
+            if state.get("state") != "published":
+                continue
+            audio = state.get("audio")
+            if not isinstance(audio, dict):
+                continue
+            duration_ms = audio.get("duration_ms")
+            if isinstance(duration_ms, int) and duration_ms > 0:
+                continue
+            key = self._probe_key_for_audio(audio)
+            if key:
+                missing_by_key.setdefault(key, []).append(state)
+        if not missing_by_key:
+            return
+
+        def _probe_key(key: str) -> tuple[str, int | None]:
+            try:
+                data = self._store.get(key)
+            except Exception as exc:
+                log.warning("%s: could not fetch %r to probe duration: %s", self.name, key, exc)
+                return key, None
+            if not data:
+                return key, None
+            suffix = Path(key).suffix or ".mp3"
+            return key, self._duration_prober(data, suffix)
+
+        keys = list(missing_by_key)
+        results: list[tuple[str, int | None]]
+        if len(keys) == 1:
+            results = [_probe_key(keys[0])]
+        else:
+            with ThreadPoolExecutor(max_workers=min(8, len(keys))) as pool:
+                results = list(pool.map(_probe_key, keys))
+
+        updated = 0
+        for key, duration_ms in results:
+            if not (isinstance(duration_ms, int) and duration_ms > 0):
+                continue
+            for state in missing_by_key[key]:
+                pub_key = state.get("publication_key")
+                audio = state.get("audio")
+                if not isinstance(pub_key, str) or not pub_key or not isinstance(audio, dict):
+                    continue
+                fresh = self._read_state(pub_key)
+                if fresh is None or fresh.get("state") != "published":
+                    continue
+                fresh_audio = fresh.get("audio")
+                if not isinstance(fresh_audio, dict):
+                    continue
+                if self._probe_key_for_audio(fresh_audio) != key:
+                    continue
+                fresh_duration = fresh_audio.get("duration_ms")
+                if isinstance(fresh_duration, int) and fresh_duration > 0:
+                    audio["duration_ms"] = fresh_duration
+                    continue
+                fresh_audio["duration_ms"] = duration_ms
+                self._write_state(pub_key, fresh)
+                audio["duration_ms"] = duration_ms
+                updated += 1
+        if updated:
+            log.info("%s: backfilled audio duration for %d state(s)", self.name, updated)
+
     def rebuild(self) -> None:
         """Regenerate HTML/CSS/assets/catalog/search/feed from S3 state alone.
 
         Audio is never re-uploaded: immutable keys already present are skipped, and
-        no local files are read, so rebuild works after retention cleanup.
+        no local files are read, so rebuild works after retention cleanup. Any
+        published audio state missing `duration_ms` is probed once and persisted.
         """
         states = self._scan_states()
         self._assert_first_write_ownership()
+        self._fill_missing_durations(states)
         self._build_site(states)
 
     def unpublish(self, publication_key: str) -> None:
