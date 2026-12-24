@@ -791,6 +791,15 @@ def test_inline_important_font_size_wins_cascade_order() -> None:
     assert candidates.body_font_sizes_px == (18, 16)
 
 
+def test_paragraph_after_heading_inside_header_is_chrome() -> None:
+    html = b"""<style>
+    header h1 + p{font-size:14px}
+    p{font-size:17px}
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_sizes_px == (17,)
+
+
 def test_qualified_body_selector_supplies_typography() -> None:
     html = b"""<style>
     html > body{font-family:'Body Serif';font-size:18px}

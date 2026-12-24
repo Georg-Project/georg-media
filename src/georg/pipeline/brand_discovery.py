@@ -932,7 +932,8 @@ def _selector_in_context(selector: str, names: tuple[str, ...]) -> bool:
     for index in range(len(compounds) - 1, -1, -1):
         if not _compound_has_tag(compounds[index], names):
             continue
-        return index == len(compounds) - 1 or combinators[index] not in "+~"
+        if index == len(compounds) - 1 or combinators[index] not in "+~":
+            return True
     return False
 
 
