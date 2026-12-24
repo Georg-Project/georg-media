@@ -362,7 +362,9 @@ frequent readable size. Header, navigation, and footer chrome selectors are not
 body-text evidence, and WOFF2 matching follows CSS's case-insensitive font-family
 semantics. Unconditional cascade layers are flattened for extraction, while
 conditional at-rule bodies are ignored rather than guessing which viewport or
-feature context applies. The archive falls back to curated high-quality system stacks whenever
+feature context applies. Discovery is deliberately not a full CSS cascade
+engine: frequency and readable-text evidence decide ties rather than exact
+specificity, layer-order, or inheritance semantics. The archive falls back to curated high-quality system stacks whenever
 discovery is incomplete:
 
 - **System serif:** a traditional reading-oriented stack;
