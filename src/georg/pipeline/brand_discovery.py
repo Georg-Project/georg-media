@@ -1117,8 +1117,13 @@ def _after_last_css_statement(prelude: str) -> str:
     return prelude[_last_css_statement_boundary(prelude) :].strip()
 
 
-def _top_level_css_declarations(block: str) -> str:
-    """Rule-block text with nested rule and conditional at-rule bodies removed."""
+def _top_level_css_declarations(block: str, _depth: int = 0) -> str:
+    """Rule declarations, including nested unconditional layer declarations.
+
+    Nested style rules and conditional at-rules are removed. Declarations in a
+    nested unconditional ``@layer`` still apply to the enclosing style rule in
+    CSS nesting, so those declarations remain typography evidence.
+    """
     output: list[str] = []
     position = 0
     while position < len(block):
@@ -1131,6 +1136,13 @@ def _top_level_css_declarations(block: str) -> str:
         close_index = _matching_css_brace(block, open_index)
         if close_index is None:
             break
+        nested_rule = _after_last_css_statement(prefix)
+        if re.match(r"@layer(?:\s|$)", nested_rule, re.IGNORECASE) and _depth < 4:
+            output.append(";")
+            output.append(
+                _top_level_css_declarations(block[open_index + 1 : close_index], _depth + 1)
+            )
+            output.append(";")
         position = close_index + 1
     return "".join(output)
 

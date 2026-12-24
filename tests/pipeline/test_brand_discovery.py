@@ -838,6 +838,34 @@ def test_nested_media_declarations_are_not_body_evidence() -> None:
     assert candidates.body_font_sizes_px == (16,)
 
 
+def test_nested_layer_declarations_supply_body_typography() -> None:
+    html = b"""<style>
+    body{
+      color:#222;
+      @layer base {
+        font-family:'Nested Layer Serif';
+        font-size:17px;
+      }
+    }
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_families == ("Nested Layer Serif",)
+    assert candidates.body_font_sizes_px == (17,)
+
+
+def test_nested_style_rule_in_layer_is_not_body_evidence() -> None:
+    html = b"""<style>
+    body{
+      font-size:16px;
+      @layer base {
+        p{font-size:12px}
+      }
+    }
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_sizes_px == (16,)
+
+
 def test_escaped_apostrophe_in_selector_does_not_hide_rule() -> None:
     html = b"""<style>
     p[data-note=it\\'s]{font-size:17px}
