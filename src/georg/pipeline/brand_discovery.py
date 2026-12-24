@@ -31,6 +31,7 @@ MAX_CSS_BYTES = 256 * 1024
 MAX_STYLESHEETS = 2
 MAX_RESOLVED_CSS_VALUE_CHARS = 4096
 MAX_CSS_VAR_EXPANSIONS = 200
+MAX_EVIDENCE_CHARS = 3000
 FETCH_TIMEOUT = 5.0
 
 HEX_COLOR_RE = re.compile(r"#(?:[0-9a-fA-F]{6})\b")
@@ -833,13 +834,6 @@ def _font_size_number(value: str, props: Mapping[str, str]) -> int | None:
     return round(size)
 
 
-def _font_size_px(value: str, props: Mapping[str, str]) -> int | None:
-    number = _font_size_number(value, props)
-    if number is None:
-        return None
-    return max(14, min(22, number))
-
-
 def _font_shorthand(value: str, props: Mapping[str, str]) -> tuple[list[str], int | None, bool]:
     """Extract the required size/family tail of a CSS `font` shorthand."""
     resolved = _resolve_css_vars(value, props).split("!important", 1)[0]
@@ -1176,7 +1170,16 @@ def _normalized_evidence(
             "font file associations: "
             + ", ".join(f"{family} -> {url}" for family, url in associations[:5])
         )
-    return tuple(lines[:8])
+    bounded: list[str] = []
+    total = 0
+    for line in lines[:8]:
+        if len(line) > 500:
+            line = line[:497] + "..."
+        if total + len(line) > MAX_EVIDENCE_CHARS:
+            break
+        bounded.append(line)
+        total += len(line)
+    return tuple(bounded)
 
 
 def extract_brand_candidates(
