@@ -26,7 +26,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 from pydantic import ValidationError
 
@@ -1301,6 +1301,21 @@ class StaticArchiveOutput:
             message += " Warnings: " + "; ".join(warnings) + "."
         return CheckResult(True, message)
 
+    def _probe_key_for_audio(self, audio: dict[str, Any]) -> str | None:
+        """Bucket object key to probe for duration, or None when not in this archive."""
+        if not audio.get("external"):
+            key = audio.get("key")
+            return key if isinstance(key, str) and key else None
+        url = audio.get("url")
+        if isinstance(url, str) and url:
+            base_prefix = f"{self.options.base}/"
+            if url.startswith(base_prefix):
+                rel = unquote(urlsplit(url[len(base_prefix) :]).path).lstrip("/")
+                return self._key(rel) if rel else None
+            return None
+        key = audio.get("key")
+        return key if isinstance(key, str) and key else None
+
     def _fill_missing_durations(self, states: list[dict[str, Any]]) -> None:
         """Probe and persist duration_ms for published audio states that lack it."""
         missing_by_key: dict[str, list[dict[str, Any]]] = {}
@@ -1313,8 +1328,8 @@ class StaticArchiveOutput:
             duration_ms = audio.get("duration_ms")
             if isinstance(duration_ms, int) and duration_ms > 0:
                 continue
-            key = audio.get("key")
-            if isinstance(key, str) and key:
+            key = self._probe_key_for_audio(audio)
+            if key:
                 missing_by_key.setdefault(key, []).append(state)
         if not missing_by_key:
             return
@@ -1347,8 +1362,21 @@ class StaticArchiveOutput:
                 audio = state.get("audio")
                 if not isinstance(pub_key, str) or not pub_key or not isinstance(audio, dict):
                     continue
+                fresh = self._read_state(pub_key)
+                if fresh is None or fresh.get("state") != "published":
+                    continue
+                fresh_audio = fresh.get("audio")
+                if not isinstance(fresh_audio, dict):
+                    continue
+                if self._probe_key_for_audio(fresh_audio) != key:
+                    continue
+                fresh_duration = fresh_audio.get("duration_ms")
+                if isinstance(fresh_duration, int) and fresh_duration > 0:
+                    audio["duration_ms"] = fresh_duration
+                    continue
+                fresh_audio["duration_ms"] = duration_ms
+                self._write_state(pub_key, fresh)
                 audio["duration_ms"] = duration_ms
-                self._write_state(pub_key, state)
                 updated += 1
         if updated:
             log.info("%s: backfilled audio duration for %d state(s)", self.name, updated)

@@ -3405,3 +3405,62 @@ def test_rebuild_backfills_missing_audio_durations_once_and_emits_integer_second
     probed.clear()
     output.rebuild()
     assert probed == []
+
+
+def test_rebuild_duration_backfill_handles_csv_replaced_url_and_concurrent_edit() -> None:
+    store = FakeS3()
+    probed_bytes: list[bytes] = []
+
+    output = make_output(store)
+    output.import_external_sermons(
+        [
+            import_item(
+                legacy_id="csv-no-key",
+                url="https://sermons.example.org/audio/csv-no-key.mp3",
+                key=None,
+                duration_ms=None,
+            ),
+            import_item(
+                legacy_id="replaced-external",
+                url="https://other-host.example.org/audio/new.mp3",
+                key="audio/old-stale.mp3",
+                duration_ms=None,
+            ),
+            import_item(
+                legacy_id="concurrent-edit",
+                title="Old Title",
+                url="https://sermons.example.org/audio/concurrent.mp3",
+                key="audio/concurrent.mp3",
+                duration_ms=None,
+            ),
+        ]
+    )
+
+    store.objects["audio/csv-no-key.mp3"] = b"csv-audio"
+    store.objects["audio/old-stale.mp3"] = b"stale-audio"
+    store.objects["audio/concurrent.mp3"] = b"concurrent-audio"
+
+    def prober_with_concurrent_edit(data: bytes, suffix: str) -> int | None:
+        probed_bytes.append(data)
+        if data == b"concurrent-audio":
+            # Simulate a concurrent import correcting metadata while probing runs.
+            for k, raw in list(store.objects.items()):
+                if k.startswith("_meta/publications/") and k.endswith(".json"):
+                    st = json.loads(raw)
+                    if st.get("legacy_id") == "concurrent-edit":
+                        st["metadata"]["title"] = "Corrected Title"
+                        store.objects[k] = json.dumps(st).encode()
+        return 720_000
+
+    output2 = make_output(store, duration_prober=prober_with_concurrent_edit)
+    output2.rebuild()
+
+    # CSV import without key was probed; replaced external URL did NOT probe stale key.
+    assert b"csv-audio" in probed_bytes
+    assert b"stale-audio" not in probed_bytes
+
+    states = {s["legacy_id"]: s for s in state_objects(store)}
+    assert states["csv-no-key"]["audio"]["duration_ms"] == 720_000
+    assert states["replaced-external"]["audio"]["duration_ms"] is None
+    assert states["concurrent-edit"]["audio"]["duration_ms"] == 720_000
+    assert states["concurrent-edit"]["metadata"]["title"] == "Corrected Title"
