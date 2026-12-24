@@ -754,6 +754,26 @@ def test_inline_font_size_order_determines_effective_paragraph_size() -> None:
     assert candidates.body_font_sizes_px == (18, 16)
 
 
+def test_at_rule_statements_do_not_hide_body_typography() -> None:
+    html = b"""<style>
+    @charset "utf-8";
+    @import url('/reset.css');
+    body{font-family:'Body Serif';font-size:16px}
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_families == ("Body Serif",)
+    assert candidates.body_font_sizes_px == (16,)
+
+
+def test_css_comments_do_not_hide_body_typography() -> None:
+    html = b"""<style>
+    /* reset { braces and layout */ body{font-family:'Body Serif';font-size:16px}
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_families == ("Body Serif",)
+    assert candidates.body_font_sizes_px == (16,)
+
+
 def test_qualified_body_selector_supplies_typography() -> None:
     html = b"""<style>
     html > body{font-family:'Body Serif';font-size:18px}

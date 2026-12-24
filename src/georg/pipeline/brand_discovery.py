@@ -932,15 +932,49 @@ def _selector_in_context(selector: str, names: tuple[str, ...]) -> bool:
     return False
 
 
+def _strip_css_comments(css: str) -> str:
+    """Remove CSS comments in one linear scan while preserving quoted strings."""
+    output: list[str] = []
+    quote: str | None = None
+    escaped = False
+    index = 0
+    while index < len(css):
+        char = css[index]
+        if quote is not None:
+            output.append(char)
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = None
+            index += 1
+        elif char in "\"'":
+            quote = char
+            output.append(char)
+            index += 1
+        elif char == "/" and index + 1 < len(css) and css[index + 1] == "*":
+            end = css.find("*/", index + 2)
+            if end < 0:
+                break
+            output.append(" ")
+            index = end + 2
+        else:
+            output.append(char)
+            index += 1
+    return "".join(output)
+
+
 def _iter_css_rules(css: str) -> Iterator[tuple[int, str, str]]:
     """Yield top-level rules in one linear scan, skipping conditional at-rule bodies."""
+    css = _strip_css_comments(css)
     position = 0
     index = 0
     while position < len(css):
         open_index = css.find("{", position)
         if open_index < 0:
             return
-        selector = css[position:open_index].strip()
+        selector = css[position:open_index].rsplit(";", 1)[-1].strip()
         if selector.startswith("@"):
             depth = 1
             cursor = open_index + 1
