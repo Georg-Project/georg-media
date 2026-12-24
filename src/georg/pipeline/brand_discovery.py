@@ -884,6 +884,14 @@ def _selector_sequence(selector: str) -> tuple[list[str], list[str]]:
             elif char == quote:
                 quote = None
             continue
+        if escaped:
+            escaped = False
+            current.append(char)
+            continue
+        if char == "\\":
+            escaped = True
+            current.append(char)
+            continue
         if char in "\"'":
             quote = char
             current.append(char)
@@ -941,6 +949,10 @@ def _split_css_selector_list(selector: str) -> list[str]:
                 escaped = True
             elif char == quote:
                 quote = None
+        elif escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
         elif char in "\"'":
             quote = char
         elif char == "[":
@@ -986,6 +998,14 @@ def _strip_css_comments(css: str) -> str:
             elif char == quote:
                 quote = None
             index += 1
+        elif escaped:
+            escaped = False
+            output.append(char)
+            index += 1
+        elif char == "\\":
+            escaped = True
+            output.append(char)
+            index += 1
         elif char in "\"'":
             quote = char
             output.append(char)
@@ -1014,6 +1034,10 @@ def _find_css_open_brace(css: str, start: int) -> int:
                 escaped = True
             elif char == quote:
                 quote = None
+        elif escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
         elif char in "\"'":
             quote = char
         elif char == "{":
@@ -1034,6 +1058,10 @@ def _matching_css_brace(css: str, open_index: int) -> int | None:
                 escaped = True
             elif char == quote:
                 quote = None
+        elif escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
         elif char in "\"'":
             quote = char
         elif char == "{":
@@ -1045,8 +1073,7 @@ def _matching_css_brace(css: str, open_index: int) -> int | None:
     return None
 
 
-def _after_last_css_statement(prelude: str) -> str:
-    """Text after the last top-level semicolon in a rule prelude."""
+def _last_css_statement_boundary(prelude: str) -> int:
     boundary = 0
     quote: str | None = None
     escaped = False
@@ -1060,6 +1087,10 @@ def _after_last_css_statement(prelude: str) -> str:
                 escaped = True
             elif char == quote:
                 quote = None
+        elif escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
         elif char in "\"'":
             quote = char
         elif char == "[":
@@ -1072,7 +1103,30 @@ def _after_last_css_statement(prelude: str) -> str:
             paren_depth -= 1
         elif char == ";" and not square_depth and not paren_depth:
             boundary = index + 1
-    return prelude[boundary:].strip()
+    return boundary
+
+
+def _after_last_css_statement(prelude: str) -> str:
+    """Text after the last top-level semicolon in a rule prelude."""
+    return prelude[_last_css_statement_boundary(prelude) :].strip()
+
+
+def _top_level_css_declarations(block: str) -> str:
+    """Rule-block text with nested rule and conditional at-rule bodies removed."""
+    output: list[str] = []
+    position = 0
+    while position < len(block):
+        open_index = _find_css_open_brace(block, position)
+        if open_index < 0:
+            output.append(block[position:])
+            break
+        prefix = block[position:open_index]
+        output.append(prefix[: _last_css_statement_boundary(prefix)])
+        close_index = _matching_css_brace(block, open_index)
+        if close_index is None:
+            break
+        position = close_index + 1
+    return "".join(output)
 
 
 def _iter_css_rules(css: str, _depth: int = 0) -> Iterator[tuple[int, str, str]]:
@@ -1129,9 +1183,10 @@ def _rule_fonts(
                 part_rank = None
             if part_rank is not None:
                 body_rank = part_rank if body_rank is None else min(body_rank, part_rank)
+        declarations = _top_level_css_declarations(block)
         for declaration in re.finditer(
             r"(?<![A-Za-z0-9_-])(font-family|font-size|font)\s*:\s*([^;{}]+)",
-            block,
+            declarations,
             re.IGNORECASE,
         ):
             prop, value = declaration.group(1).lower(), declaration.group(2)

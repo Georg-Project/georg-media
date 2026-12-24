@@ -830,6 +830,22 @@ def test_quoted_comma_in_attribute_selector_does_not_split_rule() -> None:
     assert candidates.body_font_sizes_px == (17,)
 
 
+def test_nested_media_declarations_are_not_body_evidence() -> None:
+    html = b"""<style>
+    body{font-size:16px;@media (max-width: 600px){font-size:12px}}
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_sizes_px == (16,)
+
+
+def test_escaped_apostrophe_in_selector_does_not_hide_rule() -> None:
+    html = b"""<style>
+    p[data-note=it\\'s]{font-size:17px}
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_sizes_px == (17,)
+
+
 def test_qualified_body_selector_supplies_typography() -> None:
     html = b"""<style>
     html > body{font-family:'Body Serif';font-size:18px}
