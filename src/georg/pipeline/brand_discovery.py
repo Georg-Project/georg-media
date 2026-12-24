@@ -1192,8 +1192,13 @@ def _inline_paragraph_font_sizes(html: str, props: Mapping[str, str]) -> list[in
             if prop == "font-size":
                 number = _font_size_number(value, props)
             else:
-                _families, size, _readable = _font_shorthand(value, props)
-                number = size
+                _families, size, readable = _font_shorthand(value, props)
+                if size is None:
+                    number = None
+                elif readable:
+                    number = size
+                else:
+                    number = 0  # valid but unreadable shorthand still overrides prior sizes
             if number is None:
                 continue
             if not direct_seen or important or not direct_important:

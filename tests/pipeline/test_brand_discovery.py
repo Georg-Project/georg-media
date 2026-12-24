@@ -774,6 +774,14 @@ def test_css_comments_do_not_hide_body_typography() -> None:
     assert candidates.body_font_sizes_px == (16,)
 
 
+def test_out_of_range_inline_shorthand_suppresses_overridden_size() -> None:
+    html = b"""
+    <p style="font-size:18px;font:400 12px/1.5 serif">Tiny reset text</p>
+    """
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_sizes_px == ()
+
+
 def test_inline_important_font_size_wins_cascade_order() -> None:
     html = b"""
     <p style="font-size:18px !important;font:400 16px/1.5 serif">Important size</p>
