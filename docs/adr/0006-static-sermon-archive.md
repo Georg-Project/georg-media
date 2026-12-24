@@ -358,8 +358,10 @@ heading/paragraph styles, but never as arbitrary font CSS. Family names are
 constrained to plain alphanumeric font names. Readable body sizes (14–22 px)
 are ranked by frequency across ordinary body/paragraph declarations and inline
 paragraph styles; clamped out-of-range reset/display sizes never outrank a
-frequent readable size. The archive falls back to curated high-quality system
-stacks whenever discovery is incomplete:
+frequent readable size. Header, navigation, and footer chrome selectors are not
+body-text evidence, and WOFF2 matching follows CSS's case-insensitive font-family
+semantics. The archive falls back to curated high-quality system stacks whenever
+discovery is incomplete:
 
 - **System serif:** a traditional reading-oriented stack;
 - **System sans:** a clean modern stack;
