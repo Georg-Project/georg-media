@@ -970,32 +970,102 @@ def _strip_css_comments(css: str) -> str:
     return "".join(output)
 
 
-def _iter_css_rules(css: str) -> Iterator[tuple[int, str, str]]:
-    """Yield top-level rules in one linear scan, skipping conditional at-rule bodies."""
-    css = _strip_css_comments(css)
+def _find_css_open_brace(css: str, start: int) -> int:
+    quote: str | None = None
+    escaped = False
+    for index in range(start, len(css)):
+        char = css[index]
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = None
+        elif char in "\"'":
+            quote = char
+        elif char == "{":
+            return index
+    return -1
+
+
+def _matching_css_brace(css: str, open_index: int) -> int | None:
+    depth = 1
+    quote: str | None = None
+    escaped = False
+    for index in range(open_index + 1, len(css)):
+        char = css[index]
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = None
+        elif char in "\"'":
+            quote = char
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return index
+    return None
+
+
+def _after_last_css_statement(prelude: str) -> str:
+    """Text after the last top-level semicolon in a rule prelude."""
+    boundary = 0
+    quote: str | None = None
+    escaped = False
+    square_depth = 0
+    paren_depth = 0
+    for index, char in enumerate(prelude):
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = None
+        elif char in "\"'":
+            quote = char
+        elif char == "[":
+            square_depth += 1
+        elif char == "]" and square_depth:
+            square_depth -= 1
+        elif char == "(":
+            paren_depth += 1
+        elif char == ")" and paren_depth:
+            paren_depth -= 1
+        elif char == ";" and not square_depth and not paren_depth:
+            boundary = index + 1
+    return prelude[boundary:].strip()
+
+
+def _iter_css_rules(css: str, _depth: int = 0) -> Iterator[tuple[int, str, str]]:
+    """Yield rules in linear scans, skipping conditional but not layered at-rules."""
+    if _depth == 0:
+        css = _strip_css_comments(css)
     position = 0
     index = 0
     while position < len(css):
-        open_index = css.find("{", position)
+        open_index = _find_css_open_brace(css, position)
         if open_index < 0:
             return
-        selector = css[position:open_index].rsplit(";", 1)[-1].strip()
-        if selector.startswith("@"):
-            depth = 1
-            cursor = open_index + 1
-            while cursor < len(css) and depth:
-                if css[cursor] == "{":
-                    depth += 1
-                elif css[cursor] == "}":
-                    depth -= 1
-                cursor += 1
-            if depth:
-                return
-            position = cursor
-            continue
-        close_index = css.find("}", open_index + 1)
-        if close_index < 0:
+        selector = _after_last_css_statement(css[position:open_index])
+        close_index = _matching_css_brace(css, open_index)
+        if close_index is None:
             return
+        if selector.startswith("@"):
+            if re.match(r"@layer(?:\s|$)", selector, re.IGNORECASE) and _depth < 4:
+                for _child_index, child_selector, child_block in _iter_css_rules(
+                    css[open_index + 1 : close_index], _depth + 1
+                ):
+                    yield index, child_selector, child_block
+                    index += 1
+            position = close_index + 1
+            continue
         yield index, selector, css[open_index + 1 : close_index]
         index += 1
         position = close_index + 1

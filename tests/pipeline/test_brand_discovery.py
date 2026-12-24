@@ -791,6 +791,28 @@ def test_inline_important_font_size_wins_cascade_order() -> None:
     assert candidates.body_font_sizes_px == (18, 16)
 
 
+def test_quoted_css_punctuation_does_not_hide_later_typography() -> None:
+    html = b"""<style>
+    @media screen{.x{content:"}"}}
+    p[data-note=";"]{font-size:17px}
+    body{font-family:'Body Serif'}
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_families == ("Body Serif",)
+    assert candidates.body_font_sizes_px == (17,)
+
+
+def test_layered_body_typography_is_discovered() -> None:
+    html = b"""<style>
+    @layer base {
+      body{font-family:'Layer Serif';font-size:16px}
+    }
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_families == ("Layer Serif",)
+    assert candidates.body_font_sizes_px == (16,)
+
+
 def test_paragraph_after_heading_inside_header_is_chrome() -> None:
     html = b"""<style>
     header h1 + p{font-size:14px}
