@@ -95,6 +95,7 @@ CONTENT_TYPES = {
     ".png": "image/png",
     ".webp": "image/webp",
     ".ico": "image/x-icon",
+    ".woff2": "font/woff2",
 }
 
 
@@ -758,9 +759,33 @@ class StaticArchiveOutput:
     def _branding(self) -> tuple[render.Branding, dict[str, Generated]]:
         """Immutable branding/theme/search-js objects and the keys pages reference."""
         assets: dict[str, Generated] = {}
+
+        font_keys: dict[str, str] = {}
+        for kind, data in (
+            ("body", self.options.body_woff2_bytes()),
+            ("heading", self.options.heading_woff2_bytes()),
+        ):
+            if not data:
+                continue
+            digest = hashlib.sha256(data).hexdigest()[:16]
+            rel = f"assets/branding/font-{digest}.woff2"
+            assets[rel] = Generated(data, CONTENT_TYPES[".woff2"], immutable=True)
+            font_keys[kind] = rel
+
         logo_bytes = self.options.logo_bytes()
         logo_on_dark = bool(logo_bytes and is_light_transparent_png(logo_bytes))
-        css = theme_css(self.options, logo_on_dark=logo_on_dark).encode()
+        body_font_url = None
+        if "body" in font_keys:
+            body_font_url = "../branding/" + font_keys["body"].rsplit("/", 1)[-1]
+        heading_font_url = None
+        if "heading" in font_keys:
+            heading_font_url = "../branding/" + font_keys["heading"].rsplit("/", 1)[-1]
+        css = theme_css(
+            self.options,
+            logo_on_dark=logo_on_dark,
+            body_woff2_url=body_font_url,
+            heading_woff2_url=heading_font_url,
+        ).encode()
         css_rel = f"assets/theme/theme-{hashlib.sha256(css).hexdigest()[:16]}.css"
         assets[css_rel] = Generated(css, CONTENT_TYPES[".css"], immutable=True)
 
@@ -776,13 +801,14 @@ class StaticArchiveOutput:
             logo_rel = f"assets/branding/logo-{hashlib.sha256(logo_bytes).hexdigest()[:16]}.{ext}"
             assets[logo_rel] = Generated(logo_bytes, logo_mime, immutable=True)
 
+        def icon_mime(data: bytes) -> str:
+            return "image/x-icon" if data[:4] == b"\x00\x00\x01\x00" else "image/png"
+
         favicon_rel = None
         favicon_mime = "image/png"
         favicon_bytes = self.options.favicon_bytes()
         if favicon_bytes:
-            favicon_mime = (
-                "image/x-icon" if favicon_bytes[:4] == b"\x00\x00\x01\x00" else "image/png"
-            )
+            favicon_mime = icon_mime(favicon_bytes)
             ext = "ico" if favicon_mime == "image/x-icon" else "png"
             favicon_rel = (
                 f"assets/branding/favicon-{hashlib.sha256(favicon_bytes).hexdigest()[:16]}.{ext}"
@@ -791,6 +817,23 @@ class StaticArchiveOutput:
         elif logo_bytes and logo_mime == "image/png" and logo_rel:
             favicon_rel, favicon_mime = logo_rel, logo_mime
 
+        apple_touch_rel = None
+        apple_touch_mime = "image/png"
+        apple_bytes = self.options.apple_touch_icon_bytes()
+        if apple_bytes:
+            apple_touch_mime = icon_mime(apple_bytes)
+            if favicon_bytes == apple_bytes and favicon_rel:
+                apple_touch_rel = favicon_rel
+            else:
+                ext = "ico" if apple_touch_mime == "image/x-icon" else "png"
+                apple_touch_rel = (
+                    "assets/branding/apple-touch-icon-"
+                    f"{hashlib.sha256(apple_bytes).hexdigest()[:16]}.{ext}"
+                )
+                assets[apple_touch_rel] = Generated(apple_bytes, apple_touch_mime, immutable=True)
+        elif favicon_rel:
+            apple_touch_rel, apple_touch_mime = favicon_rel, favicon_mime
+
         branding = render.Branding(
             theme_css_key=css_rel,
             search_js_key=js_rel,
@@ -798,6 +841,8 @@ class StaticArchiveOutput:
             logo_mime=logo_mime,
             favicon_key=favicon_rel,
             favicon_mime=favicon_mime,
+            apple_touch_icon_key=apple_touch_rel,
+            apple_touch_icon_mime=apple_touch_mime,
         )
         return branding, assets
 

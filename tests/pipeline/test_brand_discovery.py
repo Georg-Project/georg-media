@@ -11,7 +11,8 @@ from pathlib import Path
 import pytest
 from sqlalchemy import Engine
 
-from georg.core.config import GeorgConfig
+from georg.core.assets import resolve_output_asset_options
+from georg.core.config import GeorgConfig, OutputConfig
 from georg.db.engine import session_factory
 from georg.db.module_store import create_module_with_secrets
 from georg.db.repositories import ModuleConfigRepository
@@ -46,6 +47,7 @@ def make_png(width: int = 2, height: int = 2) -> bytes:
 
 
 PNG = make_png()
+WOFF2 = b"wOF2" + b"\x00" * 44
 
 
 def test_validate_public_url_rejects_private_targets() -> None:
@@ -172,6 +174,98 @@ def test_background_light_palette_prefers_tinted_over_white() -> None:
     # White alone is still usable when nothing tinted exists.
     html = b"<style>:root{--token-white:#ffffff;--token-dark:#222222}</style>"
     assert select_brand_hints(extract_brand_candidates(html)).background == "#ffffff"
+
+
+def test_background_var_references_and_frequency_prefer_text_paper() -> None:
+    html = b"""<style>
+    :root{--paper:#f3ecdf;--ink:#202020;--white:#ffffff}
+    body{background:#111111}
+    .hero{background:#111111}
+    .wrapper{background:var(--white)}
+    article{background:var(--paper)}
+    .teaser{background:var(--paper)}
+    .scripture{background:var(--paper)}
+    </style><main style="background:var(--paper)">Sermon text</main>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.background_colors[0] == "#f3ecdf"
+    assert "#111111" in candidates.background_colors
+
+
+def test_typography_fonts_sizes_and_woff2_candidates() -> None:
+    html = b"""<html><head><style>
+    :root{--framer-font-family:'Source Serif 4';--framer-font-size:17px}
+    @font-face{font-family:'Source Serif 4';src:url(/fonts/serif-bold.woff2) format('woff2');
+      font-weight:700;unicode-range:U+0000-00FF}
+    @font-face{font-family:'Source Serif 4';src:url('/fonts/serif-cyrillic.woff2') format('woff2');
+      font-weight:400;unicode-range:U+0400-04FF}
+    @font-face{font-family:'Source Serif 4';src:url('/fonts/serif-latin.woff2') format('woff2');
+      font-weight:400;unicode-range:U+0000-00FF}
+    @font-face{font-family:'Inter Display';src:url('/fonts/heading.woff2') format('woff2')}
+    @font-face{font-family:'Placeholder';src:url('/fonts/placeholder.woff2') format('woff2')}
+    body{font-family:var(--font-body),Georgia,serif;font-size:17px}
+    h1,h2{font-family:'Inter Display',sans-serif}
+    </style></head></html>"""
+    candidates = extract_brand_candidates(html, base_url="https://www.example.org/")
+    hints = select_brand_hints(candidates)
+    assert hints.body_font_family == "Source Serif 4"
+    assert hints.heading_font_family == "Inter Display"
+    assert hints.body_font_size_px == 17
+    assert hints.body_woff2_url == "https://www.example.org/fonts/serif-latin.woff2"
+    assert hints.heading_woff2_url == "https://www.example.org/fonts/heading.woff2"
+    assert all("placeholder" not in url for url in candidates.body_woff2_urls)
+
+
+def test_paragraph_and_framer_text_rules_outrank_body_typography() -> None:
+    html = b"""<style>
+    body{font-family:'Body Serif',serif;font-size:20px}
+    p{font-family:'Paragraph Serif',serif;font-size:17px}
+    .framer-text{font-family:'Content Serif',serif;font-size:16px}
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_families[:3] == (
+        "Content Serif",
+        "Paragraph Serif",
+        "Body Serif",
+    )
+    assert candidates.body_font_sizes_px[:3] == (16, 17, 20)
+
+
+def test_font_shorthand_supplies_family_and_pixel_size() -> None:
+    html = b"""<style>
+    p{font:400 17px/1.6 'Shorthand Serif',serif}
+    h1{font:700 28px/1.2 'Shorthand Heading',sans-serif}
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_families[0] == "Shorthand Serif"
+    assert candidates.heading_font_families[0] == "Shorthand Heading"
+    assert candidates.body_font_sizes_px[0] == 17
+
+
+def test_font_names_are_strictly_sanitized() -> None:
+    html = b"""<style>
+    body{font-family:'Avant Garde',sans-serif;font-size:30px}
+    p{font-family:'Bad;behavior:url(x)',serif}
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_families[0] == "Avant Garde"
+    assert all(";" not in family and "(" not in family for family in candidates.body_font_families)
+    assert candidates.body_font_sizes_px[0] == 22
+
+
+def test_standard_icon_and_apple_touch_icon_are_distinguished() -> None:
+    html = b"""<html><head>
+    <link rel="apple-touch-icon" href="/touch.png">
+    <link rel="icon" media="(prefers-color-scheme: light)" href="/favicon-light.png">
+    <link rel="shortcut icon" href="/favicon.ico">
+    </head></html>"""
+    candidates = extract_brand_candidates(html, base_url="https://www.example.org/")
+    assert candidates.favicon_urls[:2] == (
+        "https://www.example.org/favicon-light.png",
+        "https://www.example.org/favicon.ico",
+    )
+    assert candidates.apple_touch_icon_urls == ("https://www.example.org/touch.png",)
+    hints = select_brand_hints(candidates)
+    assert hints.favicon_url != hints.apple_touch_icon_url
 
 
 def test_external_stylesheet_colors() -> None:
@@ -546,9 +640,7 @@ def _seed_archive(engine: Engine, *, church_url: str) -> None:
         )
 
 
-def _target_config(church_url: str) -> object:
-    from georg.core.config import OutputConfig
-
+def _target_config(church_url: str) -> OutputConfig:
     return OutputConfig.model_validate(
         {
             "name": "archive",
@@ -618,6 +710,63 @@ def test_rediscovery_persists_and_falls_back_to_last_known(tmp_path: Path, engin
         mod = repo.by_name("output", "archive")
         assert mod is not None
         assert repo.current_version(mod.id).options["accent"] == "#9e4c37"
+
+
+def test_rediscovery_persists_typography_and_apple_touch_icon(
+    tmp_path: Path, engine: Engine
+) -> None:
+    config = _config(tmp_path)
+    sessions = session_factory(engine)
+    _seed_archive(engine, church_url="https://www.example.org/")
+    target = _target_config("https://www.example.org/")
+    page = b"""<html><head>
+    <title>First Example Church | Springfield</title>
+    <style>
+    :root{--paper:#f3ecdf;--font-body:'Source Serif 4'}
+    @font-face{font-family:'Source Serif 4';src:url('/serif.woff2') format('woff2')}
+    @font-face{font-family:'Inter Display';src:url('/heading.woff2') format('woff2')}
+    body{font-family:var(--font-body),serif;font-size:17px}
+    h1,h2{font-family:'Inter Display',sans-serif}
+    article,.teaser{background:var(--paper)}
+    </style>
+    <link rel="icon" href="/favicon.png">
+    <link rel="apple-touch-icon" href="/touch.png">
+    </head><body><main style="background:var(--paper)">Text</main></body></html>"""
+
+    def site_up(url: str) -> bytes:
+        if url.endswith(".woff2"):
+            return WOFF2
+        if url.endswith("/touch.png"):
+            return make_png(3, 2)
+        if url.endswith(".png"):
+            return PNG
+        return page
+
+    merged = rediscover_static_archive_branding(
+        config, sessions, target, fetcher=site_up, resolve_selector=False
+    )
+    assert merged.options["background"] == "#f3ecdf"
+    assert merged.options["body_font_family"] == "Source Serif 4"
+    assert merged.options["heading_font_family"] == "Inter Display"
+    assert merged.options["body_font_size_px"] == 17
+    assert str(merged.options["body_woff2_asset"]).endswith(":woff2")
+    assert str(merged.options["heading_woff2_asset"]).endswith(":woff2")
+    assert str(merged.options["apple_touch_icon_asset"]).startswith("asset:")
+    assert merged.options["apple_touch_icon_asset"] != merged.options["favicon_asset"]
+
+    with sessions() as session:
+        repo = ModuleConfigRepository(session)
+        mod = repo.by_name("output", "archive")
+        assert mod is not None
+        stored = dict(repo.current_version(mod.id).options)
+    assert stored["body_font_family"] == "Source Serif 4"
+    assert stored["body_woff2_asset"] == merged.options["body_woff2_asset"]
+    assert stored["apple_touch_icon_asset"] == merged.options["apple_touch_icon_asset"]
+
+    resolved = resolve_output_asset_options(dict(merged.options), config.data_dir)
+    assert Path(str(resolved["body_woff2_path"])).read_bytes() == WOFF2
+    assert Path(str(resolved["heading_woff2_path"])).read_bytes() == WOFF2
+    assert Path(str(resolved["apple_touch_icon_path"])).is_file()
 
 
 def test_rediscovery_partial_hints_keep_other_stored_values(tmp_path: Path, engine: Engine) -> None:
@@ -935,3 +1084,46 @@ def test_discover_brand_subpage_ignores_generic_home_title_and_keeps_subpage_wor
     )
     assert hints.church_name == "Grace Lutheran Church"
     assert hints.logo_url == "https://cdn.example.org/subpage-wordmark.png"
+
+
+def test_changed_font_family_without_replacement_clears_stale_woff2(
+    tmp_path: Path, engine: Engine
+) -> None:
+    config = _config(tmp_path)
+    sessions = session_factory(engine)
+    _seed_archive(engine, church_url="https://www.example.org/")
+    old = {
+        "body_font_family": "Old Serif",
+        "body_woff2_asset": "asset:" + "d" * 64 + ":woff2",
+    }
+    with sessions.begin() as session:
+        repo = ModuleConfigRepository(session)
+        mod = repo.by_name("output", "archive")
+        assert mod is not None
+        version = repo.current_version(mod.id)
+        repo.add_version(
+            mod.id,
+            options={**version.options, **old},
+            renditions=version.renditions,
+            transcript=version.transcript,
+        )
+
+    base_target = _target_config("https://www.example.org/")
+    target = base_target.model_copy(update={"options": {**base_target.options, **old}})
+    page = b"""<html><head><style>
+    body{font-family:'New Serif',serif;font-size:16px}
+    </style></head><body>Text</body></html>"""
+
+    merged = rediscover_static_archive_branding(
+        config, sessions, target, fetcher=lambda _url: page, resolve_selector=False
+    )
+    assert merged.options["body_font_family"] == "New Serif"
+    assert merged.options["body_woff2_asset"] is None
+
+    with sessions() as session:
+        repo = ModuleConfigRepository(session)
+        mod = repo.by_name("output", "archive")
+        assert mod is not None
+        stored = repo.current_version(mod.id).options
+    assert stored["body_font_family"] == "New Serif"
+    assert "body_woff2_asset" not in stored

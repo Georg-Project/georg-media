@@ -152,6 +152,8 @@ class Branding:
     logo_mime: str
     favicon_key: str | None
     favicon_mime: str
+    apple_touch_icon_key: str | None = None
+    apple_touch_icon_mime: str = "image/png"
     show_topics: bool = False
 
 
@@ -592,6 +594,12 @@ def page_shell(
             f'<link rel="icon" type="{esc(branding.favicon_mime)}" '
             f'href="{root}{esc(branding.favicon_key)}">'
         )
+    apple_touch_icon = ""
+    if branding.apple_touch_icon_key:
+        apple_touch_icon = (
+            f'<link rel="apple-touch-icon" type="{esc(branding.apple_touch_icon_mime)}" '
+            f'href="{root}{esc(branding.apple_touch_icon_key)}">'
+        )
     robots = '<meta name="robots" content="noindex">\n' if noindex else ""
     home_href = root or "./"
     topics_nav = f'<a href="{root}topics/">Topics</a>' if branding.show_topics else ""
@@ -619,6 +627,7 @@ def page_shell(
 {robots}{head_extra}<title>{esc(title)} — {esc(options.archive_title)}</title>
 <link rel="stylesheet" href="{root}{esc(branding.theme_css_key)}">
 {favicon}
+{apple_touch_icon}
 {script}
 </head>
 <body>

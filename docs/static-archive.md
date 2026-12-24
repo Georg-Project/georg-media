@@ -88,18 +88,20 @@ Add it under **Admin → Inputs & Outputs → Add output → Static sermon archi
   `GEORG_SECRETS_KEY` is configured, or can be `env:NAME` references.
 - **CloudFront distribution id**: optional; enables targeted cache invalidation so
   corrections appear quickly.
-- **Branding**: logo (PNG or WebP, at most 256 KiB), optional favicon (PNG or ICO, at
-  most 64 KiB), accent color and optional color overrides, a curated font preset, church
-  name, archive title, and a link back to your main website. SVG logos are not
-  supported: SVG can carry active content, so uploads are validated as raster images
-  only. Text colors are checked for WCAG contrast; impossible combinations are rejected
-  and borderline ones produce a warning. The **Discover from main website** button next
-  to the church URL fetches the public website and offers best-effort hints for the
-  church name, archive title, and accent color; it only ever fills empty fields, never
-  overwrites anything you typed, and the fetch is restricted to public http(s) hosts.
+- **Branding**: when **Main website URL** is configured, every archive rebuild
+  best-effort rediscovers the public site's church name, accent and readable text
+  background, logo, standard favicon, apple touch icon, body/heading fonts, body font
+  size, and self-hostable WOFF2 files. Fetches are restricted to public http(s) hosts;
+  images and fonts are structurally validated and stored content-addressed, and the
+  archive publishes fonts itself rather than referencing a third-party font CDN.
+  Discovered values persist as the fallback for later main-site outages. Text colors
+  are checked for WCAG contrast; impossible combinations are rejected and borderline
+  ones produce a warning. SVG logos are not supported because SVG can carry active
+  content. Curated system-font stacks remain the fallback when typography cannot be
+  discovered or safely self-hosted.
 - **Advanced settings**: less common options (key prefix, timezone, addressing style,
   CloudFront distribution id, rendition, theme color overrides, font preset, podcast
-  feed details, legacy base URL, favicon) are collapsed under an expandable section so
+  feed details, and legacy base URL) are collapsed under an expandable section so
   the essential setup stays short. The section opens by itself when a value inside it
   needs correction. Fields that do not apply to the chosen storage provider (such as
   region for Cloudflare R2 or CloudFront for B2/MinIO) hide automatically.

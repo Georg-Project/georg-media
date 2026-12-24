@@ -73,7 +73,7 @@ feed.xml                                  # podcast RSS
 sitemap.xml
 robots.txt
 assets/media/<sha256>.mp3                 # immutable public sermon audio
-assets/branding/<kind>-<sha256>.<ext>     # immutable logos/favicons
+assets/branding/<kind>-<sha256>.<ext>     # immutable logos/icons/fonts
 assets/theme/theme-<sha256>.css           # immutable generated theme CSS
 assets/search/<sha256>.json               # immutable search chunks
 search/index.json                         # short-TTL search manifest
@@ -110,7 +110,7 @@ V1 is a public archive, not a church CMS replacement. It provides:
 4. **Podcast RSS.** `feed.xml` with one item per published sermon, a stable non-permalink GUID derived from the publication key, the audio enclosure URL, byte length, MIME type, publication date, title, summary, and duration when present in the artifact metadata. The feed contains public archive URLs only.
 5. **`sitemap.xml` and `robots.txt`.** Canonical public URLs for discoverability, with internal paths excluded.
 6. **Full-text transcript search.** A static search implementation; no server-side search service and no per-request compute. The alternatives are compared in §9.
-7. **Basic church branding.** Logo/favicon, constrained color tokens, curated font presets, archive title, and a link back to the church's main website as described in §7.
+7. **Church branding.** Logo/favicons, constrained color tokens, main-site typography discovery with curated font presets as fallback, archive title, and a link back to the church's main website as described in §7.
 8. **Accessible plain HTML.** Semantic headings, keyboard-visible focus states, sufficient color contrast, descriptive links, transcript text as real HTML text, and an audio element using the browser's native accessible controls.
 
 The generated pages must be deterministic for fixed input and module/version settings. Deterministic output makes tests stable and lets publishing skip unchanged objects reliably.
@@ -136,8 +136,8 @@ Proposed options:
 | `archive_title` | Public archive title. |
 | `church_name` | Church display name used in headings, metadata, and feed ownership text. |
 | `church_url` | Optional main website URL for the "Back to <Church Name>" link. |
-| `logo_asset` / `favicon_asset` | Optional references to validated uploaded assets managed by the admin UI (§7). |
-| `theme` | Structured color/font token choices (§7), never arbitrary CSS. |
+| `logo_asset` / `favicon_asset` / `apple_touch_icon_asset` / `body_woff2_asset` / `heading_woff2_asset` | Optional references to validated assets managed by the admin UI or automatic discovery (§7). |
+| `theme` | Structured color/font token choices plus sanitized discovered typography names and body size (§7), never arbitrary CSS. |
 | `feed_title` / `feed_description` / `feed_language` / `feed_owner_email` | Optional podcast metadata. Owner email is public and therefore must be entered deliberately, never copied from a secret. |
 | `transcript` behavior | Uses the output-level `transcript` checkbox; pages omit transcript sections cleanly when absent. |
 
@@ -271,35 +271,41 @@ prompted for in the admin UI. When `church_url` is configured, every archive
 rebuild fetches the main site SSRF-safely (public IPs only, redirect
 re-validation, short timeout, strict byte caps) and rediscovers the brand:
 the church name (archive title is always `<church name> Sermons`), accent and
-background colors, logo, and favicon. Extraction is deterministic candidate
-gathering from the HTML and up to two external stylesheets; Georg's configured
+readable text-background colors, logo, standard favicon, apple touch icon,
+body/heading font families, body font size, and self-hostable WOFF2 font files.
+Extraction is deterministic candidate gathering from the HTML and up to two
+external stylesheets; Georg's configured
 local LLM then picks among exactly those candidates, and any pick that is not
 an exact extracted candidate is rejected — a hallucinated color or URL can never
 reach the archive. When no LLM is available or it fails, deterministic rules
 choose instead. Discovered logo/favicon bytes are downloaded through the same
 SSRF-validated path and must pass the same structural validation and byte limits
-as a manual upload before being stored content-addressed.
+as a manual upload before being stored content-addressed. Discovered WOFF2
+bytes use the same SSRF-validated fetch path, are checked for the WOFF2 magic
+header and a strict byte cap, and are likewise stored content-addressed.
 
 Successfully discovered values are persisted as a new saved version of the
 output, so once the main site has ever been reachable a later outage falls back
 to the last-known discovered branding instead of generic defaults. Discovery is
 strictly best-effort: an unreachable or changed main site never fails a rebuild.
 The admin form no longer prompts for `church_name`, `archive_title`, `accent`,
-`background`, logo, or favicon; values already stored in existing configurations
-are kept and serve as the fallback. The manual upload mechanism below remains
-the validation and storage layer that discovered images reuse.
+`background`, logo, favicons, or discovered typography; values already stored
+in existing configurations are kept and serve as the fallback. The validation
+and storage layer below is the layer that discovered images and fonts reuse.
 
-#### Logo and favicon upload
+#### Brand image and font asset handling
 
-Admins manage branding from the archive output's configuration UI, reached through `/admin/inputs-outputs`:
+Automatic discovery reuses the validated asset storage mechanism originally
+built for manual uploads. The static-archive form does not currently expose
+manual logo/favicon controls; legacy stored references remain valid fallbacks.
+The asset rules are:
 
-- **Upload or replace logo.** Accepted raster formats in V1: PNG and WebP. SVG is rejected initially rather than sanitized: SVG can carry active content and external references, and correct sanitization is easy to get wrong. A future SVG option must use a strict allowlist sanitizer, strip scripts/events/external references, and still be served under the restrictive CSP.
-- **Upload or replace favicon.** Accepted formats: PNG or ICO. Favicon upload is optional.
+- **Logo formats.** Accepted raster formats in V1: PNG and WebP. SVG is rejected initially rather than sanitized: SVG can carry active content and external references, and correct sanitization is easy to get wrong. A future SVG option must use a strict allowlist sanitizer, strip scripts/events/external references, and still be served under the restrictive CSP.
+- **Icon formats.** Standard favicon and apple-touch-icon assets accept PNG or ICO.
 - **Validation.** Validate magic bytes and actual image structure rather than trusting extensions or MIME headers; enforce maximum dimensions and byte limits (suggested initial limits: logo 256 KiB and favicon 64 KiB). Reject embedded scripts, polyglot files, malformed images, and unsupported color/animation features rather than attempting to interpret them.
-- **Clear logo/favicon.** Clearing the logo returns to a text-only church header and the default archive icon. Clearing only the favicon falls back to a favicon derived from the current logo when possible, otherwise the bundled default.
-- **Derived favicon.** If no separate favicon is uploaded, the build derives a small square PNG from the logo. If no logo exists, it uses a neutral bundled archive icon. The derivation is deterministic and cached by source content hash. Image validation/resizing may use Pillow (MIT-CMU/HPND permissive license, AGPL-3.0-compatible); if added, it must be declared directly and recorded in `docs/dependencies.md` like any other runtime dependency.
-- **Storage and resolution.** Uploaded assets are public configuration assets, not secrets. The upload handler writes validated bytes content-addressed under Georg's data directory, for example `<data_dir>/output-assets/<sha256>.<ext>`; the module configuration stores only a logical reference such as `asset:<sha256>:png` plus display metadata. Browser forms never accept arbitrary host paths. When core constructs the output, it resolves that controlled reference to the corresponding file under the configured data directory (analogous to the existing just-in-time `dbsecret:` resolution) and places the local path in the runtime options. The output module reads only that resolved file and never queries the database or artifact store. Export/import should include these small public assets so a moved instance keeps its archive branding.
-- **Publication.** At build time the module writes the exact bytes or deterministic derived bytes to immutable keys such as `assets/branding/logo-<sha256>.png` and references those hashed URLs. Replacing a logo creates a new object rather than overwriting a cached one.
+- **Icon fallback.** When no separate standard favicon exists, the build reuses a PNG logo as the favicon when possible. When no distinct apple touch icon exists, it reuses the favicon reference. If neither source exists, no icon is invented.
+- **Storage and resolution.** Brand assets are public configuration assets, not secrets. Discovery (or the legacy upload path) writes validated bytes content-addressed under Georg's data directory, for example `<data_dir>/output-assets/<sha256>.<ext>`; the module configuration stores only a logical reference such as `asset:<sha256>:png` plus display metadata. Browser forms never accept arbitrary host paths. When core constructs the output, it resolves that controlled reference to the corresponding file under the configured data directory (analogous to the existing just-in-time `dbsecret:` resolution) and places the local path in the runtime options. The output module reads only that resolved file and never queries the database or artifact store. Export/import should include these small public assets so a moved instance keeps its archive branding.
+- **Publication.** At build time the module writes the exact validated bytes to immutable keys such as `assets/branding/logo-<sha256>.png` or `assets/branding/font-<sha256>.woff2` and references those hashed URLs. Replacing an asset creates a new object rather than overwriting a cached one.
 
 The binary asset upload mechanism is a small extension to the typed module-configuration forms introduced by ADR 0004. It is not stored in `secrets_ciphertext`, because the bytes are public and version rollback should not require treating them as credentials. These files are configuration data, not service working artifacts, so retention cleanup must not remove a referenced asset; unreferenced old hashes may be garbage-collected later by an explicit safe cleanup operation.
 
@@ -331,15 +337,44 @@ The generated theme is emitted as an external immutable stylesheet:
 
 Because the values live in a generated static CSS file, the HTML needs no inline style attributes and the CSP need not allow inline CSS.
 
+Automatic background discovery resolves simple `var(--token, fallback)`
+references before reading stylesheet and inline `background`/`background-color`
+declarations. Readable light colors are ranked first by how often content rules
+use them; on ties, a warm or tinted paper color outranks pure white, while dark
+hero colors are only fallback candidates. The LLM receives the same grounded
+ordered candidates and is instructed to choose the paper background used for
+most written content. When the selected background is non-white and `surface`
+is still the archive default, the generated stylesheet derives the surface by
+mixing 5% of the text color into that background; an explicit surface override
+is never rewritten.
+
 #### Fonts
 
-Font selection is a curated preset identifier, not arbitrary font CSS. Initial presets can use high-quality system stacks, for example:
+Font selection is normally discovered from the main site's CSS, but never as
+arbitrary font CSS. Family names are constrained to plain alphanumeric font
+names, the body size is clamped to a readable pixel range, and the archive falls
+back to curated high-quality system stacks whenever discovery is incomplete:
 
 - **System serif:** a traditional reading-oriented stack;
 - **System sans:** a clean modern stack;
 - **Classic pairing:** serif headings with sans navigation/metadata, still using local system fonts.
 
-Later presets may bundle open-license WOFF2 files (for example SIL Open Font License fonts) in Georg or accept validated uploaded WOFF2 files, but third-party font CDNs such as Google Fonts are not used by default. Self-hosting keeps CSP strict (`font-src 'self'`), avoids leaking visitor IP addresses and browsing behavior to a font provider, and keeps the archive usable when external services are unreachable.
+When the main site declares matching WOFF2 files in `@font-face`, Georg
+downloads the regular Latin variant preferentially through the SSRF-safe
+brand-discovery path, validates the WOFF2 magic bytes and size, stores it
+content-addressed as a configuration asset, and publishes it immutable under
+`assets/branding/font-<sha256>.woff2`. The generated stylesheet emits only
+relative same-origin `@font-face` URLs. A stored WOFF2 is associated with the
+family it was discovered for: if a later main-site design changes that family
+and no replacement WOFF2 can be fetched, the stale file association is cleared
+rather than serving the old bytes under the new name. Copying rather than merely
+referencing a font makes redistribution rights an operator responsibility: the
+church must confirm that its font licenses permit self-hosting those public files
+in the archive. Third-party font CDNs such as Google Fonts are never referenced
+by the archive: self-hosting keeps CSP strict
+(`font-src 'self'`), avoids leaking visitor IP addresses and browsing behavior
+to a font provider, and keeps the archive usable when external services are
+unreachable.
 
 Arbitrary user font uploads are not required for V1. If added, they must be limited to WOFF2, validated by content type and size, published content-addressed, and accompanied by a confirmation that the church has redistribution rights.
 
