@@ -774,6 +774,15 @@ def test_css_comments_do_not_hide_body_typography() -> None:
     assert candidates.body_font_sizes_px == (16,)
 
 
+def test_inline_important_font_size_wins_cascade_order() -> None:
+    html = b"""
+    <p style="font-size:18px !important;font:400 16px/1.5 serif">Important size</p>
+    <p style="font:400 16px/1.5 serif !important;font-size:18px">Important shorthand</p>
+    """
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_sizes_px == (18, 16)
+
+
 def test_qualified_body_selector_supplies_typography() -> None:
     html = b"""<style>
     html > body{font-family:'Body Serif';font-size:18px}

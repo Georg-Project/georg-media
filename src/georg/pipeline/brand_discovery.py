@@ -799,7 +799,9 @@ def _logo_candidates(html: str, base_url: str) -> list[LogoInfo]:
 
 def _font_family_names(value: str, props: Mapping[str, str]) -> list[str]:
     """Sanitized concrete font family names from a CSS font-family value."""
-    resolved = _resolve_css_vars(value, props).split("!important", 1)[0]
+    resolved = re.split(
+        r"!important", _resolve_css_vars(value, props), maxsplit=1, flags=re.IGNORECASE
+    )[0]
     names: list[str] = []
     for part in resolved.split(","):
         token = part.strip()
@@ -836,7 +838,9 @@ def _font_size_number(value: str, props: Mapping[str, str]) -> int | None:
 
 def _font_shorthand(value: str, props: Mapping[str, str]) -> tuple[list[str], int | None, bool]:
     """Extract the required size/family tail of a CSS `font` shorthand."""
-    resolved = _resolve_css_vars(value, props).split("!important", 1)[0]
+    resolved = re.split(
+        r"!important", _resolve_css_vars(value, props), maxsplit=1, flags=re.IGNORECASE
+    )[0]
     match = re.search(
         r"(?:^|\s)(\d+(?:\.\d+)?)px(?:\s*/\s*[^\s]+)?(?=\s+)", resolved, re.IGNORECASE
     )
@@ -1174,6 +1178,7 @@ def _inline_paragraph_font_sizes(html: str, props: Mapping[str, str]) -> list[in
         if not style:
             continue
         direct_seen = False
+        direct_important = False
         direct_size: int | None = None
         custom_size: int | None = None
         for declaration in declaration_re.finditer(style):
@@ -1182,16 +1187,19 @@ def _inline_paragraph_font_sizes(html: str, props: Mapping[str, str]) -> list[in
                 number = _font_size_number(value, props)
                 if number is not None and 14 <= number <= 22:
                     custom_size = number
-            elif prop == "font-size":
+                continue
+            important = re.search(r"!important\s*$", value, re.IGNORECASE) is not None
+            if prop == "font-size":
                 number = _font_size_number(value, props)
-                if number is not None:
-                    direct_seen = True
-                    direct_size = number if 14 <= number <= 22 else None
             else:
-                _families, size, readable = _font_shorthand(value, props)
-                if size is not None:
-                    direct_seen = True
-                    direct_size = size if readable else None
+                _families, size, _readable = _font_shorthand(value, props)
+                number = size
+            if number is None:
+                continue
+            if not direct_seen or important or not direct_important:
+                direct_seen = True
+                direct_important = important
+                direct_size = number if number is not None and 14 <= number <= 22 else None
         if direct_seen:
             if direct_size is not None:
                 sizes.append(direct_size)
