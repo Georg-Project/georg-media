@@ -370,10 +370,10 @@ def extract_audio(
     raise MediaError("unreachable")
 
 
-def segment_audio_copy(src: Path, output_dir: Path, segment_seconds: int) -> list[Path]:
+def segment_audio_copy(src: Path, output_dir: Path, segment_seconds: float) -> list[Path]:
     """Split `src` into ordered MP3 segments without re-encoding the audio stream."""
-    if segment_seconds < 1:
-        raise MediaError("segment_seconds must be at least 1")
+    if segment_seconds <= 0:
+        raise MediaError("segment_seconds must be positive")
     pattern = output_dir / "chunk-%05d.mp3"
     _ffmpeg(
         "-i",

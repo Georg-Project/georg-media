@@ -254,6 +254,7 @@ def test_published_phone_audio_splits_into_ordered_chunks(
     chunks = entry["chunks"]
     assert len(chunks) > 1
     assert all(chunk["size"] <= max_bytes for chunk in chunks)
+    assert all(int(chunk["duration_ms"]) <= max_seconds * 1000 for chunk in chunks)
     assert all(chunk["key"] in store.objects for chunk in chunks)
     assert entry["key"] == chunks[0]["key"]
     assert entry["sha256"] == chunks[0]["sha256"]
@@ -352,7 +353,9 @@ def test_unprobeable_phone_chunk_fails_instead_of_storing_null_duration(
         phone_chunk_max_bytes=300,
     )
 
-    def fake_segment_audio_copy(source: Path, output_dir: Path, segment_seconds: int) -> list[Path]:
+    def fake_segment_audio_copy(
+        source: Path, output_dir: Path, segment_seconds: float
+    ) -> list[Path]:
         path = output_dir / "chunk-00000.mp3"
         path.write_bytes(b"not valid mp3")
         return [path]
@@ -370,9 +373,11 @@ def test_oversized_vbr_chunk_resegments_with_shorter_duration(monkeypatch: Any) 
         phone_chunk_max_seconds=10,
         phone_chunk_max_bytes=300,
     )
-    segment_lengths: list[int] = []
+    segment_lengths: list[float] = []
 
-    def fake_segment_audio_copy(source: Path, output_dir: Path, segment_seconds: int) -> list[Path]:
+    def fake_segment_audio_copy(
+        source: Path, output_dir: Path, segment_seconds: float
+    ) -> list[Path]:
         segment_lengths.append(segment_seconds)
         chunk_size = 400 if segment_seconds == 2 else 100
         paths = []
@@ -386,7 +391,7 @@ def test_oversized_vbr_chunk_resegments_with_shorter_duration(monkeypatch: Any) 
 
     parts = output._phone_audio_parts(b"x" * 500, "audio/mpeg", 4000)
 
-    assert segment_lengths == [2, 1]
+    assert segment_lengths == [2.0, 1.5]
     assert len(parts) == 2
     assert all(part["size"] <= 300 for part in parts)
 

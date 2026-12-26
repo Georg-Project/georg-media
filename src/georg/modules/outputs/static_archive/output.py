@@ -75,6 +75,8 @@ META_CACHE = "no-store"
 INVALIDATION_BATCH_SIZE = 3000
 PHONE_CHUNK_MAX_SECONDS = 300
 PHONE_CHUNK_MAX_BYTES = 8 * 1024 * 1024
+_PHONE_SEGMENT_MARGIN_SECONDS = 0.05
+_PHONE_SEGMENT_MIN_SECONDS = 0.05
 _SLUG_COLLISION = re.compile(r"^\d{4}-\d{2}-\d{2}-")
 
 HttpGet = Callable[[str, dict[str, str], float], tuple[int, dict[str, str], bytes]]
@@ -203,15 +205,15 @@ def _probe_audio_duration_ms(data: bytes, suffix: str = ".mp3") -> int | None:
         with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as handle:
             handle.write(data)
             tmp_path = Path(handle.name)
+        if ext == ".mp3":
+            try:
+                return ffmpeg.packet_audio_duration_ms(tmp_path)
+            except Exception as packet_exc:
+                log.warning("static_archive: audio packet probe failed: %s", packet_exc)
         duration_ms = ffmpeg.probe(tmp_path).duration_ms
         return duration_ms if duration_ms > 0 else None
     except Exception as exc:
         log.warning("static_archive: audio metadata probe failed: %s", exc)
-        try:
-            if tmp_path is not None:
-                return ffmpeg.packet_audio_duration_ms(tmp_path)
-        except Exception as packet_exc:
-            log.warning("static_archive: audio packet probe failed: %s", packet_exc)
         return None
     finally:
         if tmp_path is not None:
@@ -403,8 +405,10 @@ class StaticArchiveOutput:
         """Ordered in-memory MP3 parts satisfying the phone duration and byte limits."""
         if not data:
             raise ModuleError(f"{self.name}: phone audio is empty")
+        if duration_ms is None or duration_ms <= 0:
+            raise ModuleError(f"{self.name}: could not verify phone audio duration")
         if len(data) <= self._phone_chunk_max_bytes and (
-            duration_ms is None or duration_ms <= self._phone_chunk_max_seconds * 1000
+            duration_ms <= self._phone_chunk_max_seconds * 1000
         ):
             return [
                 {
@@ -416,15 +420,14 @@ class StaticArchiveOutput:
                 }
             ]
 
-        if duration_ms is not None and duration_ms > 0:
-            duration_s = duration_ms / 1000
-            byte_limited_seconds = int(
-                duration_s * (self._phone_chunk_max_bytes / len(data)) * 0.85
-            )
-            segment_seconds = min(self._phone_chunk_max_seconds, byte_limited_seconds)
-        else:
-            segment_seconds = self._phone_chunk_max_seconds
-        segment_seconds = max(1, segment_seconds)
+        duration_s = duration_ms / 1000
+        byte_limited_seconds = int(duration_s * (self._phone_chunk_max_bytes / len(data)) * 0.85)
+        duration_limited_seconds = max(
+            _PHONE_SEGMENT_MIN_SECONDS,
+            self._phone_chunk_max_seconds - _PHONE_SEGMENT_MARGIN_SECONDS,
+        )
+        segment_seconds = min(duration_limited_seconds, float(byte_limited_seconds))
+        segment_seconds = max(_PHONE_SEGMENT_MIN_SECONDS, segment_seconds)
 
         with tempfile.TemporaryDirectory() as temp_dir:
             source = Path(temp_dir) / "source.mp3"
@@ -451,14 +454,18 @@ class StaticArchiveOutput:
                             "duration_ms": chunk_duration_ms,
                         }
                     )
-                if all(part["size"] <= self._phone_chunk_max_bytes for part in parts):
+                max_chunk_ms = self._phone_chunk_max_seconds * 1000
+                if all(
+                    part["size"] <= self._phone_chunk_max_bytes
+                    and int(part["duration_ms"]) <= max_chunk_ms
+                    for part in parts
+                ):
                     return parts
-                if segment_seconds == 1:
+                if segment_seconds <= _PHONE_SEGMENT_MIN_SECONDS:
                     raise ModuleError(
-                        f"{self.name}: one-second phone audio chunk exceeds "
-                        f"{self._phone_chunk_max_bytes} bytes"
+                        f"{self.name}: minimum phone audio chunk exceeds duration or byte limits"
                     )
-                segment_seconds = max(1, int(segment_seconds * 0.75))
+                segment_seconds = max(_PHONE_SEGMENT_MIN_SECONDS, segment_seconds * 0.75)
                 attempt += 1
 
     def _store_phone_audio(
