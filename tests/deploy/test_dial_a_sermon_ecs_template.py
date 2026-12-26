@@ -75,11 +75,14 @@ def test_ecs_streamer_template_secret_and_tenant_parameters() -> None:
         "UseAuthTokenSecret",
         "UseTenantsJsonSecret",
         "UseAnySsmSecret",
+        "UseSecretsKmsKeys",
     ):
         assert name in doc["Conditions"]
 
     resources = doc["Resources"]
     assert resources["SecretAccessPolicy"]["Condition"] == "UseAnySsmSecret"
+    statements = resources["SecretAccessPolicy"]["Properties"]["PolicyDocument"]["Statement"]
+    assert any("kms:Decrypt" in str(statement) for statement in statements)
     container = resources["TaskDefinition"]["Properties"]["ContainerDefinitions"][0]
     environment = container["Environment"]
     assert "AUTH_TOKEN" not in str(environment)

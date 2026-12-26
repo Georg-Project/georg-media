@@ -19,6 +19,7 @@ Metadata:
           - Provider
           - AuthTokenSsmParameterArn
           - TenantsJsonSsmParameterArn
+          - SecretsKmsKeyArns
 
 Parameters:
   ImageUri:
@@ -67,6 +68,12 @@ Parameters:
     Type: String
     Default: ""
     Description: Optional ARN of an SSM SecureString parameter containing TENANTS_JSON.
+  SecretsKmsKeyArns:
+    Type: String
+    Default: ""
+    Description: >-
+      Optional comma-separated KMS key ARNs used to encrypt the SSM SecureString
+      tenant secrets. Required only when they use customer-managed keys.
 
 Conditions:
   HasCertificate: !Not [!Equals [!Ref CertificateArn, ""]]
@@ -77,6 +84,7 @@ Conditions:
     Fn::Or:
       - Condition: UseAuthTokenSecret
       - Condition: UseTenantsJsonSecret
+  UseSecretsKmsKeys: !Not [!Equals [!Ref SecretsKmsKeyArns, ""]]
 
 Resources:
   LogGroup:
@@ -111,6 +119,13 @@ Resources:
             Resource:
               - !If [UseAuthTokenSecret, !Ref AuthTokenSsmParameterArn, !Ref AWS::NoValue]
               - !If [UseTenantsJsonSecret, !Ref TenantsJsonSsmParameterArn, !Ref AWS::NoValue]
+          - !If
+            - UseSecretsKmsKeys
+            - Effect: Allow
+              Action:
+                - kms:Decrypt
+              Resource: !Split [",", !Ref SecretsKmsKeyArns]
+            - !Ref AWS::NoValue
 
   TaskRole:
     Type: AWS::IAM::Role
