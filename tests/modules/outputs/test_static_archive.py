@@ -39,6 +39,7 @@ class FakeS3:
 
     objects: dict[str, bytes] = field(default_factory=dict)
     cache_control: dict[str, str] = field(default_factory=dict)
+    content_types: dict[str, str] = field(default_factory=dict)
     hashes: dict[str, str] = field(default_factory=dict)
     puts: list[str] = field(default_factory=list)
     heads: list[str] = field(default_factory=list)
@@ -58,6 +59,7 @@ class FakeS3:
         self.puts.append(key)
         self.objects[key] = data
         self.cache_control[key] = cache_control
+        self.content_types[key] = content_type
         self.hashes[key] = hashlib.sha256(data).hexdigest()
 
     def get(self, key: str) -> bytes | None:
@@ -79,6 +81,7 @@ class FakeS3:
         self.deletes.append(key)
         self.objects.pop(key, None)
         self.cache_control.pop(key, None)
+        self.content_types.pop(key, None)
         self.hashes.pop(key, None)
 
 
@@ -101,6 +104,8 @@ def make_output(
     name: str = "archive",
     http_get: Any = None,
     duration_prober: Any = None,
+    phone_chunk_max_seconds: int = 300,
+    phone_chunk_max_bytes: int = 8 * 1024 * 1024,
     **options: Any,
 ) -> StaticArchiveOutput:
     opts = {
@@ -130,6 +135,8 @@ def make_output(
         clock=fixed_clock,
         http_get=http_get,
         duration_prober=duration_prober,
+        phone_chunk_max_seconds=phone_chunk_max_seconds,
+        phone_chunk_max_bytes=phone_chunk_max_bytes,
     )
 
 

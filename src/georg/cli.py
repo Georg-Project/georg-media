@@ -30,6 +30,7 @@ DEFAULT_CONFIG = Path("georg.toml")
 SAMPLE_MS = 120_000
 SAMPLE_SPEC = RenditionSpec(name="sample", span="service", channels=2, vbr_quality=2)
 _TIMESTAMP = re.compile(r"^(?:(?:(\d+):)?(\d{1,2}):)?(\d+(?:\.\d+)?)$")
+_PHONE_SERVICE_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def parse_timestamp(value: str) -> int:
@@ -260,6 +261,51 @@ def _reprocess(args: argparse.Namespace) -> int:
                 part.included = part.id in selected
     job_id = JobQueue(engine).enqueue(PROCESS, {"service_id": args.service_id, "reprocess": True})
     print(f"queued reprocess job {job_id} for service {args.service_id}")
+    return 0
+
+
+def scan_phone_service_files(directory: Path) -> tuple[list[tuple[date, Path]], list[str]]:
+    """Valid dated MP3s in `directory`, plus invalid MP3 filenames for the operator."""
+    if not directory.is_dir():
+        raise GeorgError(f"{directory} is not a directory")
+    try:
+        children = sorted(directory.iterdir(), key=lambda path: path.name)
+    except OSError as exc:
+        raise GeorgError(f"cannot scan {directory}: {exc}") from exc
+    files: list[tuple[date, Path]] = []
+    invalid: list[str] = []
+    for path in children:
+        if not path.is_file() or path.suffix != ".mp3":
+            continue
+        if not _PHONE_SERVICE_DATE.fullmatch(path.stem):
+            invalid.append(path.name)
+            continue
+        try:
+            service_date = date.fromisoformat(path.stem)
+        except ValueError:
+            invalid.append(path.name)
+            continue
+        files.append((service_date, path))
+    files.sort(key=lambda item: (item[0].isoformat(), item[1].name))
+    return files, invalid
+
+
+def _archive_import_phone_services(args: argparse.Namespace) -> int:
+    from georg.db.engine import session_factory
+    from georg.pipeline.service import _build_static_archive_output
+
+    config, engine = _open(args)
+    config = _with_saved_settings(config, engine)
+    files, invalid = scan_phone_service_files(args.directory)
+    output = _build_static_archive_output(config, session_factory(engine), args.output)
+    result = output.import_phone_service_files(files)
+    print(
+        f"processed {result.files} phone service MP3(s) into output {args.output!r}: "
+        f"{result.uploaded} uploaded, {result.attached} existing state(s) updated, "
+        f"{result.created} service-only state(s) created, {result.unchanged} unchanged"
+    )
+    if invalid:
+        print("skipped invalid MP3 filename(s): " + ", ".join(invalid))
     return 0
 
 
@@ -1063,6 +1109,27 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run", action="store_true", help="validate without writing archive storage"
     )
     import_legacy.set_defaults(handler=_import_legacy)
+
+    archive = commands.add_parser(
+        "archive",
+        help="manage static-archive publications",
+        description="Additive management commands for static_archive outputs.",
+    )
+    archive_commands = archive.add_subparsers(
+        dest="archive_command", metavar="COMMAND", required=True
+    )
+    import_phone = archive_commands.add_parser(
+        "import-phone-services",
+        help="import legacy YYYY-MM-DD.mp3 full-service phone recordings",
+        description="Scan a directory for MP3 files named exactly YYYY-MM-DD.mp3, "
+        "upload them content-addressed into one static_archive output, attach them "
+        "to matching sermon publication states, and create phone-only service "
+        "entries for dates without a sermon. Invalid MP3 filenames are skipped.",
+    )
+    import_phone.add_argument("--output", required=True, help="static_archive output name")
+    import_phone.add_argument("directory", type=Path, help="directory of YYYY-MM-DD.mp3 files")
+    import_phone.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    import_phone.set_defaults(handler=_archive_import_phone_services)
 
     backfill_topics = commands.add_parser(
         "backfill-topics",

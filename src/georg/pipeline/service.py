@@ -496,7 +496,7 @@ def _store_files(
             ref = ref.model_copy(update={"duration_ms": ffmpeg.probe(path).duration_ms})
             meta["boundaries"] = _bounds_key(result.boundaries)
         artifact = artifacts.add(service_id, kind, ref, storage_key=ref.sha256, meta=meta)
-        if kind == "sermon_audio" and sermon_audio_id is None:
+        if kind == "sermon_audio" and (sermon_audio_id is None or name == "sermon"):
             sermon_audio_id = artifact.id
     return sermon_audio_id
 
@@ -745,7 +745,8 @@ def publish_sermon(
     errors: list[ModuleError] = []
     actor_detail = {"approver": approver} if approver else {}
     for target in targets:
-        missing = target.renditions - content.files.keys()
+        required_renditions = getattr(target, "required_renditions", target.renditions)
+        missing = required_renditions - content.files.keys()
         if missing:
             errors.append(
                 ModuleError(f"{target.name}: not rendered yet: {sorted(missing)}", retryable=True)

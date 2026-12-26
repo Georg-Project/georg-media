@@ -89,7 +89,7 @@ metadata = { type = "rules" }
 # `llm` extra) picks the readings the sermon is about. Picks are cached in results_dir.
 # metadata = { type = "rules", options = { service_time = "12:00", title = "Sermon for {occasion}", preacher_from_documents = false, scripture = { results_dir = "/var/lib/georg/cache/scripture", llm = { cache_dir = "/var/lib/georg/models" } } } }
 
-# Renditions default to sermon, service_hq and service_phone. A built-in whole-recording
+# Renditions default to sermon, service_hq, service_phone and sermon_phone. A built-in whole-recording
 # `preview` (for the review page's player) is always made; that name is reserved.
 
 # Needs the georg-bridge plugin (wordpress/georg-bridge) with the same key id and key in the

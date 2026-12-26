@@ -83,6 +83,10 @@ BRANDING_FIELDS: frozenset[str] = frozenset(
         "feed_owner_email",
         "feed_migration_mode",
         "year_grouping",
+        "phone_sermon_rendition",
+        "phone_service_rendition",
+        "phone_limit",
+        "phone_greeting_url",
     }
 )
 
@@ -150,6 +154,36 @@ def register_module_routes(
         except ConfigError:
             return False
 
+    def _effective_output_renditions(
+        module_type: str,
+        renditions: tuple[str, ...],
+        options: dict[str, Any],
+        previous_options: dict[str, Any] | None = None,
+    ) -> tuple[str, ...]:
+        """Configured archive phone renditions are required output artifacts too."""
+        if module_type != "static_archive":
+            return renditions
+        phone_fields = ("phone_sermon_rendition", "phone_service_rendition")
+
+        def configured_phone_renditions(source: dict[str, Any]) -> set[str]:
+            configured: set[str] = set()
+            for field in phone_fields:
+                rendition = source.get(field)
+                if isinstance(rendition, str) and rendition:
+                    configured.add(rendition)
+            return configured
+
+        current_phone = configured_phone_renditions(options)
+        previous_phone = (
+            configured_phone_renditions(previous_options) if previous_options is not None else set()
+        )
+        removable = previous_phone - current_phone
+        effective = [r for r in dict.fromkeys(renditions) if r not in removable]
+        for rendition in sorted(current_phone):
+            if rendition not in effective:
+                effective.append(rendition)
+        return tuple(effective)
+
     def _validate_output_invariants(
         name: str,
         module_type: str,
@@ -165,6 +199,12 @@ def register_module_routes(
             opt_r = options.get("rendition")
             if not isinstance(opt_r, str) or not opt_r or opt_r not in known_renditions:
                 return f"Unknown rendition {opt_r!r}."
+        for phone_field in ("phone_sermon_rendition", "phone_service_rendition"):
+            phone_rendition = options.get(phone_field)
+            if phone_rendition is not None and (
+                not isinstance(phone_rendition, str) or phone_rendition not in known_renditions
+            ):
+                return f"Unknown rendition {phone_rendition!r}."
         # Valid 32-byte base64url placeholder so key-length validators pass for stored/env refs.
         dummy = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
         safe_opts = {
@@ -321,6 +361,10 @@ def register_module_routes(
             "addressing_style",
             "cloudfront_distribution_id",
             "rendition",
+            "phone_sermon_rendition",
+            "phone_service_rendition",
+            "phone_limit",
+            "phone_greeting_url",
             "background",
             "surface",
             "text",
@@ -415,6 +459,8 @@ def register_module_routes(
         transcript = bool(form.get("transcript"))
 
         options, new_secrets, _, err, field_errors = parse_form_options(module_type, form)
+        if kind == "output":
+            renditions = _effective_output_renditions(module_type, renditions, options)
         if not MODULE_NAME_RE.match(name):
             err = err or ("Name must start with a lowercase letter and use only a-z, 0-9, _ or -.")
             field_errors.setdefault(
@@ -545,6 +591,10 @@ def register_module_routes(
         options, new_secrets, clear_secrets, err, field_errors = parse_form_options(
             module_type, form, existing_options=prev_options
         )
+        if kind == "output":
+            renditions = _effective_output_renditions(
+                module_type, renditions, options, previous_options=prev_options
+            )
         if not err and kind == "output":
             err = _validate_output_invariants(name, module_type, options, renditions, transcript)
         if not err:
@@ -653,6 +703,10 @@ def register_module_routes(
         options, new_secrets, _, err, _ = parse_form_options(
             module_type, form, existing_options=existing_options
         )
+        if kind == "output":
+            renditions = _effective_output_renditions(
+                module_type, renditions, options, previous_options=existing_options
+            )
         if err:
             result = CheckResult(False, err)
             return render(request, "_check_result.html", {"result": result}, user=user)

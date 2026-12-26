@@ -113,6 +113,61 @@ pages, the theme stylesheet, the feed, and search indexes are regenerated withou
 re-uploading or reprocessing any sermon audio. You can also press **Rebuild archive**
 on the output's edit page at any time.
 
+## Dial-a-Sermon phone manifest
+
+Dial-a-Sermon is an optional additive channel on the static archive. It does not
+replace or change the separate SFTP phone output. Set **Phone sermon rendition**
+(for example `sermon_phone`), **Phone service rendition** (for example
+`service_phone`), or both in the archive output's advanced settings. When either is
+set, the output requests that rendition in addition to its principal sermon rendition,
+publishes the resulting MP3 content-addressed below `assets/media/`, and writes
+`phone/manifest.json` with schema version 1. New web configurations store those phone
+renditions in the output's rendition selection; existing configurations that still list
+only the principal rendition remain valid and request the same union. When neither phone
+rendition is set, no `phone/` object is written and existing archives are unchanged.
+
+Each manifest item is newest-first and contains the service date, nullable title,
+occasion, preacher, and the available sermon/service audio URLs and durations in
+seconds. A sermon without a phone-specific sermon rendition falls back to its main
+published sermon audio so legacy-imported sermons remain callable; a missing optional
+phone rendition also does not block publication of the principal sermon rendition.
+`phone_limit = 0`
+includes every item with at least one audio URL; a positive limit keeps only the
+newest that many items. `phone_greeting_url` may point at an HTTPS-hosted custom
+greeting MP3 and is otherwise `null`. The manifest's `generated_at` is derived from
+the included publication states rather than the build clock, so rebuilding unchanged
+content does not change the object or cause an unnecessary upload.
+
+Phone audio is limited to 300 seconds (5 minutes) and 8 MiB (`8 * 1024 * 1024` bytes) per chunk,
+safely below common telephony-provider `<Play>` limits. Audio within both limits is
+stored unchanged as one chunk. Longer or larger audio is split losslessly with FFmpeg
+stream-copy segments; segment sizing accounts for the file's average bitrate and MP3
+frame granularity, every chunk is duration- and byte-checked, and an over-limit
+chunk causes a shorter re-split. The ordered chunks are uploaded content-addressed below `assets/media/`.
+Publication state stores that ordered `chunks` list and total duration while keeping
+top-level `key`/`sha256` pointed at the first chunk for compatibility. In the manifest,
+singular `sermon_audio_url` and `service_audio_url` are first-chunk URLs, while
+`sermon_audio_urls` and `service_audio_urls` are the ordered chunk URL lists (`[]`
+when the track is absent). The legacy service importer applies the same chunking.
+
+Churches moving from an existing Dial-a-Sermon server can import full-service MP3s
+named exactly `YYYY-MM-DD.mp3`:
+
+```sh
+georg archive import-phone-services --output archive /path/to/mp3s
+```
+
+The importer skips differently named MP3s with a summary, uploads each valid file
+content-addressed, and runs one archive rebuild. If published sermon states exist for
+a date, the service audio is attached to them without changing sermon metadata or
+sermon audio. If no sermon state exists for the date, Georg creates a service-only
+publication state: it appears in `phone/manifest.json` with no sermon URL, but is
+excluded from sermon HTML pages and listings, browse pages, search, `catalog.json`,
+`latest.json`, and the podcast feed. If a sermon is later published for a service-only
+date, the manifest attaches the imported service audio to the sermon item instead of
+listing a duplicate service-only item. Re-running the import with the same files is
+idempotent.
+
 ## Test connection
 
 **Test connection** checks bucket access, writes one small temporary write-probe object
