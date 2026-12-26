@@ -44,6 +44,7 @@ class FakeS3:
     heads: list[str] = field(default_factory=list)
     deletes: list[str] = field(default_factory=list)
     fail_on_put: int | None = None
+    fail_on_put_key: str | None = None
     _put_count: int = 0
 
     def put(self, key: str, data: bytes, *, content_type: str, cache_control: str) -> None:
@@ -51,6 +52,9 @@ class FakeS3:
         if self.fail_on_put is not None and self._put_count == self.fail_on_put:
             self.fail_on_put = None  # fail once, then recover
             raise PutError(f"injected failure on put {self._put_count}")
+        if self.fail_on_put_key == key:
+            self.fail_on_put_key = None  # fail once, then recover
+            raise PutError(f"injected failure on put key {key}")
         self.puts.append(key)
         self.objects[key] = data
         self.cache_control[key] = cache_control
@@ -991,6 +995,26 @@ def test_preacher_whitespace_variants_merge_into_one_person(tmp_path: Path) -> N
     assert preacher_pages == ["preachers/john-smith/index.html"]
     page = store.objects[preacher_pages[0]].decode()
     assert page.count('<li class="sermon-entry">') == 2
+
+
+def test_interrupted_update_marks_manifest_incomplete_and_republish_restores(
+    tmp_path: Path,
+) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(make_request(tmp_path, transcript="Original words here indeed."))
+    sermon_key = next(key for key in store.objects if key.startswith("sermons/"))
+    original_page = store.objects[sermon_key]
+
+    store.fail_on_put_key = "index.html"
+    with pytest.raises(PutError):
+        output.publish(make_request(tmp_path, title="Interrupted update"))
+    assert store.objects[sermon_key] != original_page
+    manifest = json.loads(store.objects["_meta/build.json"])
+    assert manifest["complete"] is False
+
+    output.publish(make_request(tmp_path, transcript="Original words here indeed."))
+    assert store.objects[sermon_key] == original_page
 
 
 def test_interrupted_write_restored_on_republish(tmp_path: Path) -> None:

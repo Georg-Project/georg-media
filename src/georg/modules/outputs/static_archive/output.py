@@ -1160,6 +1160,13 @@ class StaticArchiveOutput:
             return 3
 
         complete_prior = prior_manifest.get("complete") is True
+        if complete_prior:
+            prior_invalidation = prior_manifest.get("invalidation")
+            self._write_build_manifest(
+                prior_objects,
+                invalidation_id=prior_invalidation if isinstance(prior_invalidation, str) else None,
+                complete=False,
+            )
         verify_objects = verify_existing or not complete_prior
         for rel in sorted(proposed, key=lambda r: (order(r), r)):
             obj = proposed[rel]
