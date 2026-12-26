@@ -880,7 +880,11 @@ class StaticArchiveOutput:
                 "updated_at": now,
             }
             prior_phone_audio = (prior or {}).get("phone_audio")
-            if isinstance(prior_phone_audio, dict) and prior_phone_audio:
+            if (
+                str((prior or {}).get("service_date") or "") == item.service_date.isoformat()
+                and isinstance(prior_phone_audio, dict)
+                and prior_phone_audio
+            ):
                 state["phone_audio"] = dict(prior_phone_audio)
             state["content_hash"] = hashlib.sha256(
                 _json_bytes(
