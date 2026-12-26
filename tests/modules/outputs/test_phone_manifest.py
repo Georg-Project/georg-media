@@ -21,6 +21,7 @@ from georg.modules.outputs.static_archive.output import (
     STATE_SCHEMA_PHONE_SERVICE,
     ExternalSermonImport,
     StaticArchiveOutput,
+    _probe_audio_duration_ms,
 )
 
 from .test_static_archive import AUDIO, FakeS3, make_output, make_request
@@ -270,6 +271,30 @@ def test_published_phone_audio_splits_into_ordered_chunks(
     manifest_bytes = store.objects["phone/manifest.json"]
     output.rebuild()
     assert store.objects["phone/manifest.json"] == manifest_bytes
+
+
+@pytest.mark.parametrize(
+    ("metadata_ms", "packet_ms", "expected_ms"),
+    [(3000, 3056, 3000), (1000, 5000, 5000)],
+    ids=["small-padding-difference", "metadata-underestimate"],
+)
+def test_mp3_duration_probe_compares_metadata_with_packet_duration(
+    monkeypatch: Any, metadata_ms: int, packet_ms: int, expected_ms: int
+) -> None:
+    monkeypatch.setattr(ffmpeg, "packet_audio_duration_ms", lambda path: packet_ms)
+    monkeypatch.setattr(
+        ffmpeg,
+        "probe",
+        lambda path: ffmpeg.MediaInfo(
+            duration_ms=metadata_ms,
+            has_audio=True,
+            has_video=False,
+            sample_rate=22050,
+            channels=1,
+        ),
+    )
+
+    assert _probe_audio_duration_ms(b"mp3 bytes", ".mp3") == expected_ms
 
 
 def test_chunk_duration_falls_back_to_packets_when_metadata_probe_fails(
