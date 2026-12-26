@@ -71,6 +71,7 @@ def test_ecs_streamer_template_secret_and_tenant_parameters() -> None:
     assert "AuthToken" not in params
     assert "TenantsJson" not in params
     assert params["StreamPublicBaseUrl"]["AllowedPattern"] == "^wss://.+"
+    assert params["SecretsKmsKeyArns"]["Type"] == "CommaDelimitedList"
     for name in (
         "UseAuthTokenSecret",
         "UseTenantsJsonSecret",

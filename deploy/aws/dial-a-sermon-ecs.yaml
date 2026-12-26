@@ -69,7 +69,7 @@ Parameters:
     Default: ""
     Description: Optional ARN of an SSM SecureString parameter containing TENANTS_JSON.
   SecretsKmsKeyArns:
-    Type: String
+    Type: CommaDelimitedList
     Default: ""
     Description: >-
       Optional comma-separated KMS key ARNs used to encrypt the SSM SecureString
@@ -84,7 +84,7 @@ Conditions:
     Fn::Or:
       - Condition: UseAuthTokenSecret
       - Condition: UseTenantsJsonSecret
-  UseSecretsKmsKeys: !Not [!Equals [!Ref SecretsKmsKeyArns, ""]]
+  UseSecretsKmsKeys: !Not [!Equals [!Join ["", !Ref SecretsKmsKeyArns], ""]]
 
 Resources:
   LogGroup:
@@ -124,7 +124,7 @@ Resources:
             - Effect: Allow
               Action:
                 - kms:Decrypt
-              Resource: !Split [",", !Ref SecretsKmsKeyArns]
+              Resource: !Ref SecretsKmsKeyArns
             - !Ref AWS::NoValue
 
   TaskRole:
