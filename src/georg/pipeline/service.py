@@ -438,13 +438,18 @@ def _fetch_marq_bulletin(
         assert settings.access_token is not None
         assert settings.refresh_token is not None
 
-        def persist(access_token: str, refresh_token: str, expires_at: datetime | None) -> None:
+        def persist(
+            access_token: str,
+            refresh_token: str,
+            expires_at: datetime | None,
+            expected_refresh_token: str,
+        ) -> None:
             with sessions.begin() as session:
                 MarqRepository(session).save_tokens(
                     access_token=access_token,
                     refresh_token=refresh_token,
                     expires_at=expires_at,
-                    expected_refresh_token=settings.refresh_token,
+                    expected_refresh_token=expected_refresh_token,
                 )
 
         with MarqClient(

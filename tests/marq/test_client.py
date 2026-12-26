@@ -71,10 +71,12 @@ def test_exchange_code() -> None:
 
 
 def test_refresh_rotates_and_persists_before_api_call() -> None:
-    events: list[tuple[str, str | None]] = []
+    events: list[tuple[str | None, ...]] = []
 
-    def persist(access: str, refresh: str, expires_at: datetime | None) -> None:
-        events.append(("persist", access))
+    def persist(
+        access: str, refresh: str, expires_at: datetime | None, expected_refresh: str
+    ) -> None:
+        events.append(("persist", access, expected_refresh))
         assert access == "access-2"
         assert refresh == "refresh-2"
         assert expires_at is not None
@@ -107,7 +109,46 @@ def test_refresh_rotates_and_persists_before_api_call() -> None:
     ) as client:
         projects = client.list_projects()
     assert [project["id"] for project in projects] == ["p1"]
-    assert events == [("persist", "access-2"), ("api", "Bearer access-2")]
+    assert events == [("persist", "access-2", "refresh-1"), ("api", "Bearer access-2")]
+
+
+def test_second_refresh_uses_rotated_grant_as_expected_token() -> None:
+    expected: list[str] = []
+    grants: list[str] = []
+
+    def persist(
+        access: str, refresh: str, expires_at: datetime | None, expected_refresh: str
+    ) -> None:
+        expected.append(expected_refresh)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "users.app.marq.com":
+            body = httpx.QueryParams(request.content.decode())
+            grants.append(body["refresh_token"])
+            number = len(grants) + 1
+            return httpx.Response(
+                200,
+                json={
+                    "access_token": f"access-{number}",
+                    "refresh_token": f"refresh-{number}",
+                    "expires_in": 0,
+                },
+            )
+        return httpx.Response(200, json={"projects": []})
+
+    with MarqClient(
+        client_id="client-1",
+        client_secret="secret-1",
+        access_token="access-1",
+        refresh_token="refresh-1",
+        expires_at=datetime.now(UTC) - timedelta(seconds=1),
+        persist_tokens=persist,
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        client.list_projects()
+        client.list_projects()
+    assert grants == ["refresh-1", "refresh-2"]
+    assert expected == ["refresh-1", "refresh-2"]
 
 
 def test_folders_projects_and_export_pdf(tmp_path: Path) -> None:
@@ -142,7 +183,9 @@ def test_folders_projects_and_export_pdf(tmp_path: Path) -> None:
             return httpx.Response(200, content=b"%PDF-1.4\n")
         return httpx.Response(404)
 
-    def persist(access: str, refresh: str, expires_at: datetime | None) -> None:
+    def persist(
+        access: str, refresh: str, expires_at: datetime | None, expected_refresh: str
+    ) -> None:
         raise AssertionError("unexpired token should not refresh")
 
     with MarqClient(

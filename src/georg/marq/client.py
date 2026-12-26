@@ -19,7 +19,7 @@ DEFAULT_SCOPE: Final = "project.content:readonly project.content.export offline_
 MAX_PDF_BYTES: Final = 25 * 1024 * 1024
 TOKEN_REFRESH_MARGIN: Final = timedelta(seconds=60)
 
-TokenPersisted = Callable[[str, str, datetime | None], None]
+TokenPersisted = Callable[[str, str, datetime | None, str], None]
 Sleep = Callable[[float], None]
 
 
@@ -246,7 +246,12 @@ class MarqClient:
         tokens = _token_response(response)
         # Marq invalidates the old pair immediately; the rotation is durable before
         # this client object is allowed to expose or use the new pair.
-        self.persist_tokens(tokens.access_token, tokens.refresh_token, tokens.expires_at)
+        self.persist_tokens(
+            tokens.access_token,
+            tokens.refresh_token,
+            tokens.expires_at,
+            self.refresh_token,
+        )
         self.access_token = tokens.access_token
         self.refresh_token = tokens.refresh_token
         self.expires_at = tokens.expires_at
