@@ -273,20 +273,13 @@ def test_published_phone_audio_splits_into_ordered_chunks(
     assert store.objects["phone/manifest.json"] == manifest_bytes
 
 
-@pytest.mark.parametrize(
-    ("metadata_ms", "packet_ms", "expected_ms"),
-    [(3000, 3056, 3000), (1000, 5000, 5000)],
-    ids=["small-padding-difference", "metadata-underestimate"],
-)
-def test_mp3_duration_probe_compares_metadata_with_packet_duration(
-    monkeypatch: Any, metadata_ms: int, packet_ms: int, expected_ms: int
-) -> None:
-    monkeypatch.setattr(ffmpeg, "packet_audio_duration_ms", lambda path: packet_ms)
+def test_mp3_duration_probe_prefers_packet_duration(monkeypatch: Any) -> None:
+    monkeypatch.setattr(ffmpeg, "packet_audio_duration_ms", lambda path: 3056)
     monkeypatch.setattr(
         ffmpeg,
         "probe",
         lambda path: ffmpeg.MediaInfo(
-            duration_ms=metadata_ms,
+            duration_ms=3000,
             has_audio=True,
             has_video=False,
             sample_rate=22050,
@@ -294,7 +287,7 @@ def test_mp3_duration_probe_compares_metadata_with_packet_duration(
         ),
     )
 
-    assert _probe_audio_duration_ms(b"mp3 bytes", ".mp3") == expected_ms
+    assert _probe_audio_duration_ms(b"mp3 bytes", ".mp3") == 3056
 
 
 def test_chunk_duration_falls_back_to_packets_when_metadata_probe_fails(
@@ -327,7 +320,7 @@ def test_chunk_duration_falls_back_to_packets_when_metadata_probe_fails(
 def test_legacy_phone_import_chunks_and_is_idempotent(tmp_path: Path) -> None:
     legacy = tmp_path / "2026-12-20.mp3"
     generated_mp3(legacy, duration_s=3.0)
-    input_duration_ms = ffmpeg.probe(legacy).duration_ms
+    input_duration_ms = ffmpeg.packet_audio_duration_ms(legacy)
     store = FakeS3()
     output = make_output(
         store,

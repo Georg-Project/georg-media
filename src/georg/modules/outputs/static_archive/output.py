@@ -77,7 +77,6 @@ PHONE_CHUNK_MAX_SECONDS = 300
 PHONE_CHUNK_MAX_BYTES = 8 * 1024 * 1024
 _PHONE_SEGMENT_MARGIN_SECONDS = 0.05
 _PHONE_SEGMENT_MIN_SECONDS = 0.05
-_MP3_DURATION_METADATA_TOLERANCE_MS = 250
 _SLUG_COLLISION = re.compile(r"^\d{4}-\d{2}-\d{2}-")
 
 HttpGet = Callable[[str, dict[str, str], float], tuple[int, dict[str, str], bytes]]
@@ -206,28 +205,13 @@ def _probe_audio_duration_ms(data: bytes, suffix: str = ".mp3") -> int | None:
         with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as handle:
             handle.write(data)
             tmp_path = Path(handle.name)
-        packet_duration_ms = None
         if ext == ".mp3":
             try:
-                packet_duration_ms = ffmpeg.packet_audio_duration_ms(tmp_path)
+                return ffmpeg.packet_audio_duration_ms(tmp_path)
             except Exception as packet_exc:
                 log.warning("static_archive: audio packet probe failed: %s", packet_exc)
-        try:
-            duration_ms = ffmpeg.probe(tmp_path).duration_ms
-        except Exception as metadata_exc:
-            if packet_duration_ms is None:
-                log.warning("static_archive: audio metadata probe failed: %s", metadata_exc)
-            duration_ms = None
-        if duration_ms is not None and duration_ms > 0:
-            if (
-                packet_duration_ms is not None
-                and packet_duration_ms - duration_ms > _MP3_DURATION_METADATA_TOLERANCE_MS
-            ):
-                return packet_duration_ms
-            return duration_ms
-        if packet_duration_ms is not None and packet_duration_ms > 0:
-            return packet_duration_ms
-        return None
+        duration_ms = ffmpeg.probe(tmp_path).duration_ms
+        return duration_ms if duration_ms > 0 else None
     except Exception as exc:
         log.warning("static_archive: audio duration probe failed: %s", exc)
         return None
