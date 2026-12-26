@@ -158,7 +158,7 @@ newly published phone rendition and each legacy imported service MP3 is also tra
 with FFmpeg to raw 16 kHz mono signed 16-bit little-endian PCM. PCM objects are immutable,
 content-addressed as `assets/media/<sha256>.pcm`, and served as `application/octet-stream`.
 The manifest then includes optional nullable `sermon_pcm_url` and `service_pcm_url` fields
-while retaining schema version 1; Lambda deployments and older consumers can ignore them.
+for tracks with PCM objects while retaining schema version 1; Lambda deployments and older consumers can ignore them.
 Enabling the option does not retroactively retranscode already-published states, because the
 archive's public state does not retain source bytes. Republish or re-import audio when PCM is
 needed for older items. The optional ECS streamer in

@@ -807,7 +807,7 @@ def test_legacy_phone_import_generates_pcm_when_enabled(tmp_path: Path) -> None:
     assert pcm["key"] in store.objects
     item = json.loads(store.objects["phone/manifest.json"])["items"][0]
     assert item["service_pcm_url"] == f"https://sermons.example.org/{pcm['key']}"
-    assert item["sermon_pcm_url"] is None
+    assert "sermon_pcm_url" not in item
 
 
 def test_default_ffmpeg_pcm_transcoder_produces_16khz_mono_s16le(tmp_path: Path) -> None:

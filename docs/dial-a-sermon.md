@@ -23,7 +23,7 @@ Archive preparation:
 
 1. Enable **Phone stream PCM** in the static archive output's advanced settings.
 2. Publish new phone renditions or re-run `georg archive import-phone-services` for legacy service MP3s that need stream playback.
-3. Confirm `phone/manifest.json` contains `sermon_pcm_url` or `service_pcm_url` for the expected tracks. Keys are absent when the option is disabled and null when an older publication has no PCM object.
+3. Confirm `phone/manifest.json` contains `sermon_pcm_url` or `service_pcm_url` for the expected tracks. Keys are absent when the option is disabled or when an older publication has no PCM object.
 4. Confirm every PCM object is anonymously reachable over HTTPS and supports byte-range requests. The streamer reads bounded ranges progressively; it never downloads an entire service into memory.
 
 Single-tenant configuration uses the same variable names as Lambda plus the public stream URL:

@@ -805,12 +805,14 @@ def phone_manifest_json(options: StaticArchiveOptions, states: list[dict[str, An
             "service_duration_s": service_duration if service_url else None,
         }
         if options.phone_stream_pcm:
-            item["sermon_pcm_url"] = (
+            sermon_pcm_url = (
                 _phone_pcm_url(options, phone_audio.get("sermon")) if sermon_url else None
             )
-            item["service_pcm_url"] = (
-                _phone_pcm_url(options, service_audio) if service_url else None
-            )
+            service_pcm_url = _phone_pcm_url(options, service_audio) if service_url else None
+            if sermon_pcm_url is not None:
+                item["sermon_pcm_url"] = sermon_pcm_url
+            if service_pcm_url is not None:
+                item["service_pcm_url"] = service_pcm_url
         rows.append((item, str(state.get("updated_at") or "")))
 
     rows.sort(
