@@ -15,6 +15,8 @@ from georg.core.types import ArtifactRef, PublicationRequest
 from georg.media import ffmpeg
 from georg.modules.outputs.static_archive import render
 from georg.modules.outputs.static_archive.output import (
+    PHONE_CHUNK_MAX_BYTES,
+    PHONE_CHUNK_MAX_SECONDS,
     STATE_SCHEMA_PHONE_SERVICE,
     ExternalSermonImport,
     StaticArchiveOutput,
@@ -151,6 +153,11 @@ def test_phone_renditions_upload_and_manifest_is_deterministic(tmp_path: Path) -
 
     output.rebuild()
     assert store.objects["phone/manifest.json"] == manifest_bytes
+
+
+def test_phone_chunk_defaults_match_telephony_contract() -> None:
+    assert PHONE_CHUNK_MAX_SECONDS == 300
+    assert PHONE_CHUNK_MAX_BYTES == 8 * 1024 * 1024
 
 
 def test_phone_audio_under_threshold_stays_one_chunk(tmp_path: Path) -> None:
