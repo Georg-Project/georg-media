@@ -960,6 +960,32 @@ def test_rebuild_repairs_missing_phone_pcm_object(tmp_path: Path) -> None:
     assert output.publication_is_current(request.publication_key)
 
 
+def test_replacement_phone_artifact_bypasses_missing_old_chunk(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = unchunked_output(
+        store,
+        **phone_options(),
+        phone_stream_pcm=True,
+        pcm_transcoder=fake_pcm_transcoder,
+    )
+    request = make_request(tmp_path)
+    add_phone_renditions(request, tmp_path)
+    output.publish(request)
+    initial_state = publication_states(store)[0]
+    old_chunk_key = initial_state["phone_audio"]["sermon"]["chunks"][0]["key"]
+    del store.objects[old_chunk_key]
+
+    replacement = artifact(tmp_path / "replacement-sermon-phone.mp3", b"replacement", 1_065_000)
+    republish = request.model_copy(update={"files": dict(request.files)})
+    republish.files["sermon_phone"] = replacement
+    republish.files.pop("service_phone")
+    output.publish(republish)
+
+    state = publication_states(store)[0]
+    assert state["phone_audio"]["sermon"]["sha256"] == replacement.sha256
+    assert output.publication_is_current(request.publication_key)
+
+
 def test_republish_repairs_unconfigured_service_phone_pcm(tmp_path: Path) -> None:
     store = FakeS3()
     transcoded: list[bytes] = []
