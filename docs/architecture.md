@@ -338,7 +338,7 @@ The legacy import wizard can include already-hosted historical audio in the stat
 
 Tooling: Python 3.12, `uv`, `ruff` (lint+format), `mypy --strict` on `core`/`pipeline`, `pytest`. CI runs lint, types, tests, an SPDX-header check (`# SPDX-License-Identifier: AGPL-3.0-only`, no copyright line), and a dependency-license allow-list check (`pip-licenses`). Dockerfile build is checked in CI.
 
-Web UI stack: server-rendered Jinja2 + htmx + wavesurfer.js (regions plugin). No SPA build chain. Footer shows version and a "Source code" link (AGPL §13 network-use offer; URL configurable for forks).
+Web UI stack: server-rendered Jinja2 + htmx + wavesurfer.js (regions plugin). No SPA build chain. Footer shows version and a "Source code" link (AGPL §13 network-use offer; URL configurable for forks via `GEORG_SOURCE_URL`). The link defaults to `/source.tar.gz`, an unauthenticated endpoint that downloads the exact source tree the running image was built from; see section 8.
 
 ## 7. AWS deployment (initial): stop-when-idle single instance
 
@@ -383,6 +383,7 @@ backup and a refuse-on-newer-DB guard.
 - CONTRIBUTING: contributions are submitted under AGPL-3.0-only to the extent the contributor has rights; no copyright assignment; DCO not required (can add later).
 - `docs/dependencies.md` + CI allow-list: MIT, BSD, Apache-2.0, ISC, PSF, LGPL (as library), MPL-2.0, GPL-3.0/AGPL-3.0 compatible. Notable: yt-dlp (Unlicense), FFmpeg invoked as a subprocess (container ships the distro build; its GPL/LGPL source is available via the distro — documented), TensorFlow (Apache-2.0) if the classifier needs it.
 - Reference POC scripts are kept out of the repo by default (see Q8).
+- AGPL §13 source offer: the Docker image build (`deploy/Dockerfile`) archives the exact build context into `/app/source.tar.gz` in a dedicated stage, allowlisting the tracked source entries and excluding untracked local state, so a dirty build checkout can never leak credentials or local files into the public download. `GET /source.tar.gz` serves it unauthenticated — even when sign-in is enabled — as `application/gzip` with a versioned filename. Outside Docker (e.g. local `uv run`) the file does not exist, so the endpoint answers a clean `404` explaining the fallback: point the `GEORG_SOURCE_TARBALL` environment variable at a source archive to serve one in development. Decision: owner-approved 2026-12-26, see [ADR 0002](adr/0002-licensing.md).
 
 ## 9. Unresolved design decisions
 
