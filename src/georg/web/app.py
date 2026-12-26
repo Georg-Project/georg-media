@@ -34,8 +34,8 @@ from georg.core.secrets import DB_SECRET_PLACEHOLDER, oidc_auth_db_secret_ref
 from georg.core.settings import replace_config
 from georg.core.types import ServiceBoundaries
 from georg.db.engine import session_factory
-from georg.db.models import USER_ROLES, Artifact, Publication, SermonRevision, Service
 from georg.db.marq_store import marq_configured
+from georg.db.models import USER_ROLES, Artifact, Publication, SermonRevision, Service
 from georg.db.module_store import load_effective_config_if_changed, make_secret_resolver
 from georg.db.oidc_auth_store import OidcAuthRepository
 from georg.db.repositories import (
