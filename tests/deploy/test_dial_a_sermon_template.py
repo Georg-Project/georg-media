@@ -47,6 +47,7 @@ def test_dial_a_sermon_template_security_and_runtime() -> None:
     assert function["Runtime"] == "python3.12"
     assert function["Handler"] == "georg.dial_a_sermon.lambda_handler.handler"
     assert function["Environment"]["Variables"]["PROVIDER"] == {"Ref": "Provider"}
+    assert "ReservedConcurrentExecutions" not in function
     url = doc["Resources"]["FunctionUrl"]["Properties"]
     assert url["AuthType"] == "NONE"
     permission = doc["Resources"]["FunctionUrlPublicPermission"]["Properties"]

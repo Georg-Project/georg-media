@@ -64,7 +64,6 @@ Resources:
       Handler: georg.dial_a_sermon.lambda_handler.handler
       MemorySize: 128
       Timeout: 10
-      ReservedConcurrentExecutions: 4
       Role: !GetAtt FunctionRole.Arn
       Code:
         S3Bucket: !Ref DeploymentBucket
