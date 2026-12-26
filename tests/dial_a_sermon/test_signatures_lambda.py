@@ -12,7 +12,6 @@ from typing import Any
 from georg.dial_a_sermon import lambda_handler
 from georg.dial_a_sermon.manifest import parse_manifest
 from georg.dial_a_sermon.signatures import (
-    canonical_plivo_params,
     verify_plivo_signature,
     verify_twilio_signature,
 )
@@ -57,7 +56,8 @@ def test_plivo_matches_documented_signing_example() -> None:
     }
     base = "https://example.com/abcd?foo=bar"
     canonical = base + ".CallUUIDexample-call-idDigits1234From+15551111111To+15555555555"
-    digest = hmac.new(TOKEN.encode(), f"{canonical}.example-nonce".encode(), hashlib.sha256).digest()
+    signing = f"{canonical}.example-nonce".encode()
+    digest = hmac.new(TOKEN.encode(), signing, hashlib.sha256).digest()
     expected = base64.b64encode(digest).decode()
     assert verify_plivo_signature(TOKEN, url, params, "example-nonce", expected)
 
