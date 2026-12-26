@@ -406,7 +406,7 @@ def _document_texts(source: InputSource, item: SourceItem, dest_dir: Path) -> di
         if not isinstance(name, str):
             continue
         if not is_supported(name):
-            log.info("skipping document %r: only .docx and .txt are read", name)
+            log.info("skipping document %r: only .docx, .pdf, and .txt are read", name)
             continue
         try:
             path = source.fetch_document(item, name, dest_dir)
