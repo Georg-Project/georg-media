@@ -230,6 +230,7 @@ def test_twilio_first_chunk_announces_and_redirects_to_next_chunk() -> None:
         "idx": "0",
         "kind": "sermon",
         "chunk": "1",
+        "item_id": "chunked",
     }
 
 
@@ -310,3 +311,22 @@ def test_play_input_without_digit_continues_after_natural_chunk_completion() -> 
 
     final = chunked_xml("twilio", {**base, "chunk": "2"})
     assert "Press 1 to hear it again" in text(final)
+
+
+def test_item_id_keeps_chunk_playback_on_same_recording_after_reordering() -> None:
+    manifest = chunked_manifest()
+    params = {
+        "route": "play_input",
+        "idx": "0",
+        "kind": "sermon",
+        "chunk": "0",
+        "item_id": "chunked",
+    }
+    body = handle_webhook("twilio", BASE, manifest, params)  # type: ignore[arg-type]
+    root = ET.fromstring(body)
+    assert root.find("Gather/Play").text == f"{ORIGIN}/media/chunk-2.mp3"  # type: ignore[union-attr]
+
+    missing = handle_webhook(  # type: ignore[arg-type]
+        "twilio", BASE, manifest, {**params, "item_id": "older-recording"}
+    )
+    assert "That choice is not available" in text(ET.fromstring(missing))

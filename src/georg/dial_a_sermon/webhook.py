@@ -97,6 +97,15 @@ def invalid_choice(renderer: VoiceRenderer, base_url: str, route: str, **params:
     return renderer.render(response)
 
 
+def resolve_item_index(manifest: PhoneManifest, index: int, item_id: str | None) -> int | None:
+    if item_id:
+        for position, item in enumerate(manifest.items):
+            if item.id == item_id:
+                return position
+        return None
+    return index if 0 <= index < len(manifest.items) else None
+
+
 def playback(
     renderer: VoiceRenderer,
     base_url: str,
@@ -115,7 +124,9 @@ def playback(
     response = renderer.response()
     gather = renderer.gather(
         response,
-        action_url(base_url, route="play_input", idx=index, kind=kind, chunk=chunk),
+        action_url(
+            base_url, route="play_input", idx=index, kind=kind, chunk=chunk, item_id=item.id
+        ),
         timeout=1,
     )
     if chunk == 0:
@@ -128,10 +139,14 @@ def playback(
     if chunk + 1 < len(urls):
         renderer.redirect(
             response,
-            action_url(base_url, route="play", idx=index, kind=kind, chunk=chunk + 1),
+            action_url(
+                base_url, route="play", idx=index, kind=kind, chunk=chunk + 1, item_id=item.id
+            ),
         )
     else:
-        renderer.redirect(response, action_url(base_url, route="post", idx=index, kind=kind))
+        renderer.redirect(
+            response, action_url(base_url, route="post", idx=index, kind=kind, item_id=item.id)
+        )
     return renderer.render(response)
 
 
@@ -231,7 +246,9 @@ def post_response(
     other_kind = "service" if kind == "sermon" else "sermon"
     has_other = item_url(item, other_kind) is not None
     response = renderer.response()
-    gather = renderer.gather(response, action_url(base_url, route="post", idx=index, kind=kind))
+    gather = renderer.gather(
+        response, action_url(base_url, route="post", idx=index, kind=kind, item_id=item.id)
+    )
     renderer.say(gather, "Press 1 to hear it again.")
     if has_other:
         renderer.say(gather, f"Press 2 to hear the {kind_name(other_kind)}.")
@@ -257,6 +274,11 @@ def handle_dtmf(
     index = _int_param(params, "idx")
     page = _int_param(params, "page")
     kind = params.get("kind", "sermon")
+    if route in {"play", "play_input", "post"}:
+        resolved = resolve_item_index(manifest, index, params.get("item_id"))
+        if resolved is None:
+            return invalid_choice(renderer, base_url, "menu")
+        index = resolved
     key = digit(params)
     if key is None:
         if route == "play_input" and 0 <= index < len(manifest.items):
@@ -351,20 +373,26 @@ def handle_webhook(
     if route == "item":
         return item_response(renderer, base_url, manifest, _int_param(params, "idx"))
     if route == "play":
+        index = resolve_item_index(manifest, _int_param(params, "idx"), params.get("item_id"))
+        if index is None:
+            return invalid_choice(renderer, base_url, "menu")
         return playback(
             renderer,
             base_url,
             manifest,
-            _int_param(params, "idx"),
+            index,
             params.get("kind", "sermon"),
             _int_param(params, "chunk"),
         )
     if route == "post":
+        index = resolve_item_index(manifest, _int_param(params, "idx"), params.get("item_id"))
+        if index is None:
+            return invalid_choice(renderer, base_url, "menu")
         return post_response(
             renderer,
             base_url,
             manifest,
-            _int_param(params, "idx"),
+            index,
             params.get("kind", "sermon"),
         )
     return menu_response(renderer, base_url, manifest)
