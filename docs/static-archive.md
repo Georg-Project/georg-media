@@ -138,7 +138,7 @@ greeting MP3 and is otherwise `null`. The manifest's `generated_at` is derived f
 the included publication states rather than the build clock, so rebuilding unchanged
 content does not change the object or cause an unnecessary upload.
 
-Phone audio is limited to 1200 seconds and 8 MiB (`8 * 1024 * 1024` bytes) per chunk,
+Phone audio is limited to 300 seconds (5 minutes) and 8 MiB (`8 * 1024 * 1024` bytes) per chunk,
 safely below common telephony-provider `<Play>` limits. Audio within both limits is
 stored unchanged as one chunk. Longer or larger audio is split losslessly with FFmpeg
 stream-copy segments; segment sizing accounts for the file's average bitrate, every
