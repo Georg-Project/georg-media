@@ -47,9 +47,22 @@ SOURCE_LABELS = {
     "restore": "Restored",
 }
 
+
 # Options whose change rethemes or re-labels the public archive without touching any
 # sermon audio: saving one of them on an enabled `static_archive` output enqueues a
 # lightweight rebuild job (ADR 0006 §7).
+def _branding_bool_fields() -> frozenset[str]:
+    """Boolean branding fields: absent in options saved before they existed, so a
+    missing stored value means the same as `False` when comparing for changes."""
+    from georg.modules.outputs.static_archive.options import StaticArchiveOptions
+
+    return frozenset(
+        name
+        for name, field in StaticArchiveOptions.model_fields.items()
+        if field.annotation is bool and name in BRANDING_FIELDS
+    )
+
+
 BRANDING_FIELDS: frozenset[str] = frozenset(
     {
         "base_url",
@@ -88,6 +101,7 @@ BRANDING_FIELDS: frozenset[str] = frozenset(
         "phone_stream_pcm",
         "phone_limit",
         "phone_greeting_url",
+        "include_bulletin_pdf",
     }
 )
 
@@ -367,6 +381,7 @@ def register_module_routes(
             "phone_stream_pcm",
             "phone_limit",
             "phone_greeting_url",
+            "include_bulletin_pdf",
             "background",
             "surface",
             "text",
@@ -664,8 +679,17 @@ def register_module_routes(
         apply_database_settings()
         rebuild_enqueued = False
         if module_type == "static_archive" and mod.enabled:
+            bool_fields = _branding_bool_fields()
+
+            def branding_value(values: Any, field: str) -> Any:
+                value = values.get(field)
+                if value is None and field in bool_fields:
+                    return False
+                return value
+
             branding_changed = any(
-                prev_options.get(field) != options.get(field) for field in BRANDING_FIELDS
+                branding_value(prev_options, field) != branding_value(options, field)
+                for field in BRANDING_FIELDS
             )
             if branding_changed:
                 rebuild_enqueued = _enqueue_rebuild(queue, name) is not None
