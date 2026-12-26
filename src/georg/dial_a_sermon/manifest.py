@@ -1,0 +1,162 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Manifest loading, validation, caching, and spoken labels."""
+
+import calendar
+import json
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from typing import cast
+
+MAX_MANIFEST_BYTES = 1024 * 1024
+CACHE_TTL_SECONDS = 60.0
+
+
+@dataclass(frozen=True)
+class ManifestItem:
+    id: str
+    date: str
+    title: str | None
+    occasion: str | None
+    preacher: str | None
+    sermon_audio_url: str | None
+    sermon_duration_s: int | None
+    service_audio_url: str | None
+    service_duration_s: int | None
+
+
+@dataclass(frozen=True)
+class PhoneManifest:
+    church_name: str
+    greeting_audio_url: str | None
+    items: tuple[ManifestItem, ...]
+
+
+def _text(value: object) -> str | None:
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _duration(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int) and value >= 0:
+        return value
+    if isinstance(value, float) and value >= 0:
+        return int(value)
+    return None
+
+
+def origin(url: str) -> tuple[str, str] | None:
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != "https" or not parsed.netloc:
+        return None
+    return parsed.scheme, parsed.netloc.lower()
+
+
+def locked_url(value: object, expected_origin: tuple[str, str]) -> str | None:
+    url = _text(value)
+    if not url or origin(url) != expected_origin:
+        return None
+    return url
+
+
+def parse_manifest(data: bytes, manifest_url: str) -> PhoneManifest:
+    expected_origin = origin(manifest_url)
+    if expected_origin is None:
+        raise ValueError("MANIFEST_URL must be an https URL")
+    if len(data) > MAX_MANIFEST_BYTES:
+        raise ValueError("manifest exceeds byte cap")
+    raw = json.loads(data.decode("utf-8"))
+    if not isinstance(raw, dict) or raw.get("schema") != 1:
+        raise ValueError("unsupported manifest schema")
+    items: list[ManifestItem] = []
+    raw_items = raw.get("items", [])
+    if not isinstance(raw_items, list):
+        raise ValueError("manifest items must be a list")
+    for position, obj in enumerate(raw_items):
+        if not isinstance(obj, dict):
+            continue
+        sermon_url = locked_url(obj.get("sermon_audio_url"), expected_origin)
+        service_url = locked_url(obj.get("service_audio_url"), expected_origin)
+        if not sermon_url and not service_url:
+            continue
+        item_id = _text(obj.get("id")) or f"item-{position}"
+        item_date = _text(obj.get("date")) or ""
+        items.append(
+            ManifestItem(
+                id=item_id,
+                date=item_date,
+                title=_text(obj.get("title")),
+                occasion=_text(obj.get("occasion")),
+                preacher=_text(obj.get("preacher")),
+                sermon_audio_url=sermon_url,
+                sermon_duration_s=_duration(obj.get("sermon_duration_s")),
+                service_audio_url=service_url,
+                service_duration_s=_duration(obj.get("service_duration_s")),
+            )
+        )
+    return PhoneManifest(
+        church_name=_text(raw.get("church_name")) or "the church",
+        greeting_audio_url=locked_url(raw.get("greeting_audio_url"), expected_origin),
+        items=tuple(items),
+    )
+
+
+def fetch_bytes(url: str, byte_cap: int = MAX_MANIFEST_BYTES) -> bytes:
+    request = urllib.request.Request(url, headers={"User-Agent": "georg-dial-a-sermon/1"})
+    with urllib.request.urlopen(request, timeout=4) as response:
+        limited = cast(bytes, response.read(byte_cap + 1))
+    if len(limited) > byte_cap:
+        raise ValueError("manifest exceeds byte cap")
+    return limited
+
+
+class ManifestCache:
+    def __init__(self, manifest_url: str, fetcher: Callable[[str], bytes] = fetch_bytes) -> None:
+        self.manifest_url = manifest_url
+        self.fetcher = fetcher
+        self._expires_at = 0.0
+        self._manifest: PhoneManifest | None = None
+
+    def get(self) -> PhoneManifest | None:
+        now = time.monotonic()
+        if self._manifest is not None and now < self._expires_at:
+            return self._manifest
+        try:
+            manifest = parse_manifest(self.fetcher(self.manifest_url), self.manifest_url)
+        except (OSError, ValueError, TypeError, json.JSONDecodeError, urllib.error.URLError):
+            return None
+        if not manifest.items:
+            return None
+        self._manifest = manifest
+        self._expires_at = now + CACHE_TTL_SECONDS
+        return manifest
+
+
+def _spoken_date(iso_date: str, today: date | None = None) -> str:
+    try:
+        parsed = date.fromisoformat(iso_date)
+    except ValueError:
+        return iso_date
+    now = today or datetime.now(UTC).date()
+    month = calendar.month_name[parsed.month]
+    if parsed.year == now.year:
+        return f"{month} {parsed.day}"
+    return f"{month} {parsed.day}, {parsed.year}"
+
+
+def spoken_label(item: ManifestItem, today: date | None = None) -> str:
+    spoken_date = _spoken_date(item.date, today)
+    if item.title:
+        if spoken_date.casefold() in item.title.casefold():
+            return item.title
+        return f"{item.title}, from {spoken_date}"
+    if item.occasion:
+        return f"{item.occasion}, {spoken_date}"
+    return f"from {spoken_date}"

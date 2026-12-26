@@ -1,0 +1,139 @@
+# Dial-a-Sermon operator runbook
+
+Dial-a-Sermon is an optional always-on telephone companion for the static sermon archive. A small AWS Lambda reads the archive's public `phone/manifest.json` and answers Twilio or Plivo voice webhooks with XML. It does not wake or connect to the Georg EC2 instance, database, job queue, or web process. See [ADR 0010](adr/0010-dial-a-sermon.md) for the architectural decision.
+
+The feature is intentionally stateless: the caller's menu position is encoded in callback query parameters. Every inbound request must carry a valid telephony-provider webhook signature.
+
+## Prerequisites
+
+1. A published static archive whose `phone/manifest.json` is publicly reachable over HTTPS, for example `https://archive.example.org/phone/manifest.json`.
+2. Greeting, sermon, and service audio objects served from the same HTTPS origin as that manifest.
+3. AWS permission to create a small deployment bucket object, IAM role, Lambda function, and Lambda Function URL.
+4. A Twilio or Plivo phone number and its account auth token.
+5. Python 3.12 and `uv` for building the package locally or in CI.
+
+No Python runtime dependencies are packaged. The zip contains only `georg/__init__.py` and the standard-library-only `georg.dial_a_sermon` package.
+
+## 1. Build and upload the Lambda zip
+
+```sh
+uv run python scripts/package_dial_a_sermon.py --output dist/dial-a-sermon.zip
+```
+
+Upload the zip to a deployment S3 bucket you control, using a key such as `dial-a-sermon/2026-12-26.zip`. Versioned bucket objects are recommended so rollbacks can redeploy an exact prior artifact.
+
+Example shape (replace placeholders with operator-controlled values; do not commit them):
+
+```sh
+aws s3 cp dist/dial-a-sermon.zip s3://DEPLOYMENT_BUCKET/dial-a-sermon/VERSION.zip
+```
+
+## 2. Deploy the CloudFormation stack
+
+Use `deploy/aws/dial-a-sermon.yaml`. Parameters:
+
+| Parameter | Value |
+| --- | --- |
+| `ManifestUrl` | Public HTTPS URL of `phone/manifest.json` |
+| `Provider` | `twilio` or `plivo` |
+| `AuthToken` | Provider auth token; `NoEcho` hides it in CloudFormation output |
+| `DeploymentBucket` | Bucket containing the uploaded zip |
+| `DeploymentKey` | Object key of the uploaded zip |
+| `DeploymentObjectVersion` | Optional exact S3 object version |
+
+Example shape:
+
+```sh
+aws cloudformation deploy \
+  --stack-name dial-a-sermon \
+  --template-file deploy/aws/dial-a-sermon.yaml \
+  --capabilities CAPABILITY_IAM \
+  --parameter-overrides \
+    ManifestUrl=https://archive.example.org/phone/manifest.json \
+    Provider=twilio \
+    AuthToken="$DIAL_A_SERMON_AUTH_TOKEN" \
+    DeploymentBucket=DEPLOYMENT_BUCKET \
+    DeploymentKey=dial-a-sermon/VERSION.zip \
+    DeploymentObjectVersion=OPTIONAL_VERSION_ID
+```
+
+The template creates only a Lambda execution role with basic CloudWatch Logs permissions, the function, its public Function URL, and the required public invocation permission. Authentication is enforced inside the application by Twilio or Plivo signature verification.
+
+The auth token may be supplied as the `NoEcho` parameter through the CloudFormation console or through a secret shell variable such as `DIAL_A_SERMON_AUTH_TOKEN`; never commit it or paste the literal value into shell history. Operators who keep the token in SSM Parameter Store as a `SecureString` may retrieve the current value through their approved secret-handling process when intentionally rotating or redeploying.
+
+### Deployment pre-gate checklist
+
+CloudFormation deployment changes live AWS infrastructure. Before running it, confirm:
+
+- **Who decides:** the project owner must approve the deployment.
+- **Point of no return:** creating or updating the stack is reversible, but publishing the phone number cutover is operationally hard to reverse because callers may already use it.
+- **Prerequisites:** manifest URL answers HTTPS 200; media URLs play in a browser; auth token matches the provider account that owns the number.
+- **Dependencies:** archive publication, the deployment zip object, DNS/CDN for the archive, and the telephony number are all controlled by the same operator or their owners are coordinated.
+- **Alternatives:** test with a spare number before cutting over an existing published number.
+- **Consequences:** a bad token returns 403; a malformed manifest speaks an unavailable message; a wrong media origin causes those tracks to be omitted.
+- **Recovery:** keep the prior zip object/version and prior provider webhook configuration; do not delete the old service until the new one passes live test calls.
+- **Safe pre-gate check:** deploy first, verify signatures with provider test traffic, then change the production number's webhook.
+
+## 3. Configure Twilio
+
+1. In the Twilio console, open the phone number's voice configuration.
+2. Set the incoming-call webhook to the CloudFormation `FunctionUrl` output with `/twilio` appended, for example `https://lambda-id.lambda-url.example-region.on.aws/twilio`.
+3. Use HTTP **POST**.
+4. Save and place a test call.
+
+The companion's callback URLs keep the `/twilio` path and add state such as `route`, `page`, `idx`, and `kind`. Twilio signs the complete callback URL, including the query string. Do not put a reverse proxy in front that rewrites the host, path, query encoding, or POST fields unless it preserves the exact externally visible request shape.
+
+## 4. Configure Plivo
+
+1. Create or edit a Plivo Application.
+2. Set the answer URL to the CloudFormation `FunctionUrl` output with `/plivo` appended, for example `https://lambda-id.lambda-url.example-region.on.aws/plivo`.
+3. Use HTTP **POST** and attach the application to the phone number.
+4. Save and place a test call.
+
+The function verifies `X-Plivo-Signature-V3` and `X-Plivo-Signature-V3-Nonce` using Plivo V3 HMAC-SHA256 validation. Comma-separated signatures are accepted so accounts with multiple active auth tokens can rotate credentials.
+
+## 5. Custom greeting MP3
+
+`phone/manifest.json` may contain a `greeting_audio_url`. When present and origin-locked, it is played instead of the synthesized welcome. Keep it short and clearly recorded. It must:
+
+- be an MP3 reachable without authentication;
+- use HTTPS;
+- have exactly the same scheme and host as `MANIFEST_URL`;
+- avoid names or details the church does not want publicly indexed, because the object is public archive content.
+
+After replacing the greeting, republish the manifest and wait up to 60 seconds for the Lambda's in-memory manifest cache to expire.
+
+## Caller flow
+
+- Main menu: `1` latest sermon, `2` latest full worship service, `3` older sermons and services.
+- No keypress after the menu timeout: automatically plays the latest sermon, or the latest service when no sermon exists.
+- Browse: `1`–`3` choose an item on the current page, `9` older, `7` newer, `0` main menu.
+- Item with both recordings: `1` sermon, `2` full service, `0` main menu; timeout chooses the sermon.
+- During playback: `0` returns to the main menu.
+- After playback: `1` replays, `2` plays the other recording when available, `0` main menu.
+
+Items with only sermon audio or only service audio play immediately when selected.
+
+## Monitoring and troubleshooting
+
+| Symptom | Likely cause | Check |
+| --- | --- | --- |
+| Provider reports HTTP 403 | Wrong auth token, changed provider account, URL rewritten, or signature missing | Compare the configured token; confirm host/path/query are preserved exactly |
+| HTTP 405 | Provider configured for an unsupported method | Use GET or POST; POST is recommended |
+| Caller hears "unavailable" | Manifest unreachable, too large, malformed, empty, or non-HTTPS | Fetch `MANIFEST_URL` anonymously and validate JSON schema 1 |
+| Menu omits a track | Track URL missing or on a different origin | Confirm media URL scheme and host exactly match `MANIFEST_URL` |
+| Greeting is not played | `greeting_audio_url` is null, malformed, non-HTTPS, or cross-origin | Publish it on the same archive origin and wait up to 60 seconds |
+| Old sermon list persists | Lambda cache has not expired or archive publication did not update the object | Wait up to 60 seconds, then verify object content and CDN cache headers |
+| DTMF choice loops or fails | Provider callback response timing out, XML invalid, or webhook URL wrong | Inspect provider debugger and Lambda logs for the same call id |
+| No audio plays | Object URL unreachable, wrong content type, or provider cannot fetch the CDN | Fetch the URL anonymously; verify CDN permissions and MP3 encoding |
+
+Lambda logs are in CloudWatch Logs under the deployed function's log group. The application intentionally does not log auth tokens or signature secrets.
+
+## Updating or rolling back
+
+1. Build and upload a new zip under a new object key or version.
+2. Update `DeploymentKey` and preferably `DeploymentObjectVersion` through CloudFormation.
+3. Place a provider test call before changing production routing.
+4. To roll back, update the stack to the prior object key/version. Keep prior zip objects until the replacement has passed live testing.
+
+Production deployments, phone-number cutovers, and rollout expansion require explicit owner approval.

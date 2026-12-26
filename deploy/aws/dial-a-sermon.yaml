@@ -1,0 +1,108 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Optional stateless Dial-a-Sermon webhook: a zero-dependency Python 3.12 Lambda
+  with a public Function URL. Webhook signature verification is mandatory; the
+  function reads only the static archive phone/manifest.json over HTTPS.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: { default: Phone service }
+        Parameters: [ManifestUrl, Provider, AuthToken]
+      - Label: { default: Lambda deployment package }
+        Parameters: [DeploymentBucket, DeploymentKey, DeploymentObjectVersion]
+
+Parameters:
+  ManifestUrl:
+    Type: String
+    Description: >-
+      HTTPS URL of phone/manifest.json in the public static-archive bucket,
+      for example https://archive.example.org/phone/manifest.json.
+    AllowedPattern: "^https://.+"
+    ConstraintDescription: Must be an HTTPS URL.
+  Provider:
+    Type: String
+    Default: twilio
+    AllowedValues: [twilio, plivo]
+  AuthToken:
+    Type: String
+    NoEcho: true
+    MinLength: 16
+    Description: >-
+      Twilio Auth Token or Plivo Auth Token used only to verify inbound webhook
+      signatures. CloudFormation dynamic references to SSM SecureString
+      parameters are supported.
+  DeploymentBucket:
+    Type: String
+    Description: S3 bucket containing the deployment zip produced by scripts/package_dial_a_sermon.py.
+  DeploymentKey:
+    Type: String
+    Default: dial-a-sermon.zip
+  DeploymentObjectVersion:
+    Type: String
+    Default: ""
+    Description: Optional S3 object version for repeatable deployments.
+
+Resources:
+  FunctionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+
+  Function:
+    Type: AWS::Lambda::Function
+    Properties:
+      Runtime: python3.12
+      Handler: georg.dial_a_sermon.lambda_handler.handler
+      MemorySize: 128
+      Timeout: 10
+      ReservedConcurrentExecutions: 4
+      Role: !GetAtt FunctionRole.Arn
+      Code:
+        S3Bucket: !Ref DeploymentBucket
+        S3Key: !Ref DeploymentKey
+        S3ObjectVersion: !If [HasObjectVersion, !Ref DeploymentObjectVersion, !Ref AWS::NoValue]
+      Environment:
+        Variables:
+          MANIFEST_URL: !Ref ManifestUrl
+          PROVIDER: !Ref Provider
+          AUTH_TOKEN: !Ref AuthToken
+
+  FunctionUrl:
+    Type: AWS::Lambda::Url
+    Properties:
+      TargetFunctionArn: !GetAtt Function.Arn
+      AuthType: NONE
+
+  FunctionUrlPublicPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunctionUrl
+      Principal: "*"
+      FunctionName: !GetAtt Function.Arn
+      FunctionUrlAuthType: NONE
+
+  FunctionUrlInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      Principal: "*"
+      FunctionName: !GetAtt Function.Arn
+      InvokedViaFunctionUrl: true
+
+Conditions:
+  HasObjectVersion: !Not [!Equals [!Ref DeploymentObjectVersion, ""]]
+
+Outputs:
+  FunctionUrl:
+    Description: Configure this URL as the Twilio or Plivo voice webhook.
+    Value: !GetAtt FunctionUrl.FunctionUrl
+  Provider:
+    Value: !Ref Provider

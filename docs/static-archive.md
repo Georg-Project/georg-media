@@ -7,6 +7,9 @@ is **public**: sermon audio, transcripts, and metadata are visible to anyone on 
 internet. The archive keeps serving while Georg itself is stopped, and it is unaffected
 by retention cleanup of Georg's working files.
 
+An optional stateless telephone companion can read the archive's `phone/manifest.json`
+without waking Georg; operators configure it in [docs/dial-a-sermon.md](dial-a-sermon.md).
+
 ## Choosing a storage provider
 
 Add the output under **Admin → Inputs & Outputs → Add output → Static sermon archive**

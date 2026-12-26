@@ -21,3 +21,4 @@ Each significant decision gets a short record: `NNNN-title.md` with **Status**, 
 - [0007. S3-compatible (R2) storage & legacy sermon import](0007-s3-compatible-r2-and-legacy-sermon-import.md)
 - [0008. UI-managed OIDC sign-in (Georg Platform & custom IdPs)](0008-ui-managed-oidc-sign-in.md)
 - [0009. Scripture overlap search replaces Scripture browse pages](0009-scripture-search-overlap.md)
+- [0010. Dial-a-Sermon is a stateless static-manifest Lambda companion](0010-dial-a-sermon.md)

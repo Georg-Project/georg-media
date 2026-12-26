@@ -54,7 +54,7 @@ jobs:
           [ "$count" -gt 0 ]
           for t in wordpress/georg-bridge/tests/*-test.php; do php "$t" || exit 1; done
       - name: CloudFormation lint
-        run: uvx cfn-lint deploy/aws/georg.yaml deploy/aws/cloudfront-certificate.yaml
+        run: uvx cfn-lint deploy/aws/georg.yaml deploy/aws/cloudfront-certificate.yaml deploy/aws/dial-a-sermon.yaml
       - name: Dependency licenses
         run: uv run --no-dev --with pip-licenses python scripts/check_licenses.py
 
