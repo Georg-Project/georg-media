@@ -197,3 +197,14 @@ def test_null_plural_falls_back_but_empty_plural_is_unavailable() -> None:
     manifest = parse_manifest(json.dumps(payload).encode(), f"{ORIGIN}/phone/manifest.json")
     assert manifest.items[0].sermon_audio_urls == (f"{ORIGIN}/assets/media/sermon.mp3",)
     assert manifest.items[0].service_audio_urls == ()
+
+
+def test_malformed_plural_type_rejects_track_instead_of_using_fallback() -> None:
+    payload = manifest_payload()
+    assert isinstance(payload["items"], list)
+    first = payload["items"][0]
+    assert isinstance(first, dict)
+    first["sermon_audio_urls"] = f"{ORIGIN}/assets/media/not-a-list.mp3"
+    manifest = parse_manifest(json.dumps(payload).encode(), f"{ORIGIN}/phone/manifest.json")
+    assert manifest.items[0].sermon_audio_urls == ()
+    assert manifest.items[0].service_audio_urls == (f"{ORIGIN}/assets/media/service.mp3",)

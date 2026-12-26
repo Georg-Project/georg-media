@@ -80,6 +80,8 @@ def locked_url(value: object, expected_origin: tuple[str, str]) -> str | None:
 def locked_track_urls(
     plural_value: object, singular_value: object, expected_origin: tuple[str, str]
 ) -> tuple[str, ...]:
+    if plural_value is not None and not isinstance(plural_value, list):
+        return ()
     if isinstance(plural_value, list):
         if not plural_value:
             return ()
