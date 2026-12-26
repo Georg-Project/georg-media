@@ -160,6 +160,22 @@ def test_multi_tenant_json_and_single_tenant_env_loading(tmp_path: Any) -> None:
     )
     assert single[""].provider == "plivo"
 
+    for reserved in ("ws", "default"):
+        with pytest.raises(ValueError, match="reserved"):
+            load_tenants(
+                {
+                    "TENANTS_JSON": json.dumps(
+                        {
+                            reserved: {
+                                "manifest_url": "https://reserved.example.org/phone/manifest.json",
+                                "provider": "twilio",
+                                "auth_token": "reserved-token",
+                            }
+                        }
+                    )
+                }
+            )
+
 
 def test_fetch_range_rejects_redirect_without_following_it() -> None:
     followed: list[str] = []

@@ -71,6 +71,8 @@ def tenant_from_mapping(slug: str, value: object) -> TenantConfig:
         character.islower() or character.isdigit() or character in "-_" for character in slug
     ):
         raise ValueError(f"tenant slug {slug!r} must use lowercase letters, digits, '-' or '_'")
+    if slug in {"ws", SINGLE_TENANT_WS_SLUG}:
+        raise ValueError(f"tenant slug {slug!r} is reserved")
     manifest_url = value.get("manifest_url")
     auth_token = value.get("auth_token")
     provider = _provider(value.get("provider"))
