@@ -3635,6 +3635,39 @@ def test_rebuild_backfills_missing_audio_durations_once_and_emits_integer_second
     assert probed == []
 
 
+def test_rebuild_rescans_states_after_duration_probe(tmp_path: Path) -> None:
+    store = FakeS3()
+    published_during_probe = False
+
+    def prober_with_publish(data: bytes, suffix: str) -> int | None:
+        nonlocal published_during_probe
+        if not published_during_probe:
+            published_during_probe = True
+            output.publish(make_request(tmp_path, key="georg:test:concurrent:archive"))
+        return 1_065_400
+
+    output = make_output(store, duration_prober=prober_with_publish)
+    output.import_external_sermons(
+        [
+            import_item(
+                legacy_id="legacy-probed",
+                url="https://sermons.example.org/audio/legacy-probed.mp3",
+                key="audio/legacy-probed.mp3",
+                duration_ms=None,
+            )
+        ]
+    )
+    store.objects["audio/legacy-probed.mp3"] = b"fake-mp3-bytes"
+
+    output.rebuild()
+
+    catalog = json.loads(store.objects["catalog.json"])
+    assert len(catalog["sermons"]) == 2
+    assert any(
+        key.startswith("sermons/2026/2026-11-01-great-expectations/") for key in store.objects
+    )
+
+
 def test_rebuild_duration_backfill_handles_csv_replaced_url_and_concurrent_edit() -> None:
     store = FakeS3()
     probed_bytes: list[bytes] = []

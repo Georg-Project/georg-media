@@ -1464,7 +1464,7 @@ class StaticArchiveOutput:
         states = self._scan_states()
         self._assert_first_write_ownership()
         self._fill_missing_durations(states)
-        self._build_site(states, states_complete=True, verify_existing=True)
+        self._build_site(states, verify_existing=True)
 
     def unpublish(self, publication_key: str) -> None:
         """Withdraw one sermon: tombstone its page, drop it from all discovery files,
