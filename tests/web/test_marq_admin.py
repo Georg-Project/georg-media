@@ -229,3 +229,16 @@ def test_disconnect_clears_tokens(env: Any) -> None:
         settings = MarqRepository(session).load()
     assert settings.configured
     assert not settings.authorized
+
+
+def test_ordinary_settings_still_save_after_marq_setup(env: Any) -> None:
+    client, _engine, _calls = env
+    _login(client)
+    _save(client)
+    token = _csrf(client, "/admin/settings")
+    response = client.post(
+        "/admin/settings",
+        data={"csrf_token": token, "key": "retention.days", "value": "45"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
