@@ -10,7 +10,10 @@ from typing import Any
 from georg.cli import scan_phone_service_files
 from georg.core.types import ArtifactRef, PublicationRequest
 from georg.modules.outputs.static_archive import render
-from georg.modules.outputs.static_archive.output import ExternalSermonImport
+from georg.modules.outputs.static_archive.output import (
+    STATE_SCHEMA_PHONE_SERVICE,
+    ExternalSermonImport,
+)
 
 from .test_static_archive import AUDIO, FakeS3, make_output, make_request
 
@@ -242,6 +245,7 @@ def test_legacy_phone_service_import_attaches_creates_excludes_and_is_idempotent
         == hashlib.sha256(b"legacy matched service").hexdigest()
     )
     assert only_state["service_date"] == "2026-12-20"
+    assert only_state["schema"] == STATE_SCHEMA_PHONE_SERVICE
     assert only_state["state"] == "published"
     assert "canonical_path" not in only_state
     assert only_state["phone_audio"]["service"]["duration_ms"] == 3_920_000

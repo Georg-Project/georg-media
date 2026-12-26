@@ -54,7 +54,10 @@ from georg.modules.outputs.static_archive.theme import is_light_transparent_png,
 TYPE_NAME = "static_archive"
 STATE_SCHEMA = 1
 STATE_SCHEMA_EXTERNAL = 2
-READABLE_STATE_SCHEMAS = frozenset({STATE_SCHEMA, STATE_SCHEMA_EXTERNAL})
+STATE_SCHEMA_PHONE_SERVICE = 3
+READABLE_STATE_SCHEMAS = frozenset(
+    {STATE_SCHEMA, STATE_SCHEMA_EXTERNAL, STATE_SCHEMA_PHONE_SERVICE}
+)
 BUILD_SCHEMA = 1
 GENERATOR_MARKER = "georg.static_archive"
 BOUNDARY_ROOT_OBJECTS = (
@@ -630,7 +633,7 @@ class StaticArchiveOutput:
                         file_changed = True
                 else:
                     state: dict[str, Any] = {
-                        "schema": STATE_SCHEMA,
+                        "schema": STATE_SCHEMA_PHONE_SERVICE,
                         "state": "published",
                         "publication_key": publication_key,
                         "phone_service_only": True,
