@@ -171,6 +171,8 @@ def test_connect_launch_and_callback_csrf_state(env: Any) -> None:
     assert parts.path == "/oauth2/authorizeAccount"
     query = parse_qs(parts.query)
     state = query["state"][0]
+    csp = client.get("/admin/marq").headers["content-security-policy"]
+    assert "form-action 'self' https://app.marq.com" in csp
     assert query["client_id"] == ["client-1"]
     assert query["scope"] == ["project.content:readonly project.content.export offline_access"]
 

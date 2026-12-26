@@ -35,6 +35,7 @@ from georg.core.settings import replace_config
 from georg.core.types import ServiceBoundaries
 from georg.db.engine import session_factory
 from georg.db.models import USER_ROLES, Artifact, Publication, SermonRevision, Service
+from georg.db.marq_store import marq_configured
 from georg.db.module_store import load_effective_config_if_changed, make_secret_resolver
 from georg.db.oidc_auth_store import OidcAuthRepository
 from georg.db.repositories import (
@@ -261,11 +262,12 @@ def create_app(
     current_fingerprint: str | None = None
     config_reload_lock = threading.Lock()
     oidc_protocol = OidcProtocol(oidc_transport)
-    csp_cache: tuple[bool, str | None, bool, str | None, str | None, int | None] | None = None
+    csp_cache: tuple[bool, str | None, bool, str | None, str | None, int | None, bool] | None = None
     csp_headers: dict[str, str] = {}
+    marq_ready = False
 
     def reload_runtime_config(*, force: bool = False) -> None:
-        nonlocal current_fingerprint
+        nonlocal current_fingerprint, marq_ready
         with config_reload_lock:
             refreshed = load_effective_config_if_changed(
                 file_config,
@@ -276,6 +278,8 @@ def create_app(
             if refreshed is not None:
                 effective, current_fingerprint = refreshed
                 replace_config(config, effective)
+                with readers() as session:
+                    marq_ready = marq_configured(session)
 
     def force_reload_runtime_config() -> None:
         reload_runtime_config(force=True)
@@ -291,6 +295,7 @@ def create_app(
             oidc.issuer_url if oidc else None,
             oidc.client_id if oidc else None,
             oidc.version_id if oidc else None,
+            marq_ready,
         )
         if state != csp_cache:
             csp_cache = state
@@ -319,6 +324,8 @@ def create_app(
                 for origin in oidc_origins:
                     if origin not in origins:
                         origins.append(origin)
+            if state[6]:
+                origins.append("https://app.marq.com")
             form_action = "form-action 'self'" + "".join(f" {origin}" for origin in origins)
             csp_headers["Content-Security-Policy"] = csp_headers["Content-Security-Policy"].replace(
                 "form-action 'self'", form_action
