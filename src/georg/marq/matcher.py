@@ -55,16 +55,16 @@ def date_strings(service_date: date) -> set[str]:
     d = str(service_date.day)
     yy = service_date.strftime("%y")
     yyyy = service_date.strftime("%Y")
+    numeric = {
+        f"{month}{separator}{day}{separator}{year}"
+        for separator in (".", "-")
+        for month in (mm, m)
+        for day in (dd, d)
+        for year in (yy, yyyy)
+    }
     return {
         service_date.isoformat(),
-        f"{mm}.{dd}.{yy}",
-        f"{m}.{d}.{yy}",
-        f"{mm}.{dd}.{yyyy}",
-        f"{m}.{d}.{yyyy}",
-        f"{mm}-{dd}-{yy}",
-        f"{m}-{d}-{yy}",
-        f"{mm}-{dd}-{yyyy}",
-        f"{m}-{d}-{yyyy}",
+        *numeric,
         f"{full_month} {service_date.day}, {yyyy}",
         f"{short_month} {service_date.day} {yyyy}",
         f"{short_month}. {service_date.day} {yyyy}",
