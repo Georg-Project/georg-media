@@ -41,8 +41,10 @@ class FakeS3:
     cache_control: dict[str, str] = field(default_factory=dict)
     hashes: dict[str, str] = field(default_factory=dict)
     puts: list[str] = field(default_factory=list)
+    heads: list[str] = field(default_factory=list)
     deletes: list[str] = field(default_factory=list)
     fail_on_put: int | None = None
+    fail_on_put_key: str | None = None
     _put_count: int = 0
 
     def put(self, key: str, data: bytes, *, content_type: str, cache_control: str) -> None:
@@ -50,6 +52,9 @@ class FakeS3:
         if self.fail_on_put is not None and self._put_count == self.fail_on_put:
             self.fail_on_put = None  # fail once, then recover
             raise PutError(f"injected failure on put {self._put_count}")
+        if self.fail_on_put_key == key:
+            self.fail_on_put_key = None  # fail once, then recover
+            raise PutError(f"injected failure on put key {key}")
         self.puts.append(key)
         self.objects[key] = data
         self.cache_control[key] = cache_control
@@ -59,6 +64,7 @@ class FakeS3:
         return self.objects.get(key)
 
     def head(self, key: str) -> Any:
+        self.heads.append(key)
         if key not in self.objects:
             return None
         from georg.modules.outputs.static_archive.storage import StoredObject
@@ -404,6 +410,115 @@ def test_rebuild_without_audio(tmp_path: Path) -> None:
     output.rebuild()
     assert not [k for k in store.puts if k.startswith("assets/media/")]
     assert store.objects == snapshot
+
+
+def test_publish_with_complete_manifest_skips_unchanged_objects_and_rescan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(make_request(tmp_path, key="georg:test:service-1:archive"))
+    first_manifest = json.loads(store.objects["_meta/build.json"])
+    first_objects = set(first_manifest["objects"])
+    old_sermon = next(key for key in first_objects if key.startswith("sermons/"))
+    old_preacher = "preachers/jane-doe/index.html"
+    theme = next(key for key in first_objects if key.startswith("assets/theme/"))
+    assert old_preacher in first_objects
+
+    scans = 0
+    original_scan = output._scan_states
+
+    def counting_scan() -> list[dict[str, Any]]:
+        nonlocal scans
+        scans += 1
+        return original_scan()
+
+    monkeypatch.setattr(output, "_scan_states", counting_scan)
+    store.puts.clear()
+    store.heads.clear()
+    output.publish(
+        make_request(
+            tmp_path,
+            key="georg:test:service-2:archive",
+            audio=AUDIO + b"second sermon",
+            title="Second sermon",
+            preacher="John Smith",
+            service_date=date(2026, 11, 8),
+        )
+    )
+
+    assert scans == 1
+    for unchanged in (old_sermon, old_preacher, theme):
+        assert unchanged not in store.puts
+        assert unchanged not in store.heads
+    assert any(key.startswith("assets/media/") for key in store.heads)  # new audio probe only
+
+
+def test_publish_with_incomplete_manifest_verifies_unchanged_objects(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    request = make_request(tmp_path)
+    output.publish(request)
+    manifest_key = "_meta/build.json"
+    manifest = json.loads(store.objects[manifest_key])
+    manifest["complete"] = False
+    store.objects[manifest_key] = json.dumps(manifest, sort_keys=True).encode()
+    sermon = next(key for key in manifest["objects"] if key.startswith("sermons/"))
+    theme = next(key for key in manifest["objects"] if key.startswith("assets/theme/"))
+
+    store.puts.clear()
+    store.heads.clear()
+    output.publish(request)
+
+    assert sermon in store.heads
+    assert theme in store.heads
+    assert sermon not in store.puts
+    assert theme not in store.puts
+
+
+def test_rebuild_verifies_and_repairs_missing_or_drifted_objects(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(make_request(tmp_path))
+    manifest = json.loads(store.objects["_meta/build.json"])
+    sermon = next(key for key in manifest["objects"] if key.startswith("sermons/"))
+    theme = next(key for key in manifest["objects"] if key.startswith("assets/theme/"))
+    missing = next(key for key in manifest["objects"] if key.startswith("assets/search/"))
+    original_sermon = store.objects[sermon]
+    original_theme = store.objects[theme]
+    original_missing = store.objects[missing]
+    store.objects[sermon] = original_sermon.replace(b"Great Expectations", b"Drifted Expectations")
+    store.hashes[sermon] = hashlib.sha256(store.objects[sermon]).hexdigest()
+    replacement_byte = b"X" if original_theme[:1] != b"X" else b"Y"
+    store.objects[theme] = replacement_byte + original_theme[1:]
+    store.hashes[theme] = hashlib.sha256(store.objects[theme]).hexdigest()
+    del store.objects[missing]
+
+    store.puts.clear()
+    store.heads.clear()
+    output.rebuild()
+
+    assert sermon in store.heads
+    assert theme in store.heads
+    assert sermon in store.puts
+    assert theme in store.puts
+    assert missing in store.puts
+    assert store.objects[sermon] == original_sermon
+    assert store.objects[theme] == original_theme
+    assert store.objects[missing] == original_missing
+
+
+def test_build_site_uploads_assets_before_html(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(make_request(tmp_path))
+    site_puts = [key for key in store.puts if not key.startswith(("_meta/", "assets/media/"))]
+    theme_index = next(
+        index for index, key in enumerate(site_puts) if key.startswith("assets/theme/")
+    )
+    sermon_index = next(index for index, key in enumerate(site_puts) if key.startswith("sermons/"))
+    home_index = site_puts.index("index.html")
+    assert theme_index < sermon_index < home_index
 
 
 def test_unpublish_tombstone(tmp_path: Path) -> None:
@@ -882,6 +997,26 @@ def test_preacher_whitespace_variants_merge_into_one_person(tmp_path: Path) -> N
     assert page.count('<li class="sermon-entry">') == 2
 
 
+def test_interrupted_update_marks_manifest_incomplete_and_republish_restores(
+    tmp_path: Path,
+) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(make_request(tmp_path, transcript="Original words here indeed."))
+    sermon_key = next(key for key in store.objects if key.startswith("sermons/"))
+    original_page = store.objects[sermon_key]
+
+    store.fail_on_put_key = "index.html"
+    with pytest.raises(PutError):
+        output.publish(make_request(tmp_path, title="Interrupted update"))
+    assert store.objects[sermon_key] != original_page
+    manifest = json.loads(store.objects["_meta/build.json"])
+    assert manifest["complete"] is False
+
+    output.publish(make_request(tmp_path, transcript="Original words here indeed."))
+    assert store.objects[sermon_key] == original_page
+
+
 def test_interrupted_write_restored_on_republish(tmp_path: Path) -> None:
     # An interrupted edit writes a same-size object but crashes before the manifest;
     # republishing the original must restore the original bytes, not skip the write.
@@ -899,6 +1034,9 @@ def test_interrupted_write_restored_on_republish(tmp_path: Path) -> None:
     assert len(corrupt_home) == len(index_before)
     corrupted.objects["index.html"] = corrupt_home
     corrupted.hashes["index.html"] = hashlib.sha256(corrupt_home).hexdigest()
+    manifest = json.loads(corrupted.objects["_meta/build.json"])
+    manifest["complete"] = False  # the interrupted build never wrote its completion record
+    corrupted.objects["_meta/build.json"] = json.dumps(manifest, sort_keys=True).encode()
 
     output2 = StaticArchiveOutput(
         OutputConfig(
@@ -3495,6 +3633,39 @@ def test_rebuild_backfills_missing_audio_durations_once_and_emits_integer_second
     probed.clear()
     output.rebuild()
     assert probed == []
+
+
+def test_rebuild_rescans_states_after_duration_probe(tmp_path: Path) -> None:
+    store = FakeS3()
+    published_during_probe = False
+
+    def prober_with_publish(data: bytes, suffix: str) -> int | None:
+        nonlocal published_during_probe
+        if not published_during_probe:
+            published_during_probe = True
+            output.publish(make_request(tmp_path, key="georg:test:concurrent:archive"))
+        return 1_065_400
+
+    output = make_output(store, duration_prober=prober_with_publish)
+    output.import_external_sermons(
+        [
+            import_item(
+                legacy_id="legacy-probed",
+                url="https://sermons.example.org/audio/legacy-probed.mp3",
+                key="audio/legacy-probed.mp3",
+                duration_ms=None,
+            )
+        ]
+    )
+    store.objects["audio/legacy-probed.mp3"] = b"fake-mp3-bytes"
+
+    output.rebuild()
+
+    catalog = json.loads(store.objects["catalog.json"])
+    assert len(catalog["sermons"]) == 2
+    assert any(
+        key.startswith("sermons/2026/2026-11-01-great-expectations/") for key in store.objects
+    )
 
 
 def test_rebuild_duration_backfill_handles_csv_replaced_url_and_concurrent_edit() -> None:

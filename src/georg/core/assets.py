@@ -23,7 +23,7 @@ MAX_LOGO_BYTES: Final = 256 * 1024
 MAX_FAVICON_BYTES: Final = 64 * 1024
 MAX_FONT_BYTES: Final = 512 * 1024
 MAX_LOGO_DIMENSION: Final = 2048
-MAX_FAVICON_DIMENSION: Final = 256
+MAX_FAVICON_DIMENSION: Final = 1024
 
 LOGO_EXTENSIONS: Final = frozenset({"png", "webp"})
 FAVICON_EXTENSIONS: Final = frozenset({"png", "ico"})
