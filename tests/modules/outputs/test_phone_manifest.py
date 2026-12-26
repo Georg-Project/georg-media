@@ -160,6 +160,49 @@ def test_phone_chunk_defaults_match_telephony_contract() -> None:
     assert PHONE_CHUNK_MAX_BYTES == 8 * 1024 * 1024
 
 
+def test_incomplete_phone_chunk_list_disables_that_track() -> None:
+    output = unchunked_output(FakeS3(), **phone_options())
+    state = {
+        "state": "published",
+        "service_date": "2026-12-24",
+        "slug": "2026-12-24-christmas-eve",
+        "metadata": render.normalized_metadata({}),
+        "audio": {
+            "key": "assets/media/main.mp3",
+            "sha256": "0" * 64,
+            "size": 1,
+            "mime": "audio/mpeg",
+            "duration_ms": 1000,
+        },
+        "phone_audio": {
+            "service": {
+                "key": "assets/media/good-chunk.mp3",
+                "sha256": "1" * 64,
+                "size": 1,
+                "mime": "audio/mpeg",
+                "duration_ms": 1000,
+                "chunks": [
+                    {
+                        "key": "assets/media/good-chunk.mp3",
+                        "sha256": "1" * 64,
+                        "size": 1,
+                        "mime": "audio/mpeg",
+                        "duration_ms": 1000,
+                    },
+                    {"mime": "audio/mpeg"},
+                ],
+            }
+        },
+        "updated_at": "2026-12-26T00:00:00+00:00",
+    }
+
+    item = json.loads(render.phone_manifest_json(output.options, [state]))["items"][0]
+
+    assert item["sermon_audio_urls"] == [item["sermon_audio_url"]]
+    assert item["service_audio_url"] is None
+    assert item["service_audio_urls"] == []
+
+
 def test_phone_audio_under_threshold_stays_one_chunk(tmp_path: Path) -> None:
     service_file = tmp_path / "service-phone.mp3"
     service_artifact = generated_artifact(service_file, duration_s=1.0)

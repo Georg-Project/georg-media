@@ -710,20 +710,22 @@ def _phone_audio_entry(
     if not isinstance(audio, dict):
         return None, None, []
     first_url = audio_src(options, audio)
-    urls: list[str] = []
+    duration = _audio_duration_seconds(audio)
     chunks = audio.get("chunks")
-    if isinstance(chunks, list):
+    if chunks is not None:
+        if not isinstance(chunks, list):
+            return None, duration, []
+        urls = []
         for chunk in chunks:
             if not isinstance(chunk, dict):
-                continue
+                return None, duration, []
             url = audio_src(options, chunk)
-            if url is not None:
-                urls.append(url)
-    if first_url is None and urls:
-        first_url = urls[0]
-    if first_url is not None and not urls:
-        urls = [first_url]
-    return first_url, _audio_duration_seconds(audio), urls
+            if url is None:
+                return None, duration, []
+            urls.append(url)
+        return (urls[0] if urls else None), duration, urls
+    urls = [first_url] if first_url is not None else []
+    return first_url, duration, urls
 
 
 def phone_manifest_json(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> bytes:
