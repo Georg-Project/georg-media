@@ -275,6 +275,47 @@ def test_legacy_phone_service_import_attaches_creates_excludes_and_is_idempotent
     assert store.objects[output._state_key(only_state["publication_key"])] == only_state_bytes
 
 
+def test_legacy_sermon_reimport_preserves_phone_service(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(
+        store,
+        duration_prober=lambda data, suffix: 3_920_000,
+        **phone_options(),
+    )
+    imported = ExternalSermonImport(
+        legacy_id="legacy-1",
+        service_date=date(2020, 12, 24),
+        title=None,
+        occasion="Christmas Eve",
+        url="https://legacy.example.org/2020-12-24.mp3",
+        size=12345,
+        mime="audio/mpeg",
+    )
+    output.import_external_sermons([imported])
+
+    legacy_service = tmp_path / "2020-12-24.mp3"
+    legacy_service.write_bytes(b"legacy full service")
+    assert output.import_phone_service_files([(date(2020, 12, 24), legacy_service)]).attached == 1
+    service_audio = publication_states(store)[0]["phone_audio"]["service"]
+
+    corrected = ExternalSermonImport(
+        legacy_id="legacy-1",
+        service_date=date(2020, 12, 24),
+        title="Corrected title",
+        occasion="Christmas Eve",
+        url="https://legacy.example.org/2020-12-24.mp3",
+        size=12345,
+        mime="audio/mpeg",
+    )
+    output.import_external_sermons([corrected])
+
+    state = publication_states(store)[0]
+    assert state["metadata"]["title"] == "Corrected title"
+    assert state["phone_audio"]["service"] == service_audio
+    manifest = json.loads(store.objects["phone/manifest.json"])
+    assert manifest["items"][0]["service_audio_url"] is not None
+
+
 def test_service_only_audio_joins_sermon_published_later(tmp_path: Path) -> None:
     store = FakeS3()
     output = make_output(

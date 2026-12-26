@@ -876,6 +876,9 @@ class StaticArchiveOutput:
                 "first_published_at": first_published_at,
                 "updated_at": now,
             }
+            prior_phone_audio = (prior or {}).get("phone_audio")
+            if isinstance(prior_phone_audio, dict) and prior_phone_audio:
+                state["phone_audio"] = dict(prior_phone_audio)
             state["content_hash"] = hashlib.sha256(
                 _json_bytes(
                     {k: v for k, v in state.items() if k not in ("content_hash", "updated_at")}
