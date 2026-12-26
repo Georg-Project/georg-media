@@ -141,9 +141,9 @@ content does not change the object or cause an unnecessary upload.
 Phone audio is limited to 300 seconds (5 minutes) and 8 MiB (`8 * 1024 * 1024` bytes) per chunk,
 safely below common telephony-provider `<Play>` limits. Audio within both limits is
 stored unchanged as one chunk. Longer or larger audio is split losslessly with FFmpeg
-stream-copy segments; segment sizing accounts for the file's average bitrate, every
-chunk is byte-checked, and an oversized variable-bitrate chunk causes a shorter
-re-split. The ordered chunks are uploaded content-addressed below `assets/media/`.
+stream-copy segments; segment sizing accounts for the file's average bitrate and MP3
+frame granularity, every chunk is duration- and byte-checked, and an over-limit
+chunk causes a shorter re-split. The ordered chunks are uploaded content-addressed below `assets/media/`.
 Publication state stores that ordered `chunks` list and total duration while keeping
 top-level `key`/`sha256` pointed at the first chunk for compatibility. In the manifest,
 singular `sermon_audio_url` and `service_audio_url` are first-chunk URLs, while
