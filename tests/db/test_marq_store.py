@@ -4,8 +4,10 @@
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
 from sqlalchemy import Engine
 
+from georg.core.errors import ConfigError
 from georg.core.secrets import SecretBox, generate_key
 from georg.db.engine import session_factory
 from georg.db.marq_store import MARQ_SETTINGS_KEY, MarqRepository, MarqSettings
@@ -88,6 +90,33 @@ def test_save_tokens_rotates_whole_pair_atomically(engine: Engine) -> None:
     assert loaded.client_id == "client-1"
     assert loaded.client_secret == "secret-1"
     assert loaded.enabled
+
+
+def test_save_tokens_rejects_stale_refresh_grant(engine: Engine) -> None:
+    secret_box = box()
+    sessions = session_factory(engine)
+    with sessions.begin() as session:
+        repo = MarqRepository(session, box=secret_box)
+        repo.save(
+            MarqSettings(
+                enabled=True,
+                client_id="client-1",
+                client_secret="secret-1",
+                access_token="access-1",
+                refresh_token="refresh-1",
+            )
+        )
+        repo.clear_tokens()
+        with pytest.raises(ConfigError, match="connection changed"):
+            repo.save_tokens(
+                access_token="access-2",
+                refresh_token="refresh-2",
+                expires_at=None,
+                expected_refresh_token="refresh-1",
+            )
+    with sessions() as session:
+        loaded = MarqRepository(session, box=secret_box).load()
+    assert not loaded.authorized
 
 
 def test_clear_tokens_keeps_client_configuration(engine: Engine) -> None:

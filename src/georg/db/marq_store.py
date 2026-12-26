@@ -184,6 +184,7 @@ class MarqRepository:
         access_token: str,
         refresh_token: str,
         expires_at: datetime | None,
+        expected_refresh_token: str | None = None,
         updated_by: int | None = None,
     ) -> MarqSettings:
         """Atomically persist rotated OAuth tokens before the client may use them.
@@ -193,6 +194,8 @@ class MarqRepository:
         transaction. No partial token state is ever committed by this method.
         """
         current = self.load()
+        if expected_refresh_token is not None and current.refresh_token != expected_refresh_token:
+            raise ConfigError("Marq connection changed while tokens were being refreshed")
         return self.save(
             replace(
                 current,

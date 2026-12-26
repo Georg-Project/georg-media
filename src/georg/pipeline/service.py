@@ -444,6 +444,7 @@ def _fetch_marq_bulletin(
                     access_token=access_token,
                     refresh_token=refresh_token,
                     expires_at=expires_at,
+                    expected_refresh_token=settings.refresh_token,
                 )
 
         with MarqClient(
