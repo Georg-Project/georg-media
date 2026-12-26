@@ -179,7 +179,7 @@ def register_marq_routes(
         state: Annotated[str | None, Query()] = None,
         error: Annotated[str | None, Query()] = None,
     ) -> Response:
-        expected = request.session.pop(SESSION_MARQ_STATE, None)
+        expected = request.session.get(SESSION_MARQ_STATE)
         if (
             not isinstance(expected, str)
             or not isinstance(state, str)
@@ -189,6 +189,7 @@ def register_marq_routes(
                 request, "Marq connection expired or failed its security check; try again.", "error"
             )
             return redirect("/admin/marq")
+        request.session.pop(SESSION_MARQ_STATE, None)
         if error:
             flash(request, f"Marq authorization was not completed: {error}", "error")
             return redirect("/admin/marq")

@@ -178,11 +178,7 @@ def test_connect_launch_and_callback_csrf_state(env: Any) -> None:
     assert bad.status_code == 303
     assert not calls
 
-    # A wrong-state attempt consumes no legitimate state. Launch again for a fresh one.
-    launched = client.post(
-        "/admin/marq/connect", data={"csrf_token": token}, follow_redirects=False
-    )
-    state = parse_qs(urlsplit(launched.headers["location"]).query)["state"][0]
+    # A wrong-state attempt leaves the legitimate pending state usable.
     good = client.get(f"/admin/marq/callback?code=code-1&state={state}", follow_redirects=False)
     assert good.status_code == 303
     assert calls == ["users.app.marq.com/oauth2/token"]
