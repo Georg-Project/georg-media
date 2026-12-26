@@ -66,6 +66,13 @@ jobs:
         run: docker build -f deploy/Dockerfile -t georg:ci .
       - name: Smoke test
         run: docker run --rm georg:ci georg --version
+      - name: Verify AGPL source tarball
+        run: |
+          listing=$(docker run --rm --entrypoint tar georg:ci -tzf /app/source.tar.gz)
+          echo "$listing"
+          echo "$listing" | grep -qx 'LICENSE'
+          echo "$listing" | grep -qx 'pyproject.toml'
+          echo "$listing" | grep -q '^src/'
       - name: Compose file
         run: |
           mkdir -p /tmp/georg-run && touch /tmp/georg-run/georg.env

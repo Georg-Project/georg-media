@@ -85,6 +85,33 @@ class StaticArchiveOptions(BaseModel):
     access_key_id: str | None = None
     secret_access_key: str | None = None
     rendition: str = "sermon"
+    phone_sermon_rendition: str | None = Field(
+        default=None,
+        pattern=r"^[a-z][a-z0-9_-]*$",
+        description=(
+            "Optional sermon rendition published for Dial-a-Sermon, for example "
+            "sermon_phone. Leave empty to disable sermon phone audio."
+        ),
+    )
+    phone_service_rendition: str | None = Field(
+        default=None,
+        pattern=r"^[a-z][a-z0-9_-]*$",
+        description=(
+            "Optional full-service rendition published for Dial-a-Sermon, for example "
+            "service_phone. Leave empty to disable service phone audio."
+        ),
+    )
+    phone_limit: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Maximum number of newest items in phone/manifest.json; 0 includes all available items."
+        ),
+    )
+    phone_greeting_url: str | None = Field(
+        default=None,
+        description="Optional HTTPS URL of a custom Dial-a-Sermon greeting MP3.",
+    )
     church_name: str = Field(min_length=1)
     archive_title: str = Field(min_length=1)
     church_url: str | None = None
@@ -192,6 +219,9 @@ class StaticArchiveOptions(BaseModel):
             "endpoint_url",
             "addressing_style",
             "legacy_base_url",
+            "phone_sermon_rendition",
+            "phone_service_rendition",
+            "phone_greeting_url",
         ):
             if values.get(field) == "":
                 values[field] = None
@@ -228,6 +258,18 @@ class StaticArchiveOptions(BaseModel):
             legacy_parts = urlsplit(self.legacy_base_url)
             if legacy_parts.scheme != "https" or not legacy_parts.netloc:
                 raise ValueError("legacy_base_url must be an absolute https:// URL")
+        if self.phone_greeting_url is not None:
+            greeting_parts = urlsplit(self.phone_greeting_url)
+            if (
+                greeting_parts.scheme != "https"
+                or not greeting_parts.netloc
+                or greeting_parts.username is not None
+                or greeting_parts.password is not None
+                or any(char.isspace() for char in self.phone_greeting_url)
+            ):
+                raise ValueError(
+                    "phone_greeting_url must be an absolute https:// URL without credentials"
+                )
         if self.auth_mode == "access_key" and not (self.access_key_id and self.secret_access_key):
             raise ValueError("access_key auth_mode requires access_key_id and secret_access_key")
 

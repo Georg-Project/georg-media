@@ -88,7 +88,7 @@ def test_discover_then_worker_proposes_a_revision(config: GeorgConfig, engine: E
         assert "Grace to you." in revision.transcript_markdown
         kinds = sorted(a.kind for a in ArtifactRepository(s).for_service(service_id))
         assert kinds == ["boundary_proposal", *["rendition"] * 5,
-                         "sermon_audio", "transcript_formatted"]  # fmt: skip
+                         "sermon_audio", "sermon_audio", "transcript_formatted"]  # fmt: skip
         cuts = cut_previews(s, service_id)
         assert sorted(cuts) == ["sermon_preview", "service_preview"]
         part_refs = [part.ref for part in ServiceRepository(s).get(service_id).parts]
@@ -371,7 +371,7 @@ def test_publication_never_uses_cut_previews(config: GeorgConfig, engine: Engine
         revision = sermons.revision(revision_id)
         boundaries = sermons.boundaries(revision)
         names = set(_renditions_for(s, service, boundaries, revision.source_part_refs))
-    assert names == {"sermon", "service_hq", "service_phone"}
+    assert names == {"sermon", "service_hq", "service_phone", "sermon_phone"}
 
 
 def test_equal_timestamp_cut_from_other_recording_parts_is_not_reused(
@@ -673,6 +673,23 @@ def test_publish_waits_for_missing_renditions(config: GeorgConfig, engine: Engin
         publish_sermon(config, session_factory(engine), sermon_id,
                        outputs=[FakeOutput("x", {"nope"})])  # fmt: skip
     assert err.value.retryable
+
+
+def test_publish_allows_optional_renditions_to_be_missing(
+    config: GeorgConfig, engine: Engine
+) -> None:
+    config = config.model_copy(
+        update={"review": config.review.model_copy(update={"require_approval": False})}
+    )
+    sermon_id, _ = processed(config, engine)
+    output = FakeOutput("archive", {"sermon", "nope"})
+    output.required_renditions = frozenset({"sermon"})
+
+    assert publish_sermon(config, session_factory(engine), sermon_id, outputs=[output]) == {
+        "archive": "published"
+    }
+    assert "nope" not in output.requests[0].files
+    assert "sermon" in output.requests[0].files
 
 
 def test_publish_builds_outputs_in_instance_timezone(
