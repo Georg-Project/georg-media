@@ -186,3 +186,48 @@ def test_post_playback_timeout_hangs_up_instead_of_replaying() -> None:
     assert root.find("Hangup") is not None
     redirect = root.find("Redirect")
     assert redirect is None
+
+
+def chunked_xml(provider: str) -> ET.Element:
+    payload = {
+        "schema": 1,
+        "church_name": "Example Lutheran Church",
+        "items": [
+            {
+                "id": "chunked",
+                "date": "2026-12-24",
+                "sermon_audio_urls": [
+                    f"{ORIGIN}/media/chunk-1.mp3",
+                    f"{ORIGIN}/media/chunk-2.mp3",
+                    f"{ORIGIN}/media/chunk-3.mp3",
+                ],
+            }
+        ],
+    }
+    manifest = parse_manifest(json.dumps(payload).encode(), f"{ORIGIN}/phone/manifest.json")
+    body = handle_webhook(provider, BASE, manifest, {"route": "play", "idx": "0", "kind": "sermon"})  # type: ignore[arg-type]
+    return ET.fromstring(body)
+
+
+def test_twilio_playback_emits_consecutive_ordered_chunk_plays() -> None:
+    root = chunked_xml("twilio")
+    gather = root.find("Gather")
+    assert gather is not None
+    plays = gather.findall("Play")
+    assert [play.text for play in plays] == [
+        f"{ORIGIN}/media/chunk-1.mp3",
+        f"{ORIGIN}/media/chunk-2.mp3",
+        f"{ORIGIN}/media/chunk-3.mp3",
+    ]
+
+
+def test_plivo_playback_emits_consecutive_ordered_chunk_plays() -> None:
+    root = chunked_xml("plivo")
+    gather = root.find("GetDigits")
+    assert gather is not None
+    plays = gather.findall("Play")
+    assert [play.text for play in plays] == [
+        f"{ORIGIN}/media/chunk-1.mp3",
+        f"{ORIGIN}/media/chunk-2.mp3",
+        f"{ORIGIN}/media/chunk-3.mp3",
+    ]

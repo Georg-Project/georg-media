@@ -23,10 +23,18 @@ class ManifestItem:
     title: str | None
     occasion: str | None
     preacher: str | None
-    sermon_audio_url: str | None
+    sermon_audio_urls: tuple[str, ...]
     sermon_duration_s: int | None
-    service_audio_url: str | None
+    service_audio_urls: tuple[str, ...]
     service_duration_s: int | None
+
+    @property
+    def sermon_audio_url(self) -> str | None:
+        return self.sermon_audio_urls[0] if self.sermon_audio_urls else None
+
+    @property
+    def service_audio_url(self) -> str | None:
+        return self.service_audio_urls[0] if self.service_audio_urls else None
 
 
 @dataclass(frozen=True)
@@ -69,6 +77,23 @@ def locked_url(value: object, expected_origin: tuple[str, str]) -> str | None:
     return url
 
 
+def locked_track_urls(
+    plural_value: object, singular_value: object, expected_origin: tuple[str, str]
+) -> tuple[str, ...]:
+    if isinstance(plural_value, list):
+        if not plural_value:
+            return ()
+        urls: list[str] = []
+        for value in plural_value:
+            url = locked_url(value, expected_origin)
+            if url is None:
+                return ()
+            urls.append(url)
+        return tuple(urls)
+    singular = locked_url(singular_value, expected_origin)
+    return (singular,) if singular else ()
+
+
 def parse_manifest(data: bytes, manifest_url: str) -> PhoneManifest:
     expected_origin = origin(manifest_url)
     if expected_origin is None:
@@ -85,9 +110,13 @@ def parse_manifest(data: bytes, manifest_url: str) -> PhoneManifest:
     for position, obj in enumerate(raw_items):
         if not isinstance(obj, dict):
             continue
-        sermon_url = locked_url(obj.get("sermon_audio_url"), expected_origin)
-        service_url = locked_url(obj.get("service_audio_url"), expected_origin)
-        if not sermon_url and not service_url:
+        sermon_urls = locked_track_urls(
+            obj.get("sermon_audio_urls"), obj.get("sermon_audio_url"), expected_origin
+        )
+        service_urls = locked_track_urls(
+            obj.get("service_audio_urls"), obj.get("service_audio_url"), expected_origin
+        )
+        if not sermon_urls and not service_urls:
             continue
         item_id = _text(obj.get("id")) or f"item-{position}"
         item_date = _text(obj.get("date")) or ""
@@ -98,9 +127,9 @@ def parse_manifest(data: bytes, manifest_url: str) -> PhoneManifest:
                 title=_text(obj.get("title")),
                 occasion=_text(obj.get("occasion")),
                 preacher=_text(obj.get("preacher")),
-                sermon_audio_url=sermon_url,
+                sermon_audio_urls=sermon_urls,
                 sermon_duration_s=_duration(obj.get("sermon_duration_s")),
-                service_audio_url=service_url,
+                service_audio_urls=service_urls,
                 service_duration_s=_duration(obj.get("service_duration_s")),
             )
         )

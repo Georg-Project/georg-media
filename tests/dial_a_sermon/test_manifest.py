@@ -146,3 +146,54 @@ def test_malformed_track_url_is_ignored_without_discarding_catalog() -> None:
     assert len(manifest.items) == 1
     assert manifest.items[0].sermon_audio_url is None
     assert manifest.items[0].service_audio_url == f"{ORIGIN}/assets/media/service.mp3"
+
+
+def test_multi_chunk_manifest_uses_ordered_plural_urls() -> None:
+    payload = manifest_payload()
+    assert isinstance(payload["items"], list)
+    first = payload["items"][0]
+    assert isinstance(first, dict)
+    first["sermon_audio_urls"] = [
+        f"{ORIGIN}/assets/media/sermon-1.mp3",
+        f"{ORIGIN}/assets/media/sermon-2.mp3",
+    ]
+    first["sermon_audio_url"] = f"{ORIGIN}/assets/media/ignored-fallback.mp3"
+    manifest = parse_manifest(json.dumps(payload).encode(), f"{ORIGIN}/phone/manifest.json")
+    assert manifest.items[0].sermon_audio_urls == (
+        f"{ORIGIN}/assets/media/sermon-1.mp3",
+        f"{ORIGIN}/assets/media/sermon-2.mp3",
+    )
+
+
+def test_single_url_fallback_remains_backwards_compatible() -> None:
+    manifest = parse_manifest(
+        json.dumps(manifest_payload()).encode(), f"{ORIGIN}/phone/manifest.json"
+    )
+    assert manifest.items[0].sermon_audio_urls == (f"{ORIGIN}/assets/media/sermon.mp3",)
+    assert manifest.items[0].service_audio_urls == (f"{ORIGIN}/assets/media/service.mp3",)
+
+
+def test_any_off_origin_chunk_rejects_entire_track() -> None:
+    payload = manifest_payload()
+    assert isinstance(payload["items"], list)
+    first = payload["items"][0]
+    assert isinstance(first, dict)
+    first["sermon_audio_urls"] = [
+        f"{ORIGIN}/assets/media/sermon-1.mp3",
+        "https://evil.example.net/sermon-2.mp3",
+    ]
+    manifest = parse_manifest(json.dumps(payload).encode(), f"{ORIGIN}/phone/manifest.json")
+    assert manifest.items[0].sermon_audio_urls == ()
+    assert manifest.items[0].service_audio_urls == (f"{ORIGIN}/assets/media/service.mp3",)
+
+
+def test_null_plural_falls_back_but_empty_plural_is_unavailable() -> None:
+    payload = manifest_payload()
+    assert isinstance(payload["items"], list)
+    first = payload["items"][0]
+    assert isinstance(first, dict)
+    first["sermon_audio_urls"] = None
+    first["service_audio_urls"] = []
+    manifest = parse_manifest(json.dumps(payload).encode(), f"{ORIGIN}/phone/manifest.json")
+    assert manifest.items[0].sermon_audio_urls == (f"{ORIGIN}/assets/media/sermon.mp3",)
+    assert manifest.items[0].service_audio_urls == ()

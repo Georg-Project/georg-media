@@ -67,8 +67,13 @@ def latest_index(items: tuple[ManifestItem, ...], kind: str) -> int | None:
     return None
 
 
+def item_urls(item: ManifestItem, kind: str) -> tuple[str, ...]:
+    return item.sermon_audio_urls if kind == "sermon" else item.service_audio_urls
+
+
 def item_url(item: ManifestItem, kind: str) -> str | None:
-    return item.sermon_audio_url if kind == "sermon" else item.service_audio_url
+    urls = item_urls(item, kind)
+    return urls[0] if urls else None
 
 
 def kind_name(kind: str) -> str:
@@ -102,8 +107,8 @@ def playback(
     if index < 0 or index >= len(manifest.items):
         return invalid_choice(renderer, base_url, "menu")
     item = manifest.items[index]
-    url = item_url(item, kind)
-    if not url:
+    urls = item_urls(item, kind)
+    if not urls:
         return invalid_choice(renderer, base_url, "item", idx=index)
     response = renderer.response()
     renderer.say(response, f"Now playing the {kind_name(kind)}, {spoken_label(item)}.")
@@ -112,7 +117,8 @@ def playback(
         action_url(base_url, route="playkey", idx=index, kind=kind),
         timeout=1,
     )
-    renderer.play(gather, url)
+    for url in urls:
+        renderer.play(gather, url)
     renderer.redirect(response, action_url(base_url, route="post", idx=index, kind=kind))
     return renderer.render(response)
 

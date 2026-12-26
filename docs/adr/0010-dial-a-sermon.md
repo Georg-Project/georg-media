@@ -13,13 +13,14 @@ Cross-product decisions DEC-001 through DEC-004 deliberately keep standalone Geo
 ## Decision
 
 1. Dial-a-Sermon is an optional, Media-local companion implemented in `georg.dial_a_sermon` and deployed separately as an AWS Lambda Function URL.
-2. Its only catalog input is the public static archive's `phone/manifest.json`. The manifest lists newest-first items and may reference sermon audio, full-service audio, or both. The companion never connects to Georg's database, job queue, web layer, pipeline, or EC2 instance.
+2. Its only catalog input is the public static archive's `phone/manifest.json`. The manifest lists newest-first items and may reference sermon audio, full-service audio, or both, either as one backwards-compatible URL or as an ordered list of chunk URLs. The companion never connects to Georg's database, job queue, web layer, pipeline, or EC2 instance.
 3. The webhook is stateless. DTMF position is carried in callback query parameters, so no session store, cookie, cache service, or warm Lambda state is required.
 4. The package uses only the Python 3.12 standard library so it can be zipped and deployed directly to Lambda without external wheels.
 5. Twilio and Plivo are both supported through provider-specific XML and webhook signature verification. The Function URL is publicly reachable (`AuthType: NONE`) because the telephony provider cannot supply AWS IAM credentials; every request must instead present a valid constant-time-verified provider signature. Missing or invalid signatures are rejected with HTTP 403.
 6. `MANIFEST_URL` must use HTTPS. Greeting and media URLs are accepted only when their scheme and host exactly match the manifest URL origin. This origin lock prevents a compromised or malformed manifest from turning the phone line into an open redirect or arbitrary audio playback oracle.
 7. A caller who does not press a key at the main menu is automatically transferred to the latest available sermon, or to the latest service when no sermon track exists. This preserves access for callers who cannot use a keypad.
-8. Operators deploy the companion with `deploy/aws/dial-a-sermon.yaml` and operate it according to `docs/dial-a-sermon.md`. Production deployment and rollout remain owner-approved operational actions.
+8. Multi-part tracks are represented as ordered URL lists. When a plural URL list is present and non-empty it is authoritative; otherwise the singular URL remains the backwards-compatible one-chunk fallback; an explicitly empty list makes the track unavailable rather than mixing representations. If any chunk in a track is missing, malformed, or off-origin, the entire track is unavailable rather than partially played. Archive chunks should normally be about 20 minutes and no larger than 8 MiB, staying below Twilio's documented 40-minute long-file risk and Plivo's 10 MB per-`<Play>` limit.
+9. Operators deploy the companion with `deploy/aws/dial-a-sermon.yaml` and operate it according to `docs/dial-a-sermon.md`. Production deployment and rollout remain owner-approved operational actions.
 
 ## Alternatives considered
 
@@ -28,6 +29,7 @@ Cross-product decisions DEC-001 through DEC-004 deliberately keep standalone Geo
 - **Read the SQLite database or replicate it to Lambda.** Rejected: it expands the trust boundary, adds schema coupling, and conflicts with the rule that only Georg core owns persistence.
 - **Build a shared cross-product telephony service.** Rejected: no other Georg product currently needs this contract, and DEC-002/DEC-003 preserve standalone operation; a Media-local companion is smaller and independently deployable.
 - **Store phone-line state in DynamoDB or another session service.** Rejected: the menu is small enough to encode in callback URLs, and statelessness removes a datastore, consistency edge cases, cost, and recovery burden.
+- **Play long services as one object.** Rejected: hour-long services can exceed both Twilio's documented 40-minute single-file risk threshold and Plivo's 10 MB per-`<Play>` maximum. Chunked publication keeps playback provider-compatible without requiring Lambda media processing.
 
 ## Consequences
 

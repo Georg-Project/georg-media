@@ -7,7 +7,7 @@ The feature is intentionally stateless: the caller's menu position is encoded in
 ## Prerequisites
 
 1. A published static archive whose `phone/manifest.json` is publicly reachable over HTTPS, for example `https://archive.example.org/phone/manifest.json`.
-2. Greeting, sermon, and service audio objects served from the same HTTPS origin as that manifest.
+2. Greeting, sermon, and service audio objects served from the same HTTPS origin as that manifest. Long tracks should be published as ordered chunks of about 20 minutes and no more than 8 MiB each.
 3. AWS permission to create a small deployment bucket object, IAM role, Lambda function, and Lambda Function URL.
 4. A Twilio or Plivo phone number and its account auth token.
 5. Python 3.12 and `uv` for building the package locally or in CI.
@@ -100,6 +100,14 @@ After replacing the greeting, republish the manifest and wait up to 60 seconds f
 
 Items with only sermon audio or only service audio play immediately when selected.
 
+## Multi-part audio chunks
+
+`phone/manifest.json` schema 1 accepts optional `sermon_audio_urls` and `service_audio_urls` arrays beside the original singular URL fields. A present, non-empty array is authoritative and is played in list order. When it is absent or null, the singular `sermon_audio_url` or `service_audio_url` remains a backwards-compatible one-chunk track. An explicitly empty array means the track is unavailable rather than silently mixing representations.
+
+Every chunk URL must use HTTPS and exactly the same scheme and host as `MANIFEST_URL`. If any chunk in a track is invalid or off-origin, that entire track is treated as unavailable; the line never plays a partial service and never follows a cross-origin URL. Both Twilio and Plivo receive consecutive `<Play>` elements, so chunks play back-to-back while `0` can still interrupt playback.
+
+Publish chunks at roughly 20 minutes and at most 8 MiB each. That sizing stays below Twilio's documented warning that files over 40 minutes can drop calls and Plivo's 10 MB per-`<Play>` limit. A 60-minute service therefore needs at least three chunks, even if its compressed audio is smaller than 10 MB.
+
 ## Monitoring and troubleshooting
 
 | Symptom | Likely cause | Check |
@@ -110,6 +118,7 @@ Items with only sermon audio or only service audio play immediately when selecte
 | Menu omits a track | Track URL missing or on a different origin | Confirm media URL scheme and host exactly match `MANIFEST_URL` |
 | Greeting is not played | `greeting_audio_url` is null, malformed, non-HTTPS, or cross-origin | Publish it on the same archive origin and wait up to 60 seconds |
 | Old sermon list persists | Lambda cache has not expired or archive publication did not update the object | Wait up to 60 seconds, then verify object content and CDN cache headers |
+| A long service stops or is missing chunks | Chunks are absent, over provider limits, or one URL is off-origin | Verify ordered plural URL arrays, chunk sizes/durations, HTTPS origin, and anonymous fetch of every chunk |
 | DTMF choice loops or fails | Provider callback response timing out, XML invalid, or webhook URL wrong | Inspect provider debugger and Lambda logs for the same call id |
 | No audio plays | Object URL unreachable, wrong content type, or provider cannot fetch the CDN | Fetch the URL anonymously; verify CDN permissions and MP3 encoding |
 
