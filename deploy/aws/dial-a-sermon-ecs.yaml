@@ -17,9 +17,7 @@ Metadata:
           - StreamPublicBaseUrl
           - ManifestUrl
           - Provider
-          - AuthToken
           - AuthTokenSsmParameterArn
-          - TenantsJson
           - TenantsJsonSsmParameterArn
 
 Parameters:
@@ -61,24 +59,10 @@ Parameters:
     Type: String
     Default: twilio
     AllowedValues: [twilio, plivo]
-  AuthToken:
-    Type: String
-    Default: ""
-    NoEcho: true
-    Description: >-
-      Optional direct single-tenant provider auth token. Prefer AuthTokenSsmParameterArn
-      so the secret is not embedded in the task definition environment.
   AuthTokenSsmParameterArn:
     Type: String
     Default: ""
     Description: Optional ARN of an SSM SecureString parameter containing AUTH_TOKEN.
-  TenantsJson:
-    Type: String
-    Default: ""
-    NoEcho: true
-    Description: >-
-      Optional multi-tenant JSON object mapping church slug to manifest_url,
-      provider, and auth_token. Prefer TenantsJsonSsmParameterArn for production.
   TenantsJsonSsmParameterArn:
     Type: String
     Default: ""
@@ -88,15 +72,7 @@ Conditions:
   HasCertificate: !Not [!Equals [!Ref CertificateArn, ""]]
   UseSingleTenant: !Not [!Equals [!Ref ManifestUrl, ""]]
   UseAuthTokenSecret: !Not [!Equals [!Ref AuthTokenSsmParameterArn, ""]]
-  UseDirectAuthToken:
-    Fn::And:
-      - !Not [!Equals [!Ref AuthToken, ""]]
-      - !Condition UseAuthTokenSecret
   UseTenantsJsonSecret: !Not [!Equals [!Ref TenantsJsonSsmParameterArn, ""]]
-  UseDirectTenantsJson:
-    Fn::And:
-      - !Not [!Equals [!Ref TenantsJson, ""]]
-      - !Condition UseTenantsJsonSecret
   UseAnySsmSecret:
     Fn::Or:
       - Condition: UseAuthTokenSecret
@@ -269,16 +245,6 @@ Resources:
               - UseSingleTenant
               - Name: PROVIDER
                 Value: !Ref Provider
-              - !Ref AWS::NoValue
-            - !If
-              - UseDirectAuthToken
-              - Name: AUTH_TOKEN
-                Value: !Ref AuthToken
-              - !Ref AWS::NoValue
-            - !If
-              - UseDirectTenantsJson
-              - Name: TENANTS_JSON
-                Value: !Ref TenantsJson
               - !Ref AWS::NoValue
           Secrets:
             - !If

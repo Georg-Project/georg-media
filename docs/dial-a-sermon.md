@@ -17,7 +17,7 @@ Do not deploy the ECS tier merely because it exists. Deploy it only after the pr
 
 The streamer is `python -m georg.dial_a_sermon.stream_server`, a standard-library-only asyncio HTTP/1.1 and RFC 6455 WebSocket server. `deploy/aws/dial-a-sermon-ecs.yaml` creates a 0.25 vCPU / 0.5 GB Fargate service behind an application load balancer, a `/healthz` target health check, and CloudWatch logs. The container is the normal `deploy/Dockerfile` image with command override `python -m georg.dial_a_sermon.stream_server`; no separate runtime dependencies are installed.
 
-Primary CloudFormation parameters are `ImageUri`, `VpcId`, `SubnetIds`, `StreamPublicBaseUrl`, either single-tenant `ManifestUrl`/`Provider` plus `AuthToken` or `AuthTokenSsmParameterArn`, or multi-tenant `TenantsJson`/`TenantsJsonSsmParameterArn`. `CertificateArn` is optional only for non-production HTTP testing; when present, port 80 redirects to HTTPS. The template keeps the load balancer idle timeout at one hour so paused WebSocket calls are not dropped at the default 60 seconds.
+Primary CloudFormation parameters are `ImageUri`, `VpcId`, `SubnetIds`, `StreamPublicBaseUrl`, either single-tenant `ManifestUrl`/`Provider` plus `AuthTokenSsmParameterArn`, or multi-tenant `TenantsJsonSsmParameterArn`. `CertificateArn` is optional only for non-production HTTP testing; when present, port 80 redirects to HTTPS. The template keeps the load balancer idle timeout at one hour so paused WebSocket calls are not dropped at the default 60 seconds.
 
 Archive preparation:
 
@@ -48,7 +48,7 @@ Multi-tenant configuration uses `TENANTS_JSON` or `TENANTS_FILE`. The JSON objec
 }
 ```
 
-The example is structural only; never commit real tokens, phone numbers, hostnames, or church-identifying values. In production prefer the CloudFormation template's SSM SecureString secret parameters over literal `AuthToken` or `TenantsJson` parameter values. A slug must contain only lowercase letters, digits, `-`, and `_`.
+The example is structural only; never commit real tokens, phone numbers, hostnames, or church-identifying values. The CloudFormation template injects provider credentials only from SSM SecureString parameters, so plaintext tenant secrets never appear in ECS task-definition metadata. A slug must contain only lowercase letters, digits, `-`, and `_`.
 
 Webhook paths are `/twilio` and `/plivo` for single-tenant mode, or `/<slug>/twilio` and `/<slug>/plivo` in multi-tenant mode. Configure the provider webhook to the HTTPS load-balancer or custom-domain URL with that path. The same auth token verifies normal provider webhook signatures and signs the short-lived WebSocket upgrade URLs generated in playback XML. Invalid or expired stream upgrade tokens receive HTTP 403 before a WebSocket handshake.
 

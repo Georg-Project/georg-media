@@ -68,13 +68,11 @@ def test_ecs_streamer_template_fargate_shape_and_health_checks() -> None:
 def test_ecs_streamer_template_secret_and_tenant_parameters() -> None:
     doc = template()
     params = doc["Parameters"]
-    assert params["AuthToken"]["NoEcho"] is True
-    assert params["TenantsJson"]["NoEcho"] is True
+    assert "AuthToken" not in params
+    assert "TenantsJson" not in params
     assert params["StreamPublicBaseUrl"]["AllowedPattern"] == "^wss://.+"
     for name in (
-        "UseDirectAuthToken",
         "UseAuthTokenSecret",
-        "UseDirectTenantsJson",
         "UseTenantsJsonSecret",
         "UseAnySsmSecret",
     ):
@@ -84,6 +82,8 @@ def test_ecs_streamer_template_secret_and_tenant_parameters() -> None:
     assert resources["SecretAccessPolicy"]["Condition"] == "UseAnySsmSecret"
     container = resources["TaskDefinition"]["Properties"]["ContainerDefinitions"][0]
     environment = container["Environment"]
+    assert "AUTH_TOKEN" not in str(environment)
+    assert "TENANTS_JSON" not in str(environment)
     expected = {"Name": "STREAM_PUBLIC_BASE_URL", "Value": {"Ref": "StreamPublicBaseUrl"}}
     assert expected in environment
     secrets = container["Secrets"]
