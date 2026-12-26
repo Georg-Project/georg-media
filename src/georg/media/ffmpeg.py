@@ -168,7 +168,7 @@ def probe(path: Path) -> MediaInfo:
 
 
 def packet_audio_duration_ms(path: Path) -> int:
-    """Sum audio packet durations when container metadata has no duration."""
+    """Sum audio packet durations when container metadata is missing or unreliable."""
     out = _run(
         [
             FFPROBE,

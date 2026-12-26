@@ -272,7 +272,7 @@ def test_published_phone_audio_splits_into_ordered_chunks(
     assert store.objects["phone/manifest.json"] == manifest_bytes
 
 
-def test_chunk_duration_falls_back_to_decode_when_metadata_probe_fails(
+def test_chunk_duration_falls_back_to_packets_when_metadata_probe_fails(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
     service_file = tmp_path / "service-phone.mp3"
