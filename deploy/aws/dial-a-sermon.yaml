@@ -31,8 +31,8 @@ Parameters:
     MinLength: 16
     Description: >-
       Twilio Auth Token or Plivo Auth Token used only to verify inbound webhook
-      signatures. CloudFormation dynamic references to SSM SecureString
-      parameters are supported.
+      signatures. Supply it through the console or an operator-controlled secret
+      variable; operators may retrieve it from SSM Parameter Store when deploying.
   DeploymentBucket:
     Type: String
     Description: S3 bucket containing the deployment zip produced by scripts/package_dial_a_sermon.py.

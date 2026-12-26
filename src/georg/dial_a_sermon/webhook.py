@@ -28,6 +28,9 @@ class VoiceRenderer:
     def redirect(self, parent: ET.Element, url: str) -> None:
         ET.SubElement(parent, "Redirect", {"method": "POST"}).text = url
 
+    def hangup(self, parent: ET.Element) -> None:
+        ET.SubElement(parent, "Hangup")
+
     def gather(self, parent: ET.Element, action: str, timeout: int = 5) -> ET.Element:
         if self.provider == "twilio":
             return ET.SubElement(
@@ -78,6 +81,7 @@ def unavailable(renderer: VoiceRenderer, text: str | None = None) -> str:
         response,
         text or "We're sorry, the sermon line is unavailable right now. Please try again later.",
     )
+    renderer.hangup(response)
     return renderer.render(response)
 
 
@@ -142,6 +146,7 @@ def menu_response(
         )
     else:
         renderer.say(response, "No sermons are currently available.")
+        renderer.hangup(response)
     return renderer.render(response)
 
 

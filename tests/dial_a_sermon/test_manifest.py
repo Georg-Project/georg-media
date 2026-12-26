@@ -129,3 +129,8 @@ def test_spoken_label_avoids_numeric_date_repeat() -> None:
     item = manifest.items[0]
     object.__setattr__(item, "title", "Christmas Eve 12/24")
     assert spoken_label(item, today=date(2026, 12, 26)) == "Christmas Eve 12/24"
+
+
+def test_parse_manifest_enforces_byte_cap() -> None:
+    with pytest.raises(ValueError, match="byte cap"):
+        parse_manifest(b"x" * (1024 * 1024 + 1), f"{ORIGIN}/phone/manifest.json")
