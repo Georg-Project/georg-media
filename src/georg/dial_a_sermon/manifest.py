@@ -53,7 +53,10 @@ def _duration(value: object) -> int | None:
 
 
 def origin(url: str) -> tuple[str, str] | None:
-    parsed = urllib.parse.urlsplit(url)
+    try:
+        parsed = urllib.parse.urlsplit(url)
+    except ValueError:
+        return None
     if parsed.scheme != "https" or not parsed.netloc:
         return None
     return parsed.scheme, parsed.netloc.lower()

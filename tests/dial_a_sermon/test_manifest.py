@@ -134,3 +134,15 @@ def test_spoken_label_avoids_numeric_date_repeat() -> None:
 def test_parse_manifest_enforces_byte_cap() -> None:
     with pytest.raises(ValueError, match="byte cap"):
         parse_manifest(b"x" * (1024 * 1024 + 1), f"{ORIGIN}/phone/manifest.json")
+
+
+def test_malformed_track_url_is_ignored_without_discarding_catalog() -> None:
+    payload = manifest_payload()
+    assert isinstance(payload["items"], list)
+    first = payload["items"][0]
+    assert isinstance(first, dict)
+    first["sermon_audio_url"] = "https://[unterminated/sermon.mp3"
+    manifest = parse_manifest(json.dumps(payload).encode(), f"{ORIGIN}/phone/manifest.json")
+    assert len(manifest.items) == 1
+    assert manifest.items[0].sermon_audio_url is None
+    assert manifest.items[0].service_audio_url == f"{ORIGIN}/assets/media/service.mp3"
