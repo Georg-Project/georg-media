@@ -84,6 +84,8 @@ def test_validate_logo_webp() -> None:
 
 def test_validate_favicon_png_and_ico() -> None:
     assert validate_favicon(_png(16, 16)) == "png"
+    assert validate_favicon(_png(686, 686)) == "png"
+    assert validate_favicon(_png(1024, 1024)) == "png"
     assert validate_favicon(_ico()) == "ico"
 
 
@@ -121,7 +123,7 @@ def test_dimension_limits() -> None:
     with pytest.raises(AssetError, match="pixels"):
         validate_logo(_png(4096, 4))
     with pytest.raises(AssetError, match="pixels"):
-        validate_favicon(_png(512, 512))
+        validate_favicon(_png(1025, 1025))
 
 
 def test_store_asset_content_addressed(tmp_path: Path) -> None:

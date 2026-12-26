@@ -13,7 +13,21 @@ EXAMPLE = Path(__file__).parents[2] / "georg.example.toml"
 def test_example_config_loads() -> None:
     cfg = load_config(EXAMPLE)
     assert cfg.instance == "stpaul"
-    assert {r.name for r in cfg.renditions} == {"sermon", "service_hq", "service_phone"}
+    assert {r.name for r in cfg.renditions} == {
+        "sermon",
+        "service_hq",
+        "service_phone",
+        "sermon_phone",
+    }
+    by_name = {r.name: r for r in cfg.renditions}
+    assert by_name["service_phone"].bitrate_kbps == 48
+    assert by_name["service_phone"].span == "service"
+    assert by_name["service_phone"].channels == 1
+    assert by_name["service_phone"].sample_rate == 22050
+    assert by_name["sermon_phone"].bitrate_kbps == 48
+    assert by_name["sermon_phone"].span == "sermon"
+    assert by_name["sermon_phone"].channels == 1
+    assert by_name["sermon_phone"].sample_rate == 22050
     assert [o.name for o in cfg.outputs] == ["website", "phone", "archive"]
     assert cfg.review.require_approval
 

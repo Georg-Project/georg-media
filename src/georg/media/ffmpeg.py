@@ -167,6 +167,33 @@ def probe(path: Path) -> MediaInfo:
     return _probe_data(_run(_probe_args(path)), path)
 
 
+def packet_audio_duration_ms(path: Path) -> int:
+    """Sum audio packet durations when container metadata is missing or unreliable."""
+    out = _run(
+        [
+            FFPROBE,
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "packet=duration_time",
+            "-print_format",
+            "json",
+            str(path),
+        ]
+    )
+    data = json.loads(out)
+    total = sum(
+        float(packet["duration_time"])
+        for packet in data.get("packets", [])
+        if isinstance(packet, dict) and packet.get("duration_time") is not None
+    )
+    if total <= 0:
+        raise MediaError(f"{path}: audio packet duration unknown")
+    return round(total * 1000)
+
+
 def probe_media(
     part: MediaInput,
     *,
@@ -341,6 +368,32 @@ def extract_audio(
         tmp.replace(dest)
         return dest
     raise MediaError("unreachable")
+
+
+def segment_audio_copy(src: Path, output_dir: Path, segment_seconds: float) -> list[Path]:
+    """Split `src` into ordered MP3 segments without re-encoding the audio stream."""
+    if segment_seconds <= 0:
+        raise MediaError("segment_seconds must be positive")
+    pattern = output_dir / "chunk-%05d.mp3"
+    _ffmpeg(
+        "-i",
+        str(src),
+        "-map",
+        "0:a:0",
+        "-c",
+        "copy",
+        "-f",
+        "segment",
+        "-segment_time",
+        str(segment_seconds),
+        "-reset_timestamps",
+        "1",
+        str(pattern),
+    )
+    chunks = sorted(output_dir.glob("chunk-*.mp3"))
+    if not chunks:
+        raise MediaError(f"{src}: ffmpeg produced no audio chunks")
+    return chunks
 
 
 def cut(src: Path, span: TimeRange, dest: Path, *, fade_ms: int = 0) -> Path:

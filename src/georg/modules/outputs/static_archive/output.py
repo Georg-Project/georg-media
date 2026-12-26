@@ -20,7 +20,7 @@ import tempfile
 import urllib.error
 import urllib.request
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
@@ -54,7 +54,10 @@ from georg.modules.outputs.static_archive.theme import is_light_transparent_png,
 TYPE_NAME = "static_archive"
 STATE_SCHEMA = 1
 STATE_SCHEMA_EXTERNAL = 2
-READABLE_STATE_SCHEMAS = frozenset({STATE_SCHEMA, STATE_SCHEMA_EXTERNAL})
+STATE_SCHEMA_PHONE_SERVICE = 3
+READABLE_STATE_SCHEMAS = frozenset(
+    {STATE_SCHEMA, STATE_SCHEMA_EXTERNAL, STATE_SCHEMA_PHONE_SERVICE}
+)
 BUILD_SCHEMA = 1
 GENERATOR_MARKER = "georg.static_archive"
 BOUNDARY_ROOT_OBJECTS = (
@@ -70,6 +73,10 @@ MUTABLE_CACHE = "public, max-age=60"
 FEED_CACHE = "public, max-age=300"
 META_CACHE = "no-store"
 INVALIDATION_BATCH_SIZE = 3000
+PHONE_CHUNK_MAX_SECONDS = 300
+PHONE_CHUNK_MAX_BYTES = 8 * 1024 * 1024
+_PHONE_SEGMENT_MARGIN_SECONDS = 0.05
+_PHONE_SEGMENT_MIN_SECONDS = 0.05
 _SLUG_COLLISION = re.compile(r"^\d{4}-\d{2}-\d{2}-")
 
 HttpGet = Callable[[str, dict[str, str], float], tuple[int, dict[str, str], bytes]]
@@ -176,6 +183,17 @@ class LegacyAudioObject:
     """Byte length from HEAD, or None when the object could not be probed."""
 
 
+@dataclass(frozen=True)
+class PhoneServiceImportResult:
+    """Counts from one batch of legacy `YYYY-MM-DD.mp3` service imports."""
+
+    files: int
+    uploaded: int
+    attached: int
+    created: int
+    unchanged: int
+
+
 DurationProber = Callable[[bytes, str], int | None]
 
 
@@ -187,6 +205,11 @@ def _probe_audio_duration_ms(data: bytes, suffix: str = ".mp3") -> int | None:
         with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as handle:
             handle.write(data)
             tmp_path = Path(handle.name)
+        if ext == ".mp3":
+            try:
+                return ffmpeg.packet_audio_duration_ms(tmp_path)
+            except Exception as packet_exc:
+                log.warning("static_archive: audio packet probe failed: %s", packet_exc)
         duration_ms = ffmpeg.probe(tmp_path).duration_ms
         return duration_ms if duration_ms > 0 else None
     except Exception as exc:
@@ -209,23 +232,39 @@ class StaticArchiveOutput:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         http_get: HttpGet | None = None,
         duration_prober: DurationProber | None = None,
+        phone_chunk_max_seconds: int = PHONE_CHUNK_MAX_SECONDS,
+        phone_chunk_max_bytes: int = PHONE_CHUNK_MAX_BYTES,
     ) -> None:
+        if phone_chunk_max_seconds < 1 or phone_chunk_max_bytes < 1:
+            raise ConfigError(f"output {config.name!r}: phone chunk limits must be positive")
         try:
             self.options = StaticArchiveOptions.model_validate(config.options)
         except ValidationError as exc:
             raise ConfigError(f"output {config.name!r}: {exc}") from exc
         opts = self.options
-        if config.renditions and set(config.renditions) != {opts.rendition}:
-            raise ConfigError(
-                f"output {config.name!r} publishes rendition {opts.rendition!r} "
-                f"but lists {list(config.renditions)}"
-            )
+        published_renditions = {opts.rendition}
+        for rendition in (opts.phone_sermon_rendition, opts.phone_service_rendition):
+            if rendition is not None:
+                published_renditions.add(rendition)
+        if config.renditions:
+            listed = set(config.renditions)
+            # Existing configurations list only the principal rendition. Newly edited
+            # configurations may list every rendition this output publishes, but they
+            # may never name an unrelated rendition or only part of the phone set.
+            if listed not in (published_renditions, {opts.rendition}):
+                raise ConfigError(
+                    f"output {config.name!r} publishes renditions {sorted(published_renditions)} "
+                    f"but lists {list(config.renditions)}"
+                )
         self.name = config.name
-        self.renditions = frozenset({opts.rendition})
+        self.renditions = frozenset(published_renditions)
+        self.required_renditions = frozenset({opts.rendition})
         self.wants_transcript = config.transcript
         self._clock = clock
         self._http_get = http_get or _urllib_get
         self._duration_prober = duration_prober or _probe_audio_duration_ms
+        self._phone_chunk_max_seconds = phone_chunk_max_seconds
+        self._phone_chunk_max_bytes = phone_chunk_max_bytes
         if store is None:
             store = default_store(
                 bucket=resolve_secret(opts.bucket),
@@ -346,6 +385,136 @@ class StaticArchiveOutput:
             return base
         return f"{base}-{render.short_hash(request.publication_key, 6)}"
 
+    def _store_media_artifact(self, artifact: ArtifactRef, data: bytes) -> str:
+        """Upload immutable content-addressed media when absent; return its relative key."""
+        ext = _mime_ext(artifact.mime)
+        media_rel = f"assets/media/{artifact.sha256}.{ext}"
+        head = self._store.head(self._key(media_rel))
+        if head is None or head.size != artifact.size:
+            self._store.put(
+                self._key(media_rel),
+                data,
+                content_type=artifact.mime,
+                cache_control=IMMUTABLE_CACHE,
+            )
+        return media_rel
+
+    def _phone_audio_parts(
+        self, data: bytes, mime: str, duration_ms: int | None
+    ) -> list[dict[str, Any]]:
+        """Ordered in-memory MP3 parts satisfying the phone duration and byte limits."""
+        if not data:
+            raise ModuleError(f"{self.name}: phone audio is empty")
+        if duration_ms is None or duration_ms <= 0:
+            raise ModuleError(f"{self.name}: could not verify phone audio duration")
+        if len(data) <= self._phone_chunk_max_bytes and (
+            duration_ms <= self._phone_chunk_max_seconds * 1000
+        ):
+            return [
+                {
+                    "data": data,
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "size": len(data),
+                    "mime": mime,
+                    "duration_ms": duration_ms,
+                }
+            ]
+
+        duration_s = duration_ms / 1000
+        byte_limited_seconds = int(duration_s * (self._phone_chunk_max_bytes / len(data)) * 0.85)
+        duration_limited_seconds = max(
+            _PHONE_SEGMENT_MIN_SECONDS,
+            self._phone_chunk_max_seconds - _PHONE_SEGMENT_MARGIN_SECONDS,
+        )
+        segment_seconds = min(duration_limited_seconds, float(byte_limited_seconds))
+        segment_seconds = max(_PHONE_SEGMENT_MIN_SECONDS, segment_seconds)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source = Path(temp_dir) / "source.mp3"
+            source.write_bytes(data)
+            attempt = 0
+            while True:
+                output_dir = Path(temp_dir) / f"segments-{attempt}"
+                output_dir.mkdir()
+                chunk_paths = ffmpeg.segment_audio_copy(source, output_dir, segment_seconds)
+                parts: list[dict[str, Any]] = []
+                for chunk_path in chunk_paths:
+                    chunk_data = chunk_path.read_bytes()
+                    chunk_duration_ms = self._duration_prober(chunk_data, ".mp3")
+                    if chunk_duration_ms is None:
+                        raise ModuleError(
+                            f"{self.name}: could not verify phone audio chunk duration"
+                        )
+                    parts.append(
+                        {
+                            "data": chunk_data,
+                            "sha256": hashlib.sha256(chunk_data).hexdigest(),
+                            "size": len(chunk_data),
+                            "mime": mime,
+                            "duration_ms": chunk_duration_ms,
+                        }
+                    )
+                max_chunk_ms = self._phone_chunk_max_seconds * 1000
+                if all(
+                    part["size"] <= self._phone_chunk_max_bytes
+                    and int(part["duration_ms"]) <= max_chunk_ms
+                    for part in parts
+                ):
+                    return parts
+                if segment_seconds <= _PHONE_SEGMENT_MIN_SECONDS:
+                    raise ModuleError(
+                        f"{self.name}: minimum phone audio chunk exceeds duration or byte limits"
+                    )
+                segment_seconds = max(_PHONE_SEGMENT_MIN_SECONDS, segment_seconds * 0.75)
+                attempt += 1
+
+    def _store_phone_audio(
+        self, data: bytes, mime: str, duration_ms: int | None
+    ) -> tuple[dict[str, Any], int]:
+        """Chunk and upload phone audio; return state entry plus new object count."""
+        if duration_ms is None:
+            duration_ms = self._duration_prober(data, ".mp3")
+        parts = self._phone_audio_parts(data, mime, duration_ms)
+        uploaded = 0
+        chunks: list[dict[str, Any]] = []
+        for part in parts:
+            media_rel = f"assets/media/{part['sha256']}.mp3"
+            head = self._store.head(self._key(media_rel))
+            if head is None or head.size != part["size"]:
+                self._store.put(
+                    self._key(media_rel),
+                    part["data"],
+                    content_type=str(part["mime"]),
+                    cache_control=IMMUTABLE_CACHE,
+                )
+                uploaded += 1
+            chunks.append(
+                {
+                    "key": media_rel,
+                    "sha256": part["sha256"],
+                    "size": part["size"],
+                    "mime": part["mime"],
+                    "duration_ms": part["duration_ms"],
+                }
+            )
+
+        if duration_ms is not None:
+            total_duration_ms = duration_ms
+        elif all(isinstance(part["duration_ms"], int) for part in parts):
+            total_duration_ms = sum(int(part["duration_ms"]) for part in parts)
+        else:
+            total_duration_ms = None
+        first = chunks[0]
+        entry: dict[str, Any] = {
+            "key": first["key"],
+            "sha256": first["sha256"],
+            "size": first["size"],
+            "mime": mime,
+            "duration_ms": total_duration_ms,
+            "chunks": chunks,
+        }
+        return entry, uploaded
+
     def publish(self, request: PublicationRequest) -> ExternalRef:
         artifact = request.files.get(self.options.rendition)
         if artifact is None:
@@ -369,16 +538,23 @@ class StaticArchiveOutput:
             canonical_path = f"sermons/{year}/{slug}/"
 
         # Upload immutable audio when absent; content-addressed, so retries are harmless.
-        ext = _mime_ext(artifact.mime)
-        audio_rel = f"assets/media/{artifact.sha256}.{ext}"
-        head = self._store.head(self._key(audio_rel))
-        if head is None or head.size != artifact.size:
-            self._store.put(
-                self._key(audio_rel),
-                audio_data,
-                content_type=artifact.mime,
-                cache_control=IMMUTABLE_CACHE,
+        audio_rel = self._store_media_artifact(artifact, audio_data)
+
+        phone_audio = dict((prior or {}).get("phone_audio") or {})
+        for slot, rendition_name in (
+            ("sermon", self.options.phone_sermon_rendition),
+            ("service", self.options.phone_service_rendition),
+        ):
+            if rendition_name is None:
+                continue
+            phone_artifact = request.files.get(rendition_name)
+            if phone_artifact is None:
+                continue
+            phone_data = self._verify_artifact(phone_artifact)
+            phone_entry, _uploaded = self._store_phone_audio(
+                phone_data, phone_artifact.mime, phone_artifact.duration_ms
             )
+            phone_audio[slot] = phone_entry
 
         meta = request.metadata
         merged = self._merge_skip(request, prior)
@@ -411,6 +587,8 @@ class StaticArchiveOutput:
             "first_published_at": ((prior or {}).get("first_published_at") or now),
             "updated_at": now,
         }
+        if phone_audio:
+            state["phone_audio"] = phone_audio
         state["content_hash"] = hashlib.sha256(
             _json_bytes({k: v for k, v in state.items() if k not in ("content_hash", "updated_at")})
         ).hexdigest()
@@ -418,7 +596,7 @@ class StaticArchiveOutput:
 
         states = [s for s in states if s.get("publication_key") != request.publication_key]
         states.append(state)
-        self._build_site(states)
+        self._build_site(states, states_complete=True, verify_existing=False)
         return ExternalRef(
             target=self.name,
             external_id=self._state_key(request.publication_key),
@@ -466,6 +644,142 @@ class StaticArchiveOutput:
             if field in current:
                 current[field] = old.get(field)
         return render.normalized_metadata(current)
+
+    # ----- legacy phone-service import ---------------------------------------
+
+    def phone_service_publication_key(self, service_date: date) -> str:
+        """Namespaced publication key of one imported service-only phone recording."""
+        church = render.slugify(self.options.church_name, max_length=40)
+        target = render.slugify(self.name, max_length=40)
+        return f"georg:{church}:phone-service:{service_date.isoformat()}:{target}"
+
+    def _attach_phone_service(
+        self, state: dict[str, Any], entry: dict[str, Any], now: str
+    ) -> tuple[dict[str, Any], bool]:
+        """Attach or replace the service slot without touching sermon metadata/audio."""
+        updated = dict(state)
+        existing_phone_audio = updated.get("phone_audio")
+        phone_audio = dict(existing_phone_audio) if isinstance(existing_phone_audio, dict) else {}
+        if phone_audio.get("service") == entry:
+            return updated, False
+        phone_audio["service"] = entry
+        updated["phone_audio"] = phone_audio
+        updated["updated_at"] = now
+        updated["content_hash"] = hashlib.sha256(
+            _json_bytes(
+                {
+                    key: value
+                    for key, value in updated.items()
+                    if key not in ("content_hash", "updated_at")
+                }
+            )
+        ).hexdigest()
+        self._write_state(str(updated["publication_key"]), updated)
+        return updated, True
+
+    def import_phone_service_files(
+        self, files: Sequence[tuple[date, Path]]
+    ) -> PhoneServiceImportResult:
+        """Import legacy full-service MP3s content-addressed and rebuild once.
+
+        A file whose date matches published sermon states attaches to every matching
+        state. A date without a sermon becomes a service-only publication state that
+        appears only in `phone/manifest.json`, never in web pages, search, catalog, or
+        the podcast feed. Re-running with the same files changes no publication state.
+        """
+        ordered = sorted(files, key=lambda item: (item[0].isoformat(), str(item[1])))
+        if len({service_date for service_date, _path in ordered}) != len(ordered):
+            raise ModuleError(f"{self.name}: duplicate legacy phone-service date")
+
+        states = self._scan_states()
+        self._assert_first_write_ownership()
+        now = self._clock().astimezone(UTC).isoformat()
+        uploaded = 0
+        attached = 0
+        created = 0
+        unchanged = 0
+
+        for service_date, path in ordered:
+            try:
+                data = path.read_bytes()
+            except OSError as exc:
+                raise ModuleError(f"{self.name}: cannot read {path}: {exc}") from exc
+            if not data:
+                raise ModuleError(f"{self.name}: {path} is empty")
+            entry, file_uploaded = self._store_phone_audio(
+                data, "audio/mpeg", self._duration_prober(data, ".mp3")
+            )
+            uploaded += file_uploaded
+            service_date_text = service_date.isoformat()
+            matching_indexes = [
+                index
+                for index, state in enumerate(states)
+                if state.get("state") == "published"
+                and state.get("service_date") == service_date_text
+                and not state.get("phone_service_only")
+            ]
+            file_changed = False
+            if matching_indexes:
+                for index in matching_indexes:
+                    updated, changed = self._attach_phone_service(states[index], entry, now)
+                    if changed:
+                        states[index] = updated
+                        attached += 1
+                        file_changed = True
+            else:
+                publication_key = self.phone_service_publication_key(service_date)
+                existing_index = next(
+                    (
+                        index
+                        for index, state in enumerate(states)
+                        if state.get("publication_key") == publication_key
+                    ),
+                    None,
+                )
+                if existing_index is not None:
+                    updated, changed = self._attach_phone_service(
+                        states[existing_index], entry, now
+                    )
+                    if changed:
+                        states[existing_index] = updated
+                        attached += 1
+                        file_changed = True
+                else:
+                    state: dict[str, Any] = {
+                        "schema": STATE_SCHEMA_PHONE_SERVICE,
+                        "state": "published",
+                        "publication_key": publication_key,
+                        "phone_service_only": True,
+                        "service_date": service_date_text,
+                        "metadata": render.normalized_metadata({}),
+                        "phone_audio": {"service": entry},
+                        "first_published_at": now,
+                        "updated_at": now,
+                    }
+                    state["content_hash"] = hashlib.sha256(
+                        _json_bytes(
+                            {
+                                key: value
+                                for key, value in state.items()
+                                if key not in ("content_hash", "updated_at")
+                            }
+                        )
+                    ).hexdigest()
+                    self._write_state(publication_key, state)
+                    states.append(state)
+                    created += 1
+                    file_changed = True
+            if not file_changed:
+                unchanged += 1
+
+        self._build_site(states, states_complete=True, verify_existing=False)
+        return PhoneServiceImportResult(
+            files=len(ordered),
+            uploaded=uploaded,
+            attached=attached,
+            created=created,
+            unchanged=unchanged,
+        )
 
     # ----- external audio import (ADR 0007 §3) ------------------------------
 
@@ -678,6 +992,13 @@ class StaticArchiveOutput:
                 "first_published_at": first_published_at,
                 "updated_at": now,
             }
+            prior_phone_audio = (prior or {}).get("phone_audio")
+            if (
+                str((prior or {}).get("service_date") or "") == item.service_date.isoformat()
+                and isinstance(prior_phone_audio, dict)
+                and prior_phone_audio
+            ):
+                state["phone_audio"] = dict(prior_phone_audio)
             state["content_hash"] = hashlib.sha256(
                 _json_bytes(
                     {k: v for k, v in state.items() if k not in ("content_hash", "updated_at")}
@@ -696,7 +1017,7 @@ class StaticArchiveOutput:
                 )
             )
         if written:
-            self._build_site(states)
+            self._build_site(states, states_complete=True, verify_existing=False)
         return refs
 
     # ----- legacy import browsing (ADR 0007 §3.3) --------------------------
@@ -876,7 +1197,8 @@ class StaticArchiveOutput:
     def _generation(self, states: list[dict[str, Any]]) -> dict[str, Generated]:
         """The complete proposed object set, prefix-relative, minus audio."""
         base_branding, objects = self._branding()
-        published = [render.normalize_state(s) for s in states if s.get("state") == "published"]
+        all_published = [render.normalize_state(s) for s in states if s.get("state") == "published"]
+        published = [s for s in all_published if not s.get("phone_service_only")]
         withdrawn = [s for s in states if s.get("state") == "withdrawn"]
         browse = render.build_browse_data(published, self.options)
         branding = replace(base_branding, show_topics=browse.context.show_topics)
@@ -982,6 +1304,12 @@ class StaticArchiveOutput:
             immutable=False,
             mutable_cache=FEED_CACHE,
         )
+        if self.options.phone_sermon_rendition or self.options.phone_service_rendition:
+            objects["phone/manifest.json"] = Generated(
+                render.phone_manifest_json(self.options, all_published),
+                "application/json; charset=utf-8",
+                immutable=False,
+            )
         urls = [self.options.base + "/"]
         for state in published:
             urls.append(render.sermon_url(self.options, state["canonical_path"]))
@@ -1123,35 +1451,59 @@ class StaticArchiveOutput:
             return ["/", "/index.html"]
         return ["/" + rel_key]
 
-    def _build_site(self, states: list[dict[str, Any]]) -> None:
+    def _build_site(
+        self,
+        states: list[dict[str, Any]],
+        *,
+        states_complete: bool = False,
+        verify_existing: bool = True,
+    ) -> None:
         """Converge the bucket on the proposed generation; the completed build manifest
         is written last, so a crash mid-build simply retries against the ownership stub."""
-        current_by_key = {str(state.get("publication_key")): state for state in self._scan_states()}
-        for state in states:
-            current_by_key.setdefault(str(state.get("publication_key")), state)
+        if states_complete:
+            current_by_key = {str(state.get("publication_key")): state for state in states}
+        else:
+            current_by_key = {
+                str(state.get("publication_key")): state for state in self._scan_states()
+            }
+            for state in states:
+                current_by_key[str(state.get("publication_key"))] = state
         proposed = self._generation(list(current_by_key.values()))
         prior_manifest = self._read_build_manifest()
         prior_objects: dict[str, str] = prior_manifest.get("objects") or {}
 
         changed: list[str] = []
 
-        # Mutable writes first in dependency order: sermon pages, browse pages, then
-        # home/catalog/feed/sitemap/search manifest.
+        # Dependency order: immutable assets before the HTML that references them,
+        # then sermon pages, browse pages, and finally shared discovery files.
         def order(rel: str) -> int:
-            if rel.startswith("sermons/"):
+            if rel.startswith("assets/"):
                 return 0
+            if rel.startswith("sermons/"):
+                return 1
             if rel.startswith(
                 ("preachers/", "series/", "occasions/", "years/", "scripture/", "topics/")
             ):
-                return 1
-            return 2
+                return 2
+            return 3
 
+        complete_prior = prior_manifest.get("complete") is True
+        if complete_prior:
+            prior_invalidation = prior_manifest.get("invalidation")
+            self._write_build_manifest(
+                prior_objects,
+                invalidation_id=prior_invalidation if isinstance(prior_invalidation, str) else None,
+                complete=False,
+            )
+        verify_objects = verify_existing or not complete_prior
         for rel in sorted(proposed, key=lambda r: (order(r), r)):
             obj = proposed[rel]
+            if not verify_objects and prior_objects.get(rel) == obj.sha256:
+                continue  # completed manifest proves this exact object was written
             if obj.immutable:
                 head = self._store.head(self._key(rel))
-                if head is not None and head.size == len(obj.data):
-                    continue  # content-addressed: same key means same bytes
+                if head is not None and head.size == len(obj.data) and head.sha256 == obj.sha256:
+                    continue  # verified content hash matches the content-addressed object
             elif prior_objects.get(rel) == obj.sha256:
                 head = self._store.head(self._key(rel))
                 if head is not None and head.size == len(obj.data) and head.sha256 == obj.sha256:
@@ -1440,7 +1792,7 @@ class StaticArchiveOutput:
         states = self._scan_states()
         self._assert_first_write_ownership()
         self._fill_missing_durations(states)
-        self._build_site(states)
+        self._build_site(states, verify_existing=True)
 
     def unpublish(self, publication_key: str) -> None:
         """Withdraw one sermon: tombstone its page, drop it from all discovery files,
@@ -1482,4 +1834,4 @@ class StaticArchiveOutput:
         self._write_state(publication_key, tombstone)
 
         states = [s if s.get("publication_key") != publication_key else tombstone for s in states]
-        self._build_site(states)
+        self._build_site(states, states_complete=True, verify_existing=False)

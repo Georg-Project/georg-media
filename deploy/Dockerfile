@@ -1,4 +1,26 @@
 # SPDX-License-Identifier: AGPL-3.0-only
+# Archive the exact source tree the image is built from, for the AGPL-3.0 section 13
+# source offer served at GET /source.tar.gz. The stage allowlists tracked source entries
+# (below) so untracked local files can never leak into the public download.
+FROM debian:bookworm-slim AS source-archive
+COPY . /context
+# Allowlist the tracked source tree instead of archiving the whole context: an operator
+# building from a dirty checkout must never publish untracked local files (credentials,
+# keys, configs) through the unauthenticated /source.tar.gz endpoint. Extend this list
+# when a new tracked top-level entry should ship in the source offer.
+RUN cd /context \
+    && entries="LICENSE pyproject.toml uv.lock README.md AGENTS.md CONTRIBUTING.md georg.example.toml \
+        src deploy docs scripts wordpress tests contrib .github" \
+    && present="" \
+    && for entry in $entries; do [ -e "$entry" ] && present="$present $entry"; done \
+    && tar \
+        --exclude='*__pycache__*' --exclude='*.pyc' \
+        -czf /source.tar.gz $present \
+    && chmod 644 /source.tar.gz \
+    && tar -tzf /source.tar.gz | grep -q '^src/' \
+    && tar -tzf /source.tar.gz | grep -qx 'LICENSE' \
+    && tar -tzf /source.tar.gz | grep -qx 'pyproject.toml'
+
 FROM python:3.12-slim-bookworm
 
 RUN apt-get update \
@@ -34,6 +56,8 @@ RUN uv sync --locked --no-dev $(for e in $GEORG_EXTRAS; do echo --extra $e; done
 # It lands in /opt/georg/models; point the formatter's `model_path` at the file.
 ARG GEORG_BAKE_MODEL=""
 RUN if [ -n "$GEORG_BAKE_MODEL" ]; then hf download $GEORG_BAKE_MODEL --local-dir /opt/georg/models; fi
+
+COPY --from=source-archive /source.tar.gz /app/source.tar.gz
 
 RUN useradd --create-home --uid 1000 georg
 USER georg

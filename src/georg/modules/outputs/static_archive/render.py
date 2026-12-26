@@ -695,6 +695,125 @@ def audio_src(options: StaticArchiveOptions, audio: dict[str, Any]) -> str | Non
     return audio_url(options, str(key)) if key else None
 
 
+def _audio_duration_seconds(audio: object) -> int | None:
+    if not isinstance(audio, dict):
+        return None
+    duration_ms = audio.get("duration_ms")
+    if not isinstance(duration_ms, int) or isinstance(duration_ms, bool) or duration_ms < 0:
+        return None
+    return round(duration_ms / 1000)
+
+
+def _phone_audio_entry(
+    options: StaticArchiveOptions, audio: object
+) -> tuple[str | None, int | None, list[str]]:
+    if not isinstance(audio, dict):
+        return None, None, []
+    first_url = audio_src(options, audio)
+    duration = _audio_duration_seconds(audio)
+    chunks = audio.get("chunks")
+    if chunks is not None:
+        if not isinstance(chunks, list):
+            return None, duration, []
+        urls = []
+        for chunk in chunks:
+            if not isinstance(chunk, dict):
+                return None, duration, []
+            url = audio_src(options, chunk)
+            if url is None:
+                return None, duration, []
+            urls.append(url)
+        return (urls[0] if urls else None), duration, urls
+    urls = [first_url] if first_url is not None else []
+    return first_url, duration, urls
+
+
+def phone_manifest_json(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> bytes:
+    """Deterministic Dial-a-Sermon manifest shared with the stateless phone webhook.
+
+    `generated_at` is derived only from included publication states, never from the
+    build clock, so rebuilding an unchanged archive produces byte-identical JSON.
+    """
+    published = [normalize_state(state) for state in states if state.get("state") == "published"]
+    sermon_dates = {
+        str(state.get("service_date"))
+        for state in published
+        if state.get("service_date") and not state.get("phone_service_only")
+    }
+    service_only_audio: dict[str, list[object]] = {}
+    for state in published:
+        if not state.get("phone_service_only") or not state.get("service_date"):
+            continue
+        phone_audio = state.get("phone_audio")
+        if isinstance(phone_audio, dict):
+            service_only_audio.setdefault(str(state["service_date"]), []).append(
+                phone_audio.get("service")
+            )
+
+    rows: list[tuple[dict[str, Any], str]] = []
+    for state in published:
+        service_date = state.get("service_date")
+        service_date_text = str(service_date) if service_date else ""
+        if state.get("phone_service_only") and service_date_text in sermon_dates:
+            continue
+        meta = state["metadata"]
+        phone_audio = state.get("phone_audio")
+        if not isinstance(phone_audio, dict):
+            phone_audio = {}
+
+        sermon_url, sermon_duration, sermon_urls = _phone_audio_entry(
+            options, phone_audio.get("sermon")
+        )
+        if sermon_url is None:
+            sermon_url, sermon_duration, sermon_urls = _phone_audio_entry(
+                options, state.get("audio")
+            )
+        service_url, service_duration, service_urls = _phone_audio_entry(
+            options, phone_audio.get("service")
+        )
+        if service_url is None and not state.get("phone_service_only"):
+            for legacy_service in service_only_audio.get(service_date_text, []):
+                service_url, service_duration, service_urls = _phone_audio_entry(
+                    options, legacy_service
+                )
+                if service_url is not None:
+                    break
+        if sermon_url is None and service_url is None:
+            continue
+
+        identifier = state.get("slug") or service_date or state.get("publication_key") or ""
+        item = {
+            "id": str(identifier),
+            "date": str(service_date) if service_date else None,
+            "title": meta.get("title"),
+            "occasion": effective_occasion(meta),
+            "preacher": meta.get("preacher"),
+            "sermon_audio_url": sermon_url,
+            "sermon_audio_urls": sermon_urls,
+            "sermon_duration_s": sermon_duration if sermon_url else None,
+            "service_audio_url": service_url,
+            "service_audio_urls": service_urls,
+            "service_duration_s": service_duration if service_url else None,
+        }
+        rows.append((item, str(state.get("updated_at") or "")))
+
+    rows.sort(
+        key=lambda row: (str(row[0].get("date") or ""), str(row[0].get("id") or "")),
+        reverse=True,
+    )
+    if options.phone_limit > 0:
+        rows = rows[: options.phone_limit]
+    items = [item for item, _updated_at in rows]
+    payload = {
+        "schema": 1,
+        "church_name": options.church_name,
+        "generated_at": max((updated_at for _item, updated_at in rows), default=""),
+        "greeting_audio_url": options.phone_greeting_url,
+        "items": items,
+    }
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+
+
 def _formatted_date(value: str) -> str:
     try:
         day = date.fromisoformat(value[:10])
