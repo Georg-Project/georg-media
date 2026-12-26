@@ -1928,13 +1928,22 @@ class StaticArchiveOutput:
             existing_audio = dict(existing_audio) if isinstance(existing_audio, dict) else {}
             changed = False
             phone_audio: dict[str, Any] = {}
-            for slot, entry in existing_audio.items():
-                if isinstance(entry, dict):
-                    normalized = self._with_phone_pcm(entry)
-                    changed = changed or normalized != entry
-                    phone_audio[slot] = normalized
-                else:
-                    phone_audio[slot] = entry
+            try:
+                for slot, entry in existing_audio.items():
+                    if isinstance(entry, dict):
+                        normalized = self._with_phone_pcm(entry)
+                        changed = changed or normalized != entry
+                        phone_audio[slot] = normalized
+                    else:
+                        phone_audio[slot] = entry
+            except ModuleError as exc:
+                log.warning(
+                    "%s: skipping PCM reconciliation for %s: %s",
+                    self.name,
+                    publication_key,
+                    exc,
+                )
+                continue
             stored_generation = state.get("pcm_generation_hash")
             generation_changed = (
                 stored_generation is not None and stored_generation != current_generation

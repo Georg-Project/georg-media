@@ -1002,6 +1002,48 @@ def test_republish_repairs_unconfigured_service_phone_pcm(tmp_path: Path) -> Non
     assert republisher.publication_is_current(request.publication_key)
 
 
+def test_rebuild_pcm_backfill_continues_after_missing_chunk(tmp_path: Path) -> None:
+    store = FakeS3()
+    disabled = unchunked_output(store, **phone_options(), phone_stream_pcm=False)
+    first = make_request(tmp_path, key="georg:test:service-1:archive", title="First")
+    add_phone_renditions(first, tmp_path)
+    disabled.publish(first)
+    second = make_request(
+        tmp_path,
+        key="georg:test:service-2:archive",
+        title="Second",
+        service_date=date(2026, 11, 2),
+    )
+    add_phone_renditions(
+        second,
+        tmp_path,
+        sermon=b"second sermon phone rendition",
+        service=b"second service phone rendition",
+    )
+    disabled.publish(second)
+
+    first_state = next(
+        state
+        for state in publication_states(store)
+        if state["publication_key"] == first.publication_key
+    )
+    missing_key = first_state["phone_audio"]["sermon"]["chunks"][0]["key"]
+    del store.objects[missing_key]
+
+    enabled = unchunked_output(
+        store,
+        **phone_options(),
+        phone_stream_pcm=True,
+        pcm_transcoder=fake_pcm_transcoder,
+    )
+    enabled.rebuild()
+
+    states = {state["publication_key"]: state for state in publication_states(store)}
+    assert "pcm" not in states[first.publication_key]["phone_audio"]["sermon"]
+    assert states[second.publication_key]["phone_audio"]["sermon"]["pcm"]["key"] in store.objects
+    assert states[second.publication_key]["phone_audio"]["service"]["pcm"]["key"] in store.objects
+
+
 def test_rebuild_backfill_transcodes_ordered_chunks_independently(tmp_path: Path) -> None:
     store = FakeS3()
     options = phone_options()
