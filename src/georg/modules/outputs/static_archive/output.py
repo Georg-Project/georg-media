@@ -1921,6 +1921,9 @@ class StaticArchiveOutput:
         for index, state in enumerate(states):
             if state.get("state") != "published":
                 continue
+            publication_key = state.get("publication_key")
+            if not isinstance(publication_key, str) or not publication_key:
+                raise ModuleError(f"{self.name}: published state lacks a publication key")
             existing_audio = state.get("phone_audio")
             existing_audio = dict(existing_audio) if isinstance(existing_audio, dict) else {}
             changed = False
@@ -1938,7 +1941,21 @@ class StaticArchiveOutput:
             )
             if not changed and not generation_changed:
                 continue
-            updated = dict(state)
+            fresh = self._read_state(publication_key)
+            if fresh is None or fresh.get("state") != "published":
+                continue
+            fresh = render.normalize_state(fresh)
+            fresh_audio = fresh.get("phone_audio")
+            fresh_audio = dict(fresh_audio) if isinstance(fresh_audio, dict) else {}
+            if fresh_audio != existing_audio:
+                log.info(
+                    "%s: skipping PCM state write for %s; state changed during rebuild",
+                    self.name,
+                    publication_key,
+                )
+                states[index] = fresh
+                continue
+            updated = dict(fresh)
             if phone_audio:
                 updated["phone_audio"] = phone_audio
             updated["updated_at"] = now
@@ -1952,9 +1969,6 @@ class StaticArchiveOutput:
                     }
                 )
             ).hexdigest()
-            publication_key = state.get("publication_key")
-            if not isinstance(publication_key, str) or not publication_key:
-                raise ModuleError(f"{self.name}: published state lacks a publication key")
             self._write_state(publication_key, updated)
             states[index] = updated
 

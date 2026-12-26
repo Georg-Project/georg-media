@@ -900,6 +900,37 @@ def test_rebuild_backfills_missing_phone_pcm_from_archive_chunks(tmp_path: Path)
     assert transcoded == expected_inputs
 
 
+def test_rebuild_does_not_overwrite_phone_state_changed_during_backfill(tmp_path: Path) -> None:
+    store = FakeS3()
+    disabled = unchunked_output(store, **phone_options(), phone_stream_pcm=False)
+    request = make_request(tmp_path)
+    add_phone_renditions(request, tmp_path)
+    disabled.publish(request)
+    state_key = next(key for key in store.objects if key.startswith("_meta/publications/"))
+    mutated = False
+
+    def transcoder(data: bytes) -> bytes:
+        nonlocal mutated
+        if not mutated:
+            replacement = json.loads(store.objects[state_key])
+            replacement["phone_audio"]["service"]["duration_ms"] = 123_456
+            store.objects[state_key] = json.dumps(replacement).encode()
+            mutated = True
+        return fake_pcm_transcoder(data)
+
+    enabled = unchunked_output(
+        store,
+        **phone_options(),
+        phone_stream_pcm=True,
+        pcm_transcoder=transcoder,
+    )
+    enabled.rebuild()
+
+    final = json.loads(store.objects[state_key])
+    assert final["phone_audio"]["service"]["duration_ms"] == 123_456
+    assert "pcm" not in final["phone_audio"]["sermon"]
+
+
 def test_rebuild_repairs_missing_phone_pcm_object(tmp_path: Path) -> None:
     store = FakeS3()
     transcoded: list[bytes] = []
