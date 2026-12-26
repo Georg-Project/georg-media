@@ -56,7 +56,9 @@ def test_ecs_streamer_template_fargate_shape_and_health_checks() -> None:
         "Key": "idle_timeout.timeout_seconds",
         "Value": "3600",
     } in load_balancer["LoadBalancerAttributes"]
-    service = resources["Service"]["Properties"]
+    service_resource = resources["Service"]
+    assert service_resource["DependsOn"] == "HttpListener"
+    service = service_resource["Properties"]
     assert service["LaunchType"] == "FARGATE"
     assert service["NetworkConfiguration"]["AwsvpcConfiguration"]["SecurityGroups"] == [
         {"Ref": "ServiceSecurityGroup"}
@@ -94,9 +96,9 @@ def test_ecs_streamer_template_has_https_listener_conditionally() -> None:
     resources = doc["Resources"]
     assert resources["HttpsListener"]["Condition"] == "HasCertificate"
     assert resources["HttpsListener"]["Properties"]["Port"] == 443
-    assert resources["HttpListener"]["Condition"] == "NoCertificate"
     assert resources["HttpListener"]["Properties"]["Port"] == 80
-    redirect = resources["HttpRedirectListener"]
-    assert redirect["Condition"] == "HasCertificate"
-    assert redirect["Properties"]["DefaultActions"][0]["Type"] == "redirect"
+    action = resources["HttpListener"]["Properties"]["DefaultActions"][0]
+    assert action["Fn::If"][0] == "HasCertificate"
+    assert action["Fn::If"][1]["Type"] == "redirect"
+    assert action["Fn::If"][2]["Type"] == "forward"
     assert doc["Outputs"]["HttpsUrl"]["Condition"] == "HasCertificate"
