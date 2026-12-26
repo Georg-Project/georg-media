@@ -121,17 +121,21 @@ def register_marq_routes(
                     raise ConfigError("Choose the Marq account or user token type.")
                 if dpi not in MARQ_DPIS:
                     raise ConfigError("Choose a supported Marq PDF export DPI.")
+                next_client_id = _clean(client_id)
+                grant_changed = (
+                    next_client_id != current.client_id or token_mode != current.token_mode
+                )
                 replacement = validate_settings(
                     MarqSettings(
                         enabled=enabled,
-                        client_id=_clean(client_id),
+                        client_id=next_client_id,
                         client_secret=_clean(client_secret) or current.client_secret,
                         token_mode=cast(TokenMode, token_mode),
                         folder_id=_clean(folder_id),
                         dpi=cast(Dpi, dpi),
-                        access_token=current.access_token,
-                        refresh_token=current.refresh_token,
-                        expires_at=current.expires_at,
+                        access_token=None if grant_changed else current.access_token,
+                        refresh_token=None if grant_changed else current.refresh_token,
+                        expires_at=None if grant_changed else current.expires_at,
                     )
                 )
                 if replacement.enabled and not replacement.configured:

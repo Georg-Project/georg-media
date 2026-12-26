@@ -273,3 +273,36 @@ def test_settings_can_be_replaced_after_encryption_key_loss(
         settings = MarqRepository(session).load()
     assert settings.client_id == "client-new"
     assert settings.client_secret == "secret-new"
+
+
+def test_changing_marq_client_clears_prior_grant(env: Any) -> None:
+    client, engine, _calls = env
+    _login(client)
+    _save(client)
+    token = _csrf(client)
+    launched = client.post(
+        "/admin/marq/connect", data={"csrf_token": token}, follow_redirects=False
+    )
+    state = parse_qs(urlsplit(launched.headers["location"]).query)["state"][0]
+    client.get(f"/admin/marq/callback?code=code-1&state={state}", follow_redirects=False)
+
+    token = _csrf(client)
+    response = client.post(
+        "/admin/marq/settings",
+        data={
+            "csrf_token": token,
+            "client_id": "client-2",
+            "client_secret": "",
+            "token_mode": "account",
+            "folder_id": "folder-1",
+            "dpi": "150",
+            "enabled": "true",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    with session_factory(engine)() as session:
+        settings = MarqRepository(session).load()
+    assert settings.client_id == "client-2"
+    assert settings.client_secret == "secret-1"
+    assert not settings.authorized
