@@ -170,6 +170,79 @@ def test_static_archive_in_type_choices(env: tuple[TestClient, Engine, GeorgConf
     assert "opt_allow_insecure_base_url" not in form.text
 
 
+def test_phone_fields_are_exposed_and_saved(
+    env: tuple[TestClient, Engine, GeorgConfig],
+) -> None:
+    client, engine, _ = env
+    _login(client, "root")
+    page = client.get("/admin/inputs-outputs/new?kind=output&module_type=static_archive")
+    assert 'name="opt_phone_sermon_rendition"' in page.text
+    assert 'name="opt_phone_service_rendition"' in page.text
+    assert 'name="opt_phone_limit"' in page.text
+    assert 'name="opt_phone_greeting_url"' in page.text
+
+    _create_archive(
+        client,
+        opt_phone_sermon_rendition="sermon_phone",
+        opt_phone_service_rendition="service_phone",
+        opt_phone_limit="25",
+        opt_phone_greeting_url="https://media.example.org/greeting.mp3",
+    )
+    mod = _module(engine)
+    with session_factory(engine)() as s:
+        ver = ModuleConfigRepository(s).current_version(mod.id)
+    assert ver.options["phone_sermon_rendition"] == "sermon_phone"
+    assert ver.options["phone_service_rendition"] == "service_phone"
+    assert ver.options["phone_limit"] == 25
+    assert ver.options["phone_greeting_url"] == "https://media.example.org/greeting.mp3"
+    assert set(ver.renditions) == {"sermon", "sermon_phone", "service_phone"}
+
+    page = client.get(f"/admin/inputs-outputs/{mod.id}/edit")
+    token = _csrf(page.text)
+    resp = client.post(
+        f"/admin/inputs-outputs/{mod.id}/edit",
+        data=_archive_form(
+            token,
+            renditions=["sermon", "sermon_phone", "service_phone"],
+            opt_phone_sermon_rendition="",
+            opt_phone_service_rendition="",
+            opt_phone_limit="0",
+            opt_phone_greeting_url="",
+        ),
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303, resp.text[:2000]
+    with session_factory(engine)() as s:
+        ver = ModuleConfigRepository(s).current_version(mod.id)
+    assert ver.options["phone_sermon_rendition"] is None
+    assert ver.options["phone_service_rendition"] is None
+    assert set(ver.renditions) == {"sermon"}
+
+
+def test_phone_fields_validate_renditions_and_greeting_url(
+    env: tuple[TestClient, Engine, GeorgConfig],
+) -> None:
+    client, _, _ = env
+    _login(client, "root")
+    page = client.get("/admin/inputs-outputs/new?kind=output&module_type=static_archive")
+    token = _csrf(page.text)
+    resp = client.post(
+        "/admin/inputs-outputs/new",
+        data=_archive_form(token, opt_phone_sermon_rendition="missing"),
+    )
+    assert resp.status_code == 400
+    assert "Unknown rendition" in resp.text
+
+    page = client.get("/admin/inputs-outputs/new?kind=output&module_type=static_archive")
+    token = _csrf(page.text)
+    resp = client.post(
+        "/admin/inputs-outputs/new",
+        data=_archive_form(token, opt_phone_greeting_url="http://media.example.org/greeting.mp3"),
+    )
+    assert resp.status_code == 400
+    assert "phone_greeting_url" in resp.text
+
+
 def test_create_with_logo_and_favicon(env: tuple[TestClient, Engine, GeorgConfig]) -> None:
     client, engine, cfg = env
     _login(client, "root")

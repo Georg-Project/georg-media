@@ -4,7 +4,13 @@
 from georg.modules.outputs.static_archive.output import (
     TYPE_NAME,
     ExternalSermonImport,
+    PhoneServiceImportResult,
     StaticArchiveOutput,
 )
 
-__all__ = ["TYPE_NAME", "ExternalSermonImport", "StaticArchiveOutput"]
+__all__ = [
+    "TYPE_NAME",
+    "ExternalSermonImport",
+    "PhoneServiceImportResult",
+    "StaticArchiveOutput",
+]

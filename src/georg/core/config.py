@@ -75,7 +75,10 @@ def default_renditions() -> tuple[RenditionSpec, ...]:
         RenditionSpec(name="sermon", span="sermon", channels=1, vbr_quality=2),
         RenditionSpec(name="service_hq", span="service", channels=2, vbr_quality=2),
         RenditionSpec(
-            name="service_phone", span="service", channels=1, sample_rate=22050, bitrate_kbps=32
+            name="service_phone", span="service", channels=1, sample_rate=22050, bitrate_kbps=48
+        ),
+        RenditionSpec(
+            name="sermon_phone", span="sermon", channels=1, sample_rate=22050, bitrate_kbps=48
         ),
     )
 

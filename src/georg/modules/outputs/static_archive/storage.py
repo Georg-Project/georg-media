@@ -71,6 +71,7 @@ MANAGED_KEY_PREFIXES = (
     "scripture/",
     "topics/",
     "search/",
+    "phone/",
     "connection-probe-",
 )
 

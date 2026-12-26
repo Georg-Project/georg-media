@@ -20,7 +20,7 @@ import tempfile
 import urllib.error
 import urllib.request
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
@@ -176,6 +176,17 @@ class LegacyAudioObject:
     """Byte length from HEAD, or None when the object could not be probed."""
 
 
+@dataclass(frozen=True)
+class PhoneServiceImportResult:
+    """Counts from one batch of legacy `YYYY-MM-DD.mp3` service imports."""
+
+    files: int
+    uploaded: int
+    attached: int
+    created: int
+    unchanged: int
+
+
 DurationProber = Callable[[bytes, str], int | None]
 
 
@@ -215,13 +226,22 @@ class StaticArchiveOutput:
         except ValidationError as exc:
             raise ConfigError(f"output {config.name!r}: {exc}") from exc
         opts = self.options
-        if config.renditions and set(config.renditions) != {opts.rendition}:
-            raise ConfigError(
-                f"output {config.name!r} publishes rendition {opts.rendition!r} "
-                f"but lists {list(config.renditions)}"
-            )
+        published_renditions = {opts.rendition}
+        for rendition in (opts.phone_sermon_rendition, opts.phone_service_rendition):
+            if rendition is not None:
+                published_renditions.add(rendition)
+        if config.renditions:
+            listed = set(config.renditions)
+            # Existing configurations list only the principal rendition. Newly edited
+            # configurations may list every rendition this output publishes, but they
+            # may never name an unrelated rendition or only part of the phone set.
+            if listed not in (published_renditions, {opts.rendition}):
+                raise ConfigError(
+                    f"output {config.name!r} publishes renditions {sorted(published_renditions)} "
+                    f"but lists {list(config.renditions)}"
+                )
         self.name = config.name
-        self.renditions = frozenset({opts.rendition})
+        self.renditions = frozenset(published_renditions)
         self.wants_transcript = config.transcript
         self._clock = clock
         self._http_get = http_get or _urllib_get
@@ -346,6 +366,20 @@ class StaticArchiveOutput:
             return base
         return f"{base}-{render.short_hash(request.publication_key, 6)}"
 
+    def _store_media_artifact(self, artifact: ArtifactRef, data: bytes) -> str:
+        """Upload immutable content-addressed media when absent; return its relative key."""
+        ext = _mime_ext(artifact.mime)
+        media_rel = f"assets/media/{artifact.sha256}.{ext}"
+        head = self._store.head(self._key(media_rel))
+        if head is None or head.size != artifact.size:
+            self._store.put(
+                self._key(media_rel),
+                data,
+                content_type=artifact.mime,
+                cache_control=IMMUTABLE_CACHE,
+            )
+        return media_rel
+
     def publish(self, request: PublicationRequest) -> ExternalRef:
         artifact = request.files.get(self.options.rendition)
         if artifact is None:
@@ -369,16 +403,27 @@ class StaticArchiveOutput:
             canonical_path = f"sermons/{year}/{slug}/"
 
         # Upload immutable audio when absent; content-addressed, so retries are harmless.
-        ext = _mime_ext(artifact.mime)
-        audio_rel = f"assets/media/{artifact.sha256}.{ext}"
-        head = self._store.head(self._key(audio_rel))
-        if head is None or head.size != artifact.size:
-            self._store.put(
-                self._key(audio_rel),
-                audio_data,
-                content_type=artifact.mime,
-                cache_control=IMMUTABLE_CACHE,
-            )
+        audio_rel = self._store_media_artifact(artifact, audio_data)
+
+        phone_audio = dict((prior or {}).get("phone_audio") or {})
+        for slot, rendition_name in (
+            ("sermon", self.options.phone_sermon_rendition),
+            ("service", self.options.phone_service_rendition),
+        ):
+            if rendition_name is None:
+                continue
+            phone_artifact = request.files.get(rendition_name)
+            if phone_artifact is None:
+                continue
+            phone_data = self._verify_artifact(phone_artifact)
+            phone_rel = self._store_media_artifact(phone_artifact, phone_data)
+            phone_audio[slot] = {
+                "key": phone_rel,
+                "sha256": phone_artifact.sha256,
+                "size": phone_artifact.size,
+                "mime": phone_artifact.mime,
+                "duration_ms": phone_artifact.duration_ms,
+            }
 
         meta = request.metadata
         merged = self._merge_skip(request, prior)
@@ -411,6 +456,8 @@ class StaticArchiveOutput:
             "first_published_at": ((prior or {}).get("first_published_at") or now),
             "updated_at": now,
         }
+        if phone_audio:
+            state["phone_audio"] = phone_audio
         state["content_hash"] = hashlib.sha256(
             _json_bytes({k: v for k, v in state.items() if k not in ("content_hash", "updated_at")})
         ).hexdigest()
@@ -466,6 +513,156 @@ class StaticArchiveOutput:
             if field in current:
                 current[field] = old.get(field)
         return render.normalized_metadata(current)
+
+    # ----- legacy phone-service import ---------------------------------------
+
+    def phone_service_publication_key(self, service_date: date) -> str:
+        """Namespaced publication key of one imported service-only phone recording."""
+        church = render.slugify(self.options.church_name, max_length=40)
+        target = render.slugify(self.name, max_length=40)
+        return f"georg:{church}:phone-service:{service_date.isoformat()}:{target}"
+
+    def _attach_phone_service(
+        self, state: dict[str, Any], entry: dict[str, Any], now: str
+    ) -> tuple[dict[str, Any], bool]:
+        """Attach or replace the service slot without touching sermon metadata/audio."""
+        updated = dict(state)
+        existing_phone_audio = updated.get("phone_audio")
+        phone_audio = dict(existing_phone_audio) if isinstance(existing_phone_audio, dict) else {}
+        if phone_audio.get("service") == entry:
+            return updated, False
+        phone_audio["service"] = entry
+        updated["phone_audio"] = phone_audio
+        updated["updated_at"] = now
+        updated["content_hash"] = hashlib.sha256(
+            _json_bytes(
+                {
+                    key: value
+                    for key, value in updated.items()
+                    if key not in ("content_hash", "updated_at")
+                }
+            )
+        ).hexdigest()
+        self._write_state(str(updated["publication_key"]), updated)
+        return updated, True
+
+    def import_phone_service_files(
+        self, files: Sequence[tuple[date, Path]]
+    ) -> PhoneServiceImportResult:
+        """Import legacy full-service MP3s content-addressed and rebuild once.
+
+        A file whose date matches published sermon states attaches to every matching
+        state. A date without a sermon becomes a service-only publication state that
+        appears only in `phone/manifest.json`, never in web pages, search, catalog, or
+        the podcast feed. Re-running with the same files changes no publication state.
+        """
+        ordered = sorted(files, key=lambda item: (item[0].isoformat(), str(item[1])))
+        if len({service_date for service_date, _path in ordered}) != len(ordered):
+            raise ModuleError(f"{self.name}: duplicate legacy phone-service date")
+
+        states = self._scan_states()
+        self._assert_first_write_ownership()
+        now = self._clock().astimezone(UTC).isoformat()
+        uploaded = 0
+        attached = 0
+        created = 0
+        unchanged = 0
+
+        for service_date, path in ordered:
+            try:
+                data = path.read_bytes()
+            except OSError as exc:
+                raise ModuleError(f"{self.name}: cannot read {path}: {exc}") from exc
+            if not data:
+                raise ModuleError(f"{self.name}: {path} is empty")
+            sha256 = hashlib.sha256(data).hexdigest()
+            media_rel = f"assets/media/{sha256}.mp3"
+            head = self._store.head(self._key(media_rel))
+            if head is None or head.size != len(data):
+                self._store.put(
+                    self._key(media_rel),
+                    data,
+                    content_type="audio/mpeg",
+                    cache_control=IMMUTABLE_CACHE,
+                )
+                uploaded += 1
+            entry = {
+                "key": media_rel,
+                "sha256": sha256,
+                "size": len(data),
+                "mime": "audio/mpeg",
+                "duration_ms": self._duration_prober(data, ".mp3"),
+            }
+            service_date_text = service_date.isoformat()
+            matching_indexes = [
+                index
+                for index, state in enumerate(states)
+                if state.get("state") == "published"
+                and state.get("service_date") == service_date_text
+                and not state.get("phone_service_only")
+            ]
+            file_changed = False
+            if matching_indexes:
+                for index in matching_indexes:
+                    updated, changed = self._attach_phone_service(states[index], entry, now)
+                    if changed:
+                        states[index] = updated
+                        attached += 1
+                        file_changed = True
+            else:
+                publication_key = self.phone_service_publication_key(service_date)
+                existing_index = next(
+                    (
+                        index
+                        for index, state in enumerate(states)
+                        if state.get("publication_key") == publication_key
+                    ),
+                    None,
+                )
+                if existing_index is not None:
+                    updated, changed = self._attach_phone_service(
+                        states[existing_index], entry, now
+                    )
+                    if changed:
+                        states[existing_index] = updated
+                        attached += 1
+                        file_changed = True
+                else:
+                    state: dict[str, Any] = {
+                        "schema": STATE_SCHEMA,
+                        "state": "published",
+                        "publication_key": publication_key,
+                        "phone_service_only": True,
+                        "service_date": service_date_text,
+                        "metadata": render.normalized_metadata({}),
+                        "phone_audio": {"service": entry},
+                        "first_published_at": now,
+                        "updated_at": now,
+                    }
+                    state["content_hash"] = hashlib.sha256(
+                        _json_bytes(
+                            {
+                                key: value
+                                for key, value in state.items()
+                                if key not in ("content_hash", "updated_at")
+                            }
+                        )
+                    ).hexdigest()
+                    self._write_state(publication_key, state)
+                    states.append(state)
+                    created += 1
+                    file_changed = True
+            if not file_changed:
+                unchanged += 1
+
+        self._build_site(states, states_complete=True, verify_existing=False)
+        return PhoneServiceImportResult(
+            files=len(ordered),
+            uploaded=uploaded,
+            attached=attached,
+            created=created,
+            unchanged=unchanged,
+        )
 
     # ----- external audio import (ADR 0007 §3) ------------------------------
 
@@ -876,7 +1073,8 @@ class StaticArchiveOutput:
     def _generation(self, states: list[dict[str, Any]]) -> dict[str, Generated]:
         """The complete proposed object set, prefix-relative, minus audio."""
         base_branding, objects = self._branding()
-        published = [render.normalize_state(s) for s in states if s.get("state") == "published"]
+        all_published = [render.normalize_state(s) for s in states if s.get("state") == "published"]
+        published = [s for s in all_published if not s.get("phone_service_only")]
         withdrawn = [s for s in states if s.get("state") == "withdrawn"]
         browse = render.build_browse_data(published, self.options)
         branding = replace(base_branding, show_topics=browse.context.show_topics)
@@ -982,6 +1180,12 @@ class StaticArchiveOutput:
             immutable=False,
             mutable_cache=FEED_CACHE,
         )
+        if self.options.phone_sermon_rendition or self.options.phone_service_rendition:
+            objects["phone/manifest.json"] = Generated(
+                render.phone_manifest_json(self.options, all_published),
+                "application/json; charset=utf-8",
+                immutable=False,
+            )
         urls = [self.options.base + "/"]
         for state in published:
             urls.append(render.sermon_url(self.options, state["canonical_path"]))

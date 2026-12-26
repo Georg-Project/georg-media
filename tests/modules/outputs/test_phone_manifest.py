@@ -1,0 +1,328 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Offline tests for Dial-a-Sermon phone renditions, manifest, and legacy service import."""
+
+import hashlib
+import json
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+from georg.cli import scan_phone_service_files
+from georg.core.types import ArtifactRef, PublicationRequest
+from georg.modules.outputs.static_archive import render
+from georg.modules.outputs.static_archive.output import ExternalSermonImport
+
+from .test_static_archive import AUDIO, FakeS3, make_output, make_request
+
+
+def artifact(path: Path, data: bytes, duration_ms: int) -> ArtifactRef:
+    path.write_bytes(data)
+    return ArtifactRef(
+        path=path,
+        sha256=hashlib.sha256(data).hexdigest(),
+        size=len(data),
+        mime="audio/mpeg",
+        duration_ms=duration_ms,
+    )
+
+
+def add_phone_renditions(
+    request: PublicationRequest,
+    tmp_path: Path,
+    *,
+    sermon: bytes | None = b"sermon phone rendition",
+    service: bytes | None = b"service phone rendition",
+) -> None:
+    if sermon is not None:
+        request.files["sermon_phone"] = artifact(tmp_path / "sermon-phone.mp3", sermon, 1_065_000)
+    if service is not None:
+        request.files["service_phone"] = artifact(
+            tmp_path / "service-phone.mp3", service, 3_920_000
+        )
+
+
+def publication_states(store: FakeS3) -> list[dict[str, Any]]:
+    return [
+        json.loads(store.objects[key])
+        for key in sorted(store.objects)
+        if key.startswith("_meta/publications/") and key.endswith(".json")
+    ]
+
+
+def phone_options() -> dict[str, Any]:
+    return {
+        "phone_sermon_rendition": "sermon_phone",
+        "phone_service_rendition": "service_phone",
+    }
+
+
+def test_phone_renditions_upload_and_manifest_is_deterministic(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store, **phone_options())
+    assert output.renditions == frozenset({"sermon", "sermon_phone", "service_phone"})
+
+    request = make_request(tmp_path, occasion="Christmas Eve")
+    request = request.model_copy(
+        update={"metadata": request.metadata.model_copy(update={"title": None})}
+    )
+    add_phone_renditions(request, tmp_path)
+    output.publish(request)
+
+    state = publication_states(store)[0]
+    sermon_audio = state["phone_audio"]["sermon"]
+    service_audio = state["phone_audio"]["service"]
+    assert sermon_audio["key"].startswith("assets/media/")
+    assert service_audio["key"].startswith("assets/media/")
+    assert sermon_audio["key"] in store.objects
+    assert service_audio["key"] in store.objects
+    assert store.cache_control[sermon_audio["key"]] == "public, max-age=31536000, immutable"
+    assert store.cache_control[service_audio["key"]] == "public, max-age=31536000, immutable"
+
+    manifest_bytes = store.objects["phone/manifest.json"]
+    assert store.content_types["phone/manifest.json"] == "application/json; charset=utf-8"
+    assert store.cache_control["phone/manifest.json"] == "public, max-age=60"
+    manifest = json.loads(manifest_bytes)
+    assert manifest["schema"] == 1
+    assert manifest["church_name"] == "Example Church"
+    assert manifest["generated_at"] == state["updated_at"]
+    assert manifest["greeting_audio_url"] is None
+    assert len(manifest["items"]) == 1
+    item = manifest["items"][0]
+    assert item["title"] is None
+    assert item["occasion"] == "Christmas Eve"
+    assert item["preacher"] == "Jane Doe"
+    assert item["sermon_audio_url"] == f"https://sermons.example.org/{sermon_audio['key']}"
+    assert item["sermon_duration_s"] == 1065
+    assert item["service_audio_url"] == f"https://sermons.example.org/{service_audio['key']}"
+    assert item["service_duration_s"] == 3920
+
+    output.rebuild()
+    assert store.objects["phone/manifest.json"] == manifest_bytes
+
+
+def test_phone_manifest_omitted_when_phone_renditions_disabled(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(make_request(tmp_path))
+    assert output.renditions == frozenset({"sermon"})
+    assert "phone/manifest.json" not in store.objects
+
+
+def test_disabling_phone_renditions_removes_stale_manifest(tmp_path: Path) -> None:
+    store = FakeS3()
+    enabled = make_output(store, **phone_options())
+    enabled.publish(make_request(tmp_path))
+    assert "phone/manifest.json" in store.objects
+
+    disabled = make_output(store)
+    disabled.rebuild()
+    assert "phone/manifest.json" not in store.objects
+
+
+def test_phone_manifest_preserves_prior_slot_when_republish_lacks_replacement(
+    tmp_path: Path,
+) -> None:
+    store = FakeS3()
+    output = make_output(store, **phone_options())
+    request = make_request(tmp_path)
+    add_phone_renditions(request, tmp_path)
+    output.publish(request)
+    original_service = publication_states(store)[0]["phone_audio"]["service"]
+
+    republish = make_request(tmp_path, title="Updated title")
+    republish.files["sermon_phone"] = artifact(
+        tmp_path / "sermon-phone-2.mp3", b"replacement sermon phone", 1_000_000
+    )
+    output.publish(republish)
+
+    state = publication_states(store)[0]
+    assert state["phone_audio"]["service"] == original_service
+    assert (
+        state["phone_audio"]["sermon"]["sha256"]
+        == hashlib.sha256(b"replacement sermon phone").hexdigest()
+    )
+
+
+def test_legacy_imported_sermon_falls_back_to_main_audio(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store, **phone_options())
+    output.import_external_sermons(
+        [
+            ExternalSermonImport(
+                legacy_id="legacy-1",
+                service_date=date(2020, 12, 24),
+                title=None,
+                occasion="Christmas Eve",
+                preacher="Rev. Example",
+                url="https://legacy.example.org/2020-12-24.mp3",
+                size=12345,
+                mime="audio/mpeg",
+                duration_ms=1_200_000,
+            )
+        ]
+    )
+
+    manifest = json.loads(store.objects["phone/manifest.json"])
+    assert len(manifest["items"]) == 1
+    item = manifest["items"][0]
+    assert item["title"] is None
+    assert item["sermon_audio_url"] == "https://legacy.example.org/2020-12-24.mp3"
+    assert item["sermon_duration_s"] == 1200
+    assert item["service_audio_url"] is None
+
+
+def test_phone_limit_orders_newest_first(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store, phone_limit=2, **phone_options())
+    for number, day in enumerate((date(2026, 12, 20), date(2026, 12, 24), date(2026, 12, 25))):
+        request = make_request(
+            tmp_path,
+            key=f"georg:test:service-{number}:archive",
+            title=f"Service {number}",
+            service_date=day,
+        )
+        add_phone_renditions(
+            request,
+            tmp_path,
+            sermon=f"sermon {number}".encode(),
+            service=f"service {number}".encode(),
+        )
+        output.publish(request)
+
+    unlimited = json.loads(store.objects["phone/manifest.json"])
+    assert [item["date"] for item in unlimited["items"]] == [
+        "2026-12-25",
+        "2026-12-24",
+    ]
+    assert [item["title"] for item in unlimited["items"]] == ["Service 2", "Service 1"]
+
+    unlimited_output = make_output(FakeS3(), phone_limit=0, **phone_options())
+    states = publication_states(store)
+    assert unlimited_output.options.phone_limit == 0
+    direct = json.loads(render.phone_manifest_json(unlimited_output.options, states))
+    assert len(direct["items"]) == 3
+    assert direct["generated_at"] == max(state["updated_at"] for state in states)
+
+
+def test_legacy_phone_service_import_attaches_creates_excludes_and_is_idempotent(
+    tmp_path: Path,
+) -> None:
+    store = FakeS3()
+    output = make_output(
+        store,
+        duration_prober=lambda data, suffix: 3_920_000,
+        **phone_options(),
+    )
+    request = make_request(tmp_path, service_date=date(2026, 12, 24), title="Christmas Eve")
+    output.publish(request)
+
+    import_dir = tmp_path / "legacy-phone"
+    import_dir.mkdir()
+    matched = import_dir / "2026-12-24.mp3"
+    service_only = import_dir / "2026-12-20.mp3"
+    matched.write_bytes(b"legacy matched service")
+    service_only.write_bytes(b"legacy service only")
+
+    result = output.import_phone_service_files(
+        [(date(2026, 12, 24), matched), (date(2026, 12, 20), service_only)]
+    )
+    assert result.files == 2
+    assert result.uploaded == 2
+    assert result.attached == 1
+    assert result.created == 1
+    assert result.unchanged == 0
+
+    states = publication_states(store)
+    sermon_state = next(state for state in states if not state.get("phone_service_only"))
+    only_state = next(state for state in states if state.get("phone_service_only"))
+    assert sermon_state["metadata"]["title"] == "Christmas Eve"
+    assert sermon_state["audio"]["sha256"] == hashlib.sha256(AUDIO).hexdigest()
+    assert (
+        sermon_state["phone_audio"]["service"]["sha256"]
+        == hashlib.sha256(b"legacy matched service").hexdigest()
+    )
+    assert only_state["service_date"] == "2026-12-20"
+    assert only_state["state"] == "published"
+    assert "canonical_path" not in only_state
+    assert only_state["phone_audio"]["service"]["duration_ms"] == 3_920_000
+
+    manifest = json.loads(store.objects["phone/manifest.json"])
+    by_date = {item["date"]: item for item in manifest["items"]}
+    assert by_date["2026-12-24"]["sermon_audio_url"].endswith(f"/{sermon_state['audio']['key']}")
+    assert by_date["2026-12-24"]["service_audio_url"].endswith(
+        f"/{sermon_state['phone_audio']['service']['key']}"
+    )
+    assert by_date["2026-12-20"]["sermon_audio_url"] is None
+    assert by_date["2026-12-20"]["service_audio_url"].endswith(
+        f"/{only_state['phone_audio']['service']['key']}"
+    )
+    assert by_date["2026-12-20"]["service_duration_s"] == 3920
+
+    for key in ("index.html", "feed.xml", "catalog.json", "search/index.json"):
+        assert "2026-12-20" not in store.objects[key].decode(errors="ignore")
+    assert not any(key.startswith("sermons/2026/2026-12-20") for key in store.objects)
+
+    sermon_state_bytes = store.objects[output._state_key(sermon_state["publication_key"])]
+    only_state_bytes = store.objects[output._state_key(only_state["publication_key"])]
+    second = output.import_phone_service_files(
+        [(date(2026, 12, 24), matched), (date(2026, 12, 20), service_only)]
+    )
+    assert second.uploaded == 0
+    assert second.attached == 0
+    assert second.created == 0
+    assert second.unchanged == 2
+    assert store.objects[output._state_key(sermon_state["publication_key"])] == sermon_state_bytes
+    assert store.objects[output._state_key(only_state["publication_key"])] == only_state_bytes
+
+
+def test_service_only_audio_joins_sermon_published_later(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(
+        store,
+        duration_prober=lambda data, suffix: 3_920_000,
+        **phone_options(),
+    )
+    legacy = tmp_path / "2026-12-20.mp3"
+    legacy.write_bytes(b"legacy service only")
+    output.import_phone_service_files([(date(2026, 12, 20), legacy)])
+
+    request = make_request(
+        tmp_path,
+        key="georg:test:later-sermon:archive",
+        service_date=date(2026, 12, 20),
+        title="Later sermon",
+    )
+    output.publish(request)
+
+    manifest = json.loads(store.objects["phone/manifest.json"])
+    assert len(manifest["items"]) == 1
+    item = manifest["items"][0]
+    assert item["id"] != "2026-12-20"
+    assert item["sermon_audio_url"] is not None
+    assert item["service_audio_url"] is not None
+    assert item["service_duration_s"] == 3920
+
+
+def test_empty_phone_service_import_still_rebuilds_once(monkeypatch: Any) -> None:
+    output = make_output(FakeS3(), **phone_options())
+    builds = 0
+
+    def build(*args: Any, **kwargs: Any) -> None:
+        nonlocal builds
+        builds += 1
+
+    monkeypatch.setattr(output, "_build_site", build)
+    result = output.import_phone_service_files([])
+    assert result.files == 0
+    assert builds == 1
+
+
+def test_scan_phone_service_files_skips_invalid_mp3_names(tmp_path: Path) -> None:
+    valid = tmp_path / "2026-12-24.mp3"
+    valid.write_bytes(b"mp3")
+    (tmp_path / "not-a-date.mp3").write_bytes(b"mp3")
+    (tmp_path / "2026-02-30.mp3").write_bytes(b"mp3")
+    (tmp_path / "2026-12-24.txt").write_text("not audio")
+    files, invalid = scan_phone_service_files(tmp_path)
+    assert files == [(date(2026, 12, 24), valid)]
+    assert invalid == ["2026-02-30.mp3", "not-a-date.mp3"]
