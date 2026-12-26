@@ -13,6 +13,10 @@
   <span class="hint">Configure, test, disable, or restore WordPress SSO and OIDC sign-in
     (Georg Platform or a custom identity provider).</span>
 </p>
+<p>
+  <a href="/admin/marq" class="button">Manage Marq bulletins</a>
+  <span class="hint">Connect a Marq workspace and import matching service bulletin PDFs.</span>
+</p>
 {% endif %}
 {% set advanced_count = editable | selectattr("advanced") | list | length %}
 <p><label class="toggle"><input type="checkbox" id="show-advanced"> Show advanced settings

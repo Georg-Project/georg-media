@@ -1,0 +1,117 @@
+{% extends "base.html" %}
+{% block title %}Marq bulletins{% endblock %}
+{% block content %}
+<p class="hint"><a href="/admin/settings">&larr; Back to Settings</a></p>
+<h1>Marq bulletins</h1>
+<p>Connect Georg Media to the church's Marq workspace. During processing, Georg finds the
+  bulletin project whose name contains the service date, exports it as a PDF, and uses its text
+  as metadata evidence for the sermon review.</p>
+
+{% if error %}<p class="flash error" role="alert">{{ error }}</p>{% endif %}
+{% if not secrets_key_configured %}
+<p class="flash" role="status">
+  <strong>Database secrets are not enabled yet.</strong>
+  To save Marq credentials directly in Georg Media, set <code>GEORG_SECRETS_KEY</code>
+  (run <code>georg secrets generate-key</code>).
+</p>
+{% endif %}
+
+<section aria-labelledby="s-marq-status">
+  <h2 id="s-marq-status">Status</h2>
+  <table class="settings">
+    <tbody>
+      <tr><th scope="row">Integration</th>
+        <td><span class="badge{% if not settings.enabled %} warning{% endif %}">{{ "Enabled" if settings.enabled else "Disabled" }}</span></td></tr>
+      <tr><th scope="row">OAuth connection</th>
+        <td><span class="badge{% if not settings.authorized %} warning{% endif %}">{{ "Connected" if settings.authorized else "Not connected" }}</span>
+          {% if settings.expires_at %}<span class="hint">access token expires {{ settings.expires_at.strftime("%Y-%m-%d %H:%M UTC") }}</span>{% endif %}</td></tr>
+      <tr><th scope="row">Token mode</th><td>{{ settings.token_mode }}</td></tr>
+      <tr><th scope="row">Folder</th><td>{% if settings.folder_id %}<code>{{ settings.folder_id }}</code>{% else %}<span class="hint">All visible projects</span>{% endif %}</td></tr>
+      <tr><th scope="row">PDF export DPI</th><td>{{ settings.dpi }}</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section aria-labelledby="s-marq-config">
+  <h2 id="s-marq-config">Configuration</h2>
+  <form method="post" action="/admin/marq/settings" class="settings-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <table class="settings">
+      <tbody>
+        <tr>
+          <th scope="row"><label for="f-client-id">Client ID</label></th>
+          <td><input type="text" id="f-client-id" name="client_id" value="{{ settings.client_id or "" }}" size="42" autocomplete="off"></td>
+        </tr>
+        <tr>
+          <th scope="row"><label for="f-client-secret">Client secret</label></th>
+          <td><input type="password" id="f-client-secret" name="client_secret" value="" size="42" autocomplete="new-password"
+              placeholder="leave empty to keep the current secret">
+            <span class="badge">{{ "Saved" if has_client_secret else "Not saved" }}</span><br>
+            <span class="hint">Write-only and never shown. Leave empty to keep the current secret.</span></td>
+        </tr>
+        <tr>
+          <th scope="row"><label for="f-token-mode">OAuth token type</label></th>
+          <td><select id="f-token-mode" name="token_mode">
+            <option value="account"{% if settings.token_mode == "account" %} selected{% endif %}>Account token</option>
+            <option value="user"{% if settings.token_mode == "user" %} selected{% endif %}>User token</option>
+          </select></td>
+        </tr>
+        <tr>
+          <th scope="row"><label for="f-folder-id">Folder ID</label></th>
+          <td><input type="text" id="f-folder-id" name="folder_id" value="{{ settings.folder_id or "" }}" size="42">
+            <span class="hint">Optional; limits bulletin discovery to one Marq folder.</span></td>
+        </tr>
+        <tr>
+          <th scope="row"><label for="f-dpi">PDF export DPI</label></th>
+          <td><select id="f-dpi" name="dpi">
+            {% for choice in dpis %}<option value="{{ choice }}"{% if settings.dpi == choice %} selected{% endif %}>{{ choice }}</option>{% endfor %}
+          </select></td>
+        </tr>
+        <tr>
+          <th scope="row"><label for="f-enabled">Enable bulletin import</label></th>
+          <td><label class="toggle"><input type="checkbox" id="f-enabled" name="enabled" value="true"
+              {% if settings.enabled %} checked{% endif %}> Fetch matching Marq bulletins while processing services</label></td>
+        </tr>
+      </tbody>
+    </table>
+    <p><button type="submit">Save settings</button></p>
+  </form>
+</section>
+
+<section aria-labelledby="s-marq-connection">
+  <h2 id="s-marq-connection">Connection</h2>
+  <form method="post" action="/admin/marq/connect" class="inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit">Connect Marq</button>
+  </form>
+  <form method="post" action="/admin/marq/test" class="inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="small">Test connection</button>
+  </form>
+  {% if settings.authorized %}
+  <form method="post" action="/admin/marq/disconnect" class="inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="small">Disconnect</button>
+  </form>
+  {% endif %}
+  {% if test_error %}<p class="flash error" role="alert">{{ test_error }}</p>{% endif %}
+  {% if folders or projects %}
+  <h3>Latest connection result</h3>
+  {% if folders %}
+  <h4>Folders</h4>
+  <ul>{% for folder in folders %}<li>{{ folder.name or folder.title or folder.id }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% if projects %}
+  <h4>Recent projects</h4>
+  <ul>{% for project in projects %}<li>{{ project.title or project.name or project.id }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% endif %}
+</section>
+
+<section aria-labelledby="s-marq-oauth">
+  <h2 id="s-marq-oauth">Marq OAuth app</h2>
+  <p class="hint">In the Marq developer portal, add this redirect URI exactly as shown:
+    <code>{{ request.url_for('marq_callback') }}</code>. Required scopes:
+    <code>project.content:readonly project.content.export offline_access</code>.</p>
+</section>
+{% endblock %}

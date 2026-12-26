@@ -216,6 +216,7 @@ def create_app(
     source_tarball: Path | None = None,
     activity: ActivityMarker | None = None,
     oidc_transport: httpx.BaseTransport | None = None,
+    marq_transport: httpx.BaseTransport | None = None,
 ) -> FastAPI:
     """Build the review UI. The session secret defaults to `$GEORG_SECRET_KEY`."""
     secret_key = secret_key or os.environ.get(SECRET_ENV)
@@ -1845,6 +1846,7 @@ def create_app(
             _redirect,
             _flash,
             force_reload_runtime_config,
+            marq_transport,
         ),
         current_user,
     )

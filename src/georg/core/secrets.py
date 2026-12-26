@@ -93,6 +93,11 @@ def oidc_auth_aad(version_number: int) -> bytes:
     return f"georg:oidc_auth:v{version_number}".encode()
 
 
+def marq_aad() -> bytes:
+    """AAD for the singleton Marq integration secret blob."""
+    return b"georg:marq:settings"
+
+
 class SecretBox:
     """Encrypts and decrypts per-version secret maps with AES-256-GCM."""
 
@@ -185,6 +190,14 @@ class SecretBox:
     def decrypt_oidc_auth(self, blob: bytes, *, version_number: int) -> dict[str, str]:
         """Decrypt an OIDC sign-in secret blob, trying every configured key."""
         return self._decrypt_with_aad(blob, oidc_auth_aad(version_number), subject="OIDC sign-in")
+
+    def encrypt_marq(self, secrets: Mapping[str, str]) -> bytes | None:
+        """Encrypt Marq integration secrets bound to the singleton settings blob."""
+        return self._encrypt_with_aad(secrets, marq_aad())
+
+    def decrypt_marq(self, blob: bytes) -> dict[str, str]:
+        """Decrypt the singleton Marq integration blob, trying every configured key."""
+        return self._decrypt_with_aad(blob, marq_aad(), subject="Marq integration")
 
 
 def load_secret_box(environ: Mapping[str, str] | None = None) -> SecretBox | None:

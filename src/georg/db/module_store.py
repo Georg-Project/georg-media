@@ -30,6 +30,7 @@ from georg.core.settings import (
     assemble_config,
 )
 from georg.db.engine import writer
+from georg.db.marq_store import MARQ_SETTINGS_KEY
 from georg.db.models import ModuleConfig, ModuleConfigVersion
 from georg.db.oidc_auth_store import (
     OidcAuthRepository,
@@ -148,7 +149,9 @@ def seed_modules_from_toml(
 
     active_box = box if box is not None else load_secret_box()
     settings_repo = SettingsRepository(session)
-    overrides = settings_repo.values()
+    overrides = {
+        key: value for key, value in settings_repo.values().items() if key != MARQ_SETTINGS_KEY
+    }
     module_overrides = {
         k: v for k, v in overrides.items() if k.startswith("inputs.") or k.startswith("outputs.")
     }
@@ -317,7 +320,11 @@ def load_effective_config_if_changed(
         fp = config_fingerprint(session)
         if current_fingerprint is not None and fp == current_fingerprint:
             return None
-        overrides = SettingsRepository(session).values()
+        overrides = {
+            key: value
+            for key, value in SettingsRepository(session).values().items()
+            if key != MARQ_SETTINGS_KEY
+        }
         seeded = IdentityRepository(session).modules_seeded_at() is not None
         wordpress_auth = wordpress_auth_snapshot(session)
         oidc_auth = oidc_auth_snapshot(session)
