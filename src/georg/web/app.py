@@ -116,7 +116,9 @@ from georg.web.wordpress_auth import (
 
 SECRET_ENV: Final = "GEORG_SECRET_KEY"
 SOURCE_URL_ENV: Final = "GEORG_SOURCE_URL"
-DEFAULT_SOURCE_URL: Final = "https://github.com/Georg-Project/georg-media"
+DEFAULT_SOURCE_URL: Final = "/source.tar.gz"
+SOURCE_TARBALL_ENV: Final = "GEORG_SOURCE_TARBALL"
+DEFAULT_SOURCE_TARBALL: Final = "/app/source.tar.gz"
 RENDER: Final = "render"
 PUBLISH: Final = "publish"
 DISCOVER: Final = "discover"
@@ -211,6 +213,7 @@ def create_app(
     store: LocalStore | None = None,
     queue: JobQueue | None = None,
     source_url: str | None = None,
+    source_tarball: Path | None = None,
     activity: ActivityMarker | None = None,
     oidc_transport: httpx.BaseTransport | None = None,
 ) -> FastAPI:
@@ -224,6 +227,9 @@ def create_app(
     sessions = session_factory(engine)
     readers = session_factory(engine, immediate=False)
     source_url = source_url or os.environ.get(SOURCE_URL_ENV, DEFAULT_SOURCE_URL)
+    tarball_path = source_tarball or Path(
+        os.environ.get(SOURCE_TARBALL_ENV, DEFAULT_SOURCE_TARBALL)
+    )
     explicit_activity = activity is not None
     if activity is None:
         activity = ActivityMarker.for_data_dir(config.data_dir)
@@ -544,6 +550,22 @@ def create_app(
     @app.get("/healthz", response_class=PlainTextResponse)
     def healthz() -> str:
         return "ok"
+
+    @app.get("/source.tar.gz")
+    def download_source() -> Response:
+        """Serve the exact running source tree (AGPL-3.0 section 13), no login required."""
+        if not tarball_path.is_file():
+            return PlainTextResponse(
+                "The source tarball is not available in this installation. "
+                "Set the GEORG_SOURCE_TARBALL environment variable to the path of a "
+                "source archive, or use the official container image, which ships one.",
+                status_code=404,
+            )
+        return FileResponse(
+            tarball_path,
+            media_type="application/gzip",
+            filename=f"georg-media-{__version__}-source.tar.gz",
+        )
 
     @app.post("/keepalive", status_code=204)
     def keepalive(user: User) -> Response:
