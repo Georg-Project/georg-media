@@ -41,25 +41,11 @@ Use `deploy/aws/dial-a-sermon.yaml`. Parameters:
 | `DeploymentKey` | Object key of the uploaded zip |
 | `DeploymentObjectVersion` | Optional exact S3 object version |
 
-Example shape:
+The safest setup path is the CloudFormation console: upload `deploy/aws/dial-a-sermon.yaml`, enter the non-secret parameters, and paste the provider token directly into the `AuthToken` field. `NoEcho` prevents CloudFormation from displaying the value afterward. Console entry avoids putting the token in a local command line, shell history, or process list.
 
-```sh
-aws cloudformation deploy \
-  --stack-name dial-a-sermon \
-  --template-file deploy/aws/dial-a-sermon.yaml \
-  --capabilities CAPABILITY_IAM \
-  --parameter-overrides \
-    ManifestUrl=https://archive.example.org/phone/manifest.json \
-    Provider=twilio \
-    AuthToken="$DIAL_A_SERMON_AUTH_TOKEN" \
-    DeploymentBucket=DEPLOYMENT_BUCKET \
-    DeploymentKey=dial-a-sermon/VERSION.zip \
-    DeploymentObjectVersion=OPTIONAL_VERSION_ID
-```
+Operators automating the deployment should inject `AuthToken` through their approved secrets manager or CI secret handoff in a way that does not expose it in command arguments. Never commit the value or paste the literal token into shell history. Operators who keep the token in SSM Parameter Store as a `SecureString` may retrieve the current value through that approved process when intentionally rotating or redeploying.
 
 The template creates only a Lambda execution role with basic CloudWatch Logs permissions, the function, its public Function URL, and the required public invocation permission. Authentication is enforced inside the application by Twilio or Plivo signature verification.
-
-The auth token may be supplied as the `NoEcho` parameter through the CloudFormation console or through a secret shell variable such as `DIAL_A_SERMON_AUTH_TOKEN`; never commit it or paste the literal value into shell history. Operators who keep the token in SSM Parameter Store as a `SecureString` may retrieve the current value through their approved secret-handling process when intentionally rotating or redeploying.
 
 ### Deployment pre-gate checklist
 
