@@ -80,7 +80,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     form_params = parse_form(raw_body) if method == "POST" else {}
     auth_token = os.environ.get("AUTH_TOKEN", "")
     headers = event.get("headers") or {}
-    if not verify_request(provider, auth_token, full_url, form_params, headers):
+    if not verify_request(provider, auth_token, full_url, form_params, headers, method):
         return _response(403, "Forbidden", "text/plain; charset=utf-8")
 
     query_params = parse_form(str(event.get("rawQueryString") or ""))

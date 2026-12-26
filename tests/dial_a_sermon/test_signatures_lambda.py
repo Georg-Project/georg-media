@@ -30,9 +30,43 @@ def twilio_signature(url: str, params: dict[str, str]) -> str:
 
 
 def plivo_signature(url: str, params: dict[str, str], nonce: str) -> str:
-    signing = f"{url}.{canonical_plivo_params(params)}.{nonce}"
+    split = urllib.parse.urlsplit(url)
+    query_pairs = urllib.parse.parse_qsl(split.query, keep_blank_values=True)
+    query_map: dict[str, str] = {}
+    for key, value in query_pairs:
+        query_map.setdefault(key, value)
+    canonical_query = "&".join(f"{key}={query_map[key]}" for key in sorted(query_map))
+    base = urllib.parse.urlunsplit((split.scheme, split.netloc, split.path, "", ""))
+    if canonical_query or params:
+        base += "?" + canonical_query
+    if canonical_query and params:
+        base += "."
+    base += "".join(key + params[key] for key in sorted(params))
+    signing = f"{base}.{nonce}"
     digest = hmac.new(TOKEN.encode(), signing.encode(), hashlib.sha256).digest()
     return base64.b64encode(digest).decode()
+
+
+def test_plivo_matches_documented_signing_example() -> None:
+    url = "https://example.com/abcd?foo=bar"
+    params = {
+        "Digits": "1234",
+        "To": "+15555555555",
+        "From": "+15551111111",
+        "CallUUID": "example-call-id",
+    }
+    base = "https://example.com/abcd?foo=bar"
+    canonical = base + ".CallUUIDexample-call-idDigits1234From+15551111111To+15555555555"
+    digest = hmac.new(TOKEN.encode(), f"{canonical}.example-nonce".encode(), hashlib.sha256).digest()
+    expected = base64.b64encode(digest).decode()
+    assert verify_plivo_signature(TOKEN, url, params, "example-nonce", expected)
+
+
+def test_plivo_canonicalizes_callback_query_key_order() -> None:
+    unordered = "https://phone.example.org/plivo?route=browse&page=0"
+    ordered = "https://phone.example.org/plivo?page=0&route=browse"
+    signature = plivo_signature(ordered, {}, "example-nonce")
+    assert verify_plivo_signature(TOKEN, unordered, {}, "example-nonce", signature)
 
 
 def test_twilio_valid_invalid_and_missing_signatures() -> None:
