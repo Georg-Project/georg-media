@@ -186,16 +186,14 @@ def build_stream_url(
         "ws",
         _tenant_path_slug(tenant.slug),
         provider,
+        str(expires),
+        token,
         urllib.parse.quote(item_id, safe=""),
         urllib.parse.quote(kind, safe=""),
     ]
     path = "/" + "/".join(parts)
     return urllib.parse.urlunsplit(
-        urllib.parse.urlsplit(base)._replace(
-            path=path,
-            query=urllib.parse.urlencode({"expires": str(expires), "token": token}),
-            fragment="",
-        )
+        urllib.parse.urlsplit(base)._replace(path=path, query="", fragment="")
     )
 
 
@@ -706,22 +704,21 @@ class DialStreamApplication:
         self, request: HttpRequest
     ) -> tuple[TenantConfig, Provider, str, str] | None:
         parts = unquoted_path_parts(request.path)
-        if len(parts) != 5 or parts[0] != "ws":
+        if len(parts) != 7 or parts[0] != "ws":
             return None
         tenant_slug = "" if parts[1] == SINGLE_TENANT_WS_SLUG else parts[1]
         provider = _provider(parts[2])
-        item_id, kind = parts[3], parts[4]
+        try:
+            expires = int(parts[3])
+        except ValueError:
+            return None
+        token = parts[4]
+        item_id, kind = parts[5], parts[6]
         if provider is None or kind not in {"sermon", "service"}:
             return None
         tenant = self.config.tenants.get(tenant_slug)
         if tenant is None or tenant.provider != provider:
             return None
-        query = parse_form(request.query)
-        try:
-            expires = int(query.get("expires", "0"))
-        except ValueError:
-            return None
-        token = query.get("token", "")
         if not verify_stream_token(
             tenant.auth_token, provider, tenant.slug, item_id, kind, expires, token
         ):

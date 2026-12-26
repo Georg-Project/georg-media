@@ -183,17 +183,21 @@ def test_build_stream_url_signs_multitenant_path() -> None:
     )
     split = urllib.parse.urlsplit(url)
     assert split.scheme == "wss"
-    assert split.path.startswith("/ws/chapel/twilio/item%2F1/sermon")
-    query = dict(urllib.parse.parse_qsl(split.query))
-    assert int(query["expires"]) == 100 + 15 * 60
+    assert split.path.startswith("/ws/chapel/twilio/1000/")
+    assert split.path.endswith("/item%2F1/sermon")
+    assert split.query == ""
+    parts = split.path.strip("/").split("/")
+    expires = int(parts[3])
+    token = parts[4]
+    assert expires == 100 + 15 * 60
     assert verify_stream_token(
         TOKEN,
         "twilio",
         "chapel",
         "item/1",
         "sermon",
-        int(query["expires"]),
-        query["token"],
+        expires,
+        token,
         now=101,
     )
 
@@ -287,8 +291,7 @@ async def read_server_frame(reader: asyncio.StreamReader) -> tuple[int, bytes]:
 
 def websocket_path(expires: int = 2_000_000_000) -> str:
     token = sign_stream_token(TOKEN, "twilio", "chapel", "item-1", "sermon", expires)
-    query = urllib.parse.urlencode({"expires": str(expires), "token": token})
-    return f"/ws/chapel/twilio/item-1/sermon?{query}"
+    return f"/ws/chapel/twilio/{expires}/{token}/item-1/sermon"
 
 
 def test_websocket_answers_ping_with_pong() -> None:
