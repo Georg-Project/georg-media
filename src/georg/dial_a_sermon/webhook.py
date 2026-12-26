@@ -218,7 +218,7 @@ def post_response(
     if has_other:
         renderer.say(gather, f"Press 2 to hear the {kind_name(other_kind)}.")
     renderer.say(gather, "Press 0 for the main menu.")
-    renderer.redirect(response, action_url(base_url, route="menu"))
+    renderer.hangup(response)
     return renderer.render(response)
 
 

@@ -179,3 +179,10 @@ def test_unavailable_track_choice_does_not_play_the_other_track() -> None:
     post = xml("twilio", {"route": "post", "idx": "4", "kind": "sermon", "Digits": "2"})
     assert "That choice is not available" in text(post)
     assert post.find("Gather/Play") is None
+
+
+def test_post_playback_timeout_hangs_up_instead_of_replaying() -> None:
+    root = xml("twilio", {"route": "post", "idx": "0", "kind": "sermon"})
+    assert root.find("Hangup") is not None
+    redirect = root.find("Redirect")
+    assert redirect is None
