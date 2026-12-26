@@ -206,7 +206,12 @@ def _probe_audio_duration_ms(data: bytes, suffix: str = ".mp3") -> int | None:
         duration_ms = ffmpeg.probe(tmp_path).duration_ms
         return duration_ms if duration_ms > 0 else None
     except Exception as exc:
-        log.warning("static_archive: audio duration probe failed: %s", exc)
+        log.warning("static_archive: audio metadata probe failed: %s", exc)
+        try:
+            if tmp_path is not None:
+                return ffmpeg.packet_audio_duration_ms(tmp_path)
+        except Exception as packet_exc:
+            log.warning("static_archive: audio packet probe failed: %s", packet_exc)
         return None
     finally:
         if tmp_path is not None:
@@ -432,13 +437,18 @@ class StaticArchiveOutput:
                 parts: list[dict[str, Any]] = []
                 for chunk_path in chunk_paths:
                     chunk_data = chunk_path.read_bytes()
+                    chunk_duration_ms = self._duration_prober(chunk_data, ".mp3")
+                    if chunk_duration_ms is None:
+                        raise ModuleError(
+                            f"{self.name}: could not verify phone audio chunk duration"
+                        )
                     parts.append(
                         {
                             "data": chunk_data,
                             "sha256": hashlib.sha256(chunk_data).hexdigest(),
                             "size": len(chunk_data),
                             "mime": mime,
-                            "duration_ms": self._duration_prober(chunk_data, ".mp3"),
+                            "duration_ms": chunk_duration_ms,
                         }
                     )
                 if all(part["size"] <= self._phone_chunk_max_bytes for part in parts):

@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from georg.cli import scan_phone_service_files
+from georg.core.errors import ModuleError
 from georg.core.types import ArtifactRef, PublicationRequest
 from georg.media import ffmpeg
 from georg.modules.outputs.static_archive import render
@@ -270,6 +271,33 @@ def test_published_phone_audio_splits_into_ordered_chunks(
     assert store.objects["phone/manifest.json"] == manifest_bytes
 
 
+def test_chunk_duration_falls_back_to_decode_when_metadata_probe_fails(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    service_file = tmp_path / "service-phone.mp3"
+    service_artifact = generated_artifact(service_file, duration_s=3.0)
+
+    def fail_probe(path: Path) -> Any:
+        raise ffmpeg.MediaError(f"{path}: duration unknown")
+
+    monkeypatch.setattr(ffmpeg, "probe", fail_probe)
+    store = FakeS3()
+    output = make_output(
+        store,
+        phone_chunk_max_seconds=1,
+        phone_chunk_max_bytes=100_000,
+        **phone_options(),
+    )
+    request = make_request(tmp_path)
+    request.files["service_phone"] = service_artifact
+    output.publish(request)
+
+    chunks = publication_states(store)[0]["phone_audio"]["service"]["chunks"]
+    assert len(chunks) > 1
+    assert all(isinstance(chunk["duration_ms"], int) for chunk in chunks)
+    assert abs(sum(chunk["duration_ms"] for chunk in chunks) - service_artifact.duration_ms) <= 100
+
+
 def test_legacy_phone_import_chunks_and_is_idempotent(tmp_path: Path) -> None:
     legacy = tmp_path / "2026-12-20.mp3"
     generated_mp3(legacy, duration_s=3.0)
@@ -313,6 +341,26 @@ def test_legacy_phone_import_chunks_and_is_idempotent(tmp_path: Path) -> None:
     assert rerun.unchanged == 1
     assert publication_states(store)[0] == before_state
     assert len(store.objects) == object_count
+
+
+def test_unprobeable_phone_chunk_fails_instead_of_storing_null_duration(
+    monkeypatch: Any,
+) -> None:
+    output = make_output(
+        FakeS3(),
+        phone_chunk_max_seconds=10,
+        phone_chunk_max_bytes=300,
+    )
+
+    def fake_segment_audio_copy(source: Path, output_dir: Path, segment_seconds: int) -> list[Path]:
+        path = output_dir / "chunk-00000.mp3"
+        path.write_bytes(b"not valid mp3")
+        return [path]
+
+    monkeypatch.setattr(ffmpeg, "segment_audio_copy", fake_segment_audio_copy)
+
+    with pytest.raises(ModuleError, match="could not verify phone audio chunk duration"):
+        output._phone_audio_parts(b"x" * 500, "audio/mpeg", 4000)
 
 
 def test_oversized_vbr_chunk_resegments_with_shorter_duration(monkeypatch: Any) -> None:

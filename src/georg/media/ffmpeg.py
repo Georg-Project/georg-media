@@ -167,6 +167,33 @@ def probe(path: Path) -> MediaInfo:
     return _probe_data(_run(_probe_args(path)), path)
 
 
+def packet_audio_duration_ms(path: Path) -> int:
+    """Sum audio packet durations when container metadata has no duration."""
+    out = _run(
+        [
+            FFPROBE,
+            "-v",
+            "error",
+            "-select_streams",
+            "a:0",
+            "-show_entries",
+            "packet=duration_time",
+            "-print_format",
+            "json",
+            str(path),
+        ]
+    )
+    data = json.loads(out)
+    total = sum(
+        float(packet["duration_time"])
+        for packet in data.get("packets", [])
+        if isinstance(packet, dict) and packet.get("duration_time") is not None
+    )
+    if total <= 0:
+        raise MediaError(f"{path}: audio packet duration unknown")
+    return round(total * 1000)
+
+
 def probe_media(
     part: MediaInput,
     *,
