@@ -4,6 +4,76 @@ Dial-a-Sermon is an optional always-on telephone companion for the static sermon
 
 The feature is intentionally stateless: the caller's menu position is encoded in callback query parameters. Every inbound request must carry a valid telephony-provider webhook signature.
 
+## Deployment tiers
+
+Dial-a-Sermon has two independent serving tiers:
+
+1. **Lambda five-minute-chunk tier (default).** The stateless Lambda described below answers every playback request with MP3 `<Play>` chunks. It has no always-on compute cost and remains the correct choice for most deployments.
+2. **Optional ECS PCM streaming tier.** An always-on Fargate service streams raw PCM over provider WebSockets. It adds tape-deck seeking within a track and Plivo 16 kHz HD Voice, while falling back to the same chunk flow whenever an item has no PCM object. It incurs always-on ECS, load-balancer, archive-storage, and outbound-transfer costs.
+
+Do not deploy the ECS tier merely because it exists. Deploy it only after the project owner approves the always-on cost and operational expansion.
+
+## Optional ECS PCM streaming tier
+
+The streamer is `python -m georg.dial_a_sermon.stream_server`, a standard-library-only asyncio HTTP/1.1 and RFC 6455 WebSocket server. `deploy/aws/dial-a-sermon-ecs.yaml` creates a 0.25 vCPU / 0.5 GB Fargate service behind an application load balancer, a `/healthz` target health check, and CloudWatch logs. The container is the normal `deploy/Dockerfile` image with command override `python -m georg.dial_a_sermon.stream_server`; no separate runtime dependencies are installed.
+
+Primary CloudFormation parameters are `ImageUri`, `VpcId`, `SubnetIds`, `StreamPublicBaseUrl`, either single-tenant `ManifestUrl`/`Provider` plus `AuthTokenSsmParameterArn`, or multi-tenant `TenantsJsonSsmParameterArn`; customer-managed SecureString encryption keys are supplied as comma-separated `SecretsKmsKeyArns`. `CertificateArn` is optional only for non-production HTTP testing; when present, port 80 redirects to HTTPS. The template keeps the load balancer idle timeout at one hour so paused WebSocket calls are not dropped at the default 60 seconds.
+
+Archive preparation:
+
+1. Enable **Phone stream PCM** in the static archive output's advanced settings.
+2. Publish new phone renditions or re-run `georg archive import-phone-services` for legacy service MP3s that need stream playback.
+3. Confirm `phone/manifest.json` contains `sermon_pcm_url` or `service_pcm_url` for the expected tracks. Keys are absent when the option is disabled or when an older publication has no PCM object.
+4. Confirm every PCM object is anonymously reachable over HTTPS and supports byte-range requests. The streamer reads bounded ranges progressively; it never downloads an entire service into memory.
+
+Single-tenant configuration uses the same variable names as Lambda plus the public stream URL:
+
+| Variable | Meaning |
+| --- | --- |
+| `MANIFEST_URL` | HTTPS URL of one tenant's `phone/manifest.json` |
+| `PROVIDER` | `twilio` or `plivo` |
+| `AUTH_TOKEN` | Provider auth token for webhook and stream-token HMAC validation |
+| `STREAM_PUBLIC_BASE_URL` | Public `wss://` base URL of the stream service |
+| `PORT` | Container listen port, normally `8080` |
+
+Multi-tenant configuration uses `TENANTS_JSON` or `TENANTS_FILE`. The JSON object maps a lowercase URL-safe church slug to that tenant's configuration:
+
+```json
+{
+  "example": {
+    "manifest_url": "https://archive.example.org/phone/manifest.json",
+    "provider": "twilio",
+    "auth_token": "paste-through-approved-secret-handoff"
+  }
+}
+```
+
+The example is structural only; never commit real tokens, phone numbers, hostnames, or church-identifying values. The CloudFormation template injects provider credentials only from SSM SecureString parameters, so plaintext tenant secrets never appear in ECS task-definition metadata. A slug must contain only lowercase letters, digits, `-`, and `_`.
+
+Webhook paths are `/twilio` and `/plivo` for single-tenant mode, or `/<slug>/twilio` and `/<slug>/plivo` in multi-tenant mode. Configure the provider webhook to the HTTPS load-balancer or custom-domain URL with that path. The same auth token verifies normal provider webhook signatures and signs the short-lived WebSocket upgrade URLs generated in playback XML. Invalid or expired stream upgrade tokens receive HTTP 403 before a WebSocket handshake.
+
+When a selected track has an origin-locked PCM URL:
+
+- Twilio receives `<Connect><Stream url="wss://..."/></Connect>` and the streamer sends 20 ms G.711 μ-law `media` frames. The pure-Python encoder decimates 16 kHz PCM to 8 kHz without using deprecated `audioop`.
+- Plivo receives a bidirectional `audio/x-l16;rate=16000` stream and the streamer sends 20 ms base64 linear-PCM `playAudio` frames, preserving HD Voice.
+- The XML also contains the post-playback redirect. When the stream closes, the provider continues to the end-of-track menu.
+- A track without PCM uses the unchanged five-minute MP3 `<Play>` callbacks, so archives can migrate incrementally.
+
+Streaming controls during a WebSocket stream are `4` rewind 30 seconds, `6` fast-forward 30 seconds, `1` rewind 5 minutes, `3` fast-forward 5 minutes, `5` pause/resume, and `0` stop playback cleanly. Seek operations use exact PCM byte arithmetic (32,000 bytes per second), switch to a new HTTP range at the target, and clear buffered provider audio so the caller does not hear stale audio.
+
+### ECS deployment pre-gate checklist
+
+ECS deployment creates always-on AWS infrastructure and expands the public attack surface. Before running it, confirm:
+
+- **Who decides:** the project owner must approve the deployment and cost.
+- **Point of no return:** stack creation is reversible, but phone-number cutover is operationally hard to reverse once callers depend on it.
+- **Prerequisites:** PCM manifest fields and anonymous range requests are verified; the container image URI is correct; `STREAM_PUBLIC_BASE_URL` uses the exact public `wss://` host; tenant auth tokens are in approved secret storage.
+- **Dependencies:** subnets have outbound HTTPS access to the archive (directly or through NAT), ACM certificate validation is complete when HTTPS is used, and the telephony provider account is coordinated.
+- **Alternatives:** remain on the $0 Lambda tier, or test with a spare number before cutover.
+- **Consequences:** an always-on load balancer and task incur cost even with no calls; a bad tenant secret returns 403; a missing PCM object falls back to chunked MP3 playback.
+- **Recovery:** keep the Lambda stack and prior provider webhook configuration until live streamed calls pass; do not delete the old service during validation.
+- **Safe pre-gate check:** deploy the stack, verify `/healthz`, webhook signatures, and a test call on a spare number before changing the production number.
+
 ## Prerequisites
 
 1. A published static archive whose `phone/manifest.json` is publicly reachable over HTTPS, for example `https://archive.example.org/phone/manifest.json`.
@@ -95,7 +165,8 @@ After replacing the greeting, republish the manifest and wait up to 60 seconds f
 - No keypress after the menu timeout: automatically plays the latest sermon, or the latest service when no sermon exists.
 - Browse: `1`–`3` choose an item on the current page, `9` older, `7` newer, `0` main menu.
 - Item with both recordings: `1` sermon, `2` full service, `0` main menu; timeout chooses the sermon.
-- During playback: `4` back one approximately five-minute chunk, `6` forward one chunk, `5` restart the current chunk, `0` main menu.
+- During chunked MP3 playback: `4` back one approximately five-minute chunk, `6` forward one chunk, `5` restart the current chunk, `0` main menu.
+- During optional WebSocket streaming: `4`/`6` seek 30 seconds, `1`/`3` seek 5 minutes, `5` pause or resume, `0` stop playback.
 - After playback: `1` replays, `2` plays the other recording when available, `0` main menu.
 
 Items with only sermon audio or only service audio play immediately when selected.
@@ -121,6 +192,8 @@ Publish chunks at roughly five minutes each. That sizing remains far below Twili
 | A long service stops or is missing chunks | Chunks are absent, over provider limits, or one URL is off-origin | Verify ordered plural URL arrays, chunk sizes/durations, HTTPS origin, and anonymous fetch of every chunk |
 | DTMF choice loops or fails | Provider callback response timing out, XML invalid, or webhook URL wrong | Inspect provider debugger and Lambda logs for the same call id |
 | No audio plays | Object URL unreachable, wrong content type, or provider cannot fetch the CDN | Fetch the URL anonymously; verify CDN permissions and MP3 encoding |
+| Streaming uses chunks instead of WebSockets | `phone_stream_pcm` disabled, item published before PCM existed, PCM URL cross-origin, or `STREAM_PUBLIC_BASE_URL` unset | Inspect `*_pcm_url` in the manifest and the streamer environment |
+| Stream seek does not move immediately | Provider audio buffer was not cleared or PCM object does not support ranges | Verify clear events in logs and request a small byte range anonymously |
 
 Lambda logs are in CloudWatch Logs under the deployed function's log group. The application intentionally does not log auth tokens or signature secrets.
 

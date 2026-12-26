@@ -410,6 +410,32 @@ def cut(src: Path, span: TimeRange, dest: Path, *, fade_ms: int = 0) -> Path:
     return dest
 
 
+def transcode_pcm_s16le_16k(src: Path, dest: Path) -> Path:
+    """Decode `src` to raw 16 kHz mono signed 16-bit little-endian PCM."""
+    tmp = _tmp(dest)
+    _ffmpeg(
+        "-i",
+        str(src),
+        "-vn",
+        "-map_metadata",
+        "-1",
+        "-f",
+        "s16le",
+        "-acodec",
+        "pcm_s16le",
+        "-ar",
+        "16000",
+        "-ac",
+        "1",
+        str(tmp),
+    )
+    if tmp.stat().st_size == 0:
+        tmp.unlink(missing_ok=True)
+        raise MediaError(f"{src}: PCM transcoding produced an empty file")
+    tmp.replace(dest)
+    return dest
+
+
 def encode_mp3(
     src: Path, dest: Path, spec: RenditionSpec, *, tags: Mapping[str, str] | None = None
 ) -> Path:

@@ -75,6 +75,7 @@ META_CACHE = "no-store"
 INVALIDATION_BATCH_SIZE = 3000
 PHONE_CHUNK_MAX_SECONDS = 300
 PHONE_CHUNK_MAX_BYTES = 8 * 1024 * 1024
+PHONE_PCM_BYTES_PER_SECOND = 32_000
 _PHONE_SEGMENT_MARGIN_SECONDS = 0.05
 _PHONE_SEGMENT_MIN_SECONDS = 0.05
 _SLUG_COLLISION = re.compile(r"^\d{4}-\d{2}-\d{2}-")
@@ -195,6 +196,7 @@ class PhoneServiceImportResult:
 
 
 DurationProber = Callable[[bytes, str], int | None]
+PcmTranscoder = Callable[[bytes], bytes]
 
 
 def _probe_audio_duration_ms(data: bytes, suffix: str = ".mp3") -> int | None:
@@ -220,6 +222,25 @@ def _probe_audio_duration_ms(data: bytes, suffix: str = ".mp3") -> int | None:
             tmp_path.unlink(missing_ok=True)
 
 
+def _transcode_phone_pcm(data: bytes) -> bytes:
+    """Transcode one phone MP3 payload to the streamer's raw PCM interchange format."""
+    tmp_path: Path | None = None
+    out_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as handle:
+            handle.write(data)
+            tmp_path = Path(handle.name)
+        with tempfile.NamedTemporaryFile(suffix=".pcm", delete=False) as handle:
+            out_path = Path(handle.name)
+        ffmpeg.transcode_pcm_s16le_16k(tmp_path, out_path)
+        return out_path.read_bytes()
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        if out_path is not None:
+            out_path.unlink(missing_ok=True)
+
+
 class StaticArchiveOutput:
     """`OutputTarget` of type "static_archive"."""
 
@@ -232,6 +253,7 @@ class StaticArchiveOutput:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         http_get: HttpGet | None = None,
         duration_prober: DurationProber | None = None,
+        pcm_transcoder: PcmTranscoder | None = None,
         phone_chunk_max_seconds: int = PHONE_CHUNK_MAX_SECONDS,
         phone_chunk_max_bytes: int = PHONE_CHUNK_MAX_BYTES,
     ) -> None:
@@ -263,6 +285,7 @@ class StaticArchiveOutput:
         self._clock = clock
         self._http_get = http_get or _urllib_get
         self._duration_prober = duration_prober or _probe_audio_duration_ms
+        self._pcm_transcoder = pcm_transcoder or _transcode_phone_pcm
         self._phone_chunk_max_seconds = phone_chunk_max_seconds
         self._phone_chunk_max_bytes = phone_chunk_max_bytes
         if store is None:
@@ -498,6 +521,33 @@ class StaticArchiveOutput:
                 }
             )
 
+        pcm_entry: dict[str, Any] | None = None
+        if self.options.phone_stream_pcm:
+            pcm_data = self._pcm_transcoder(data)
+            if not pcm_data:
+                raise ModuleError(f"{self.name}: phone PCM transcode is empty")
+            pcm_sha256 = hashlib.sha256(pcm_data).hexdigest()
+            pcm_rel = f"assets/media/{pcm_sha256}.pcm"
+            head = self._store.head(self._key(pcm_rel))
+            if head is None or head.size != len(pcm_data):
+                self._store.put(
+                    self._key(pcm_rel),
+                    pcm_data,
+                    content_type="application/octet-stream",
+                    cache_control=IMMUTABLE_CACHE,
+                )
+                uploaded += 1
+            pcm_entry = {
+                "key": pcm_rel,
+                "sha256": pcm_sha256,
+                "size": len(pcm_data),
+                "mime": "application/octet-stream",
+                "encoding": "pcm_s16le",
+                "sample_rate": 16000,
+                "channels": 1,
+                "duration_ms": len(pcm_data) * 1000 // PHONE_PCM_BYTES_PER_SECOND,
+            }
+
         if duration_ms is not None:
             total_duration_ms = duration_ms
         elif all(isinstance(part["duration_ms"], int) for part in parts):
@@ -513,6 +563,8 @@ class StaticArchiveOutput:
             "duration_ms": total_duration_ms,
             "chunks": chunks,
         }
+        if pcm_entry is not None:
+            entry["pcm"] = pcm_entry
         return entry, uploaded
 
     def publish(self, request: PublicationRequest) -> ExternalRef:

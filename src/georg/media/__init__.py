@@ -11,6 +11,7 @@ from georg.media.ffmpeg import (
     probe,
     probe_media,
     sha256_file,
+    transcode_pcm_s16le_16k,
     verify_decode,
 )
 
@@ -24,5 +25,6 @@ __all__ = [
     "probe",
     "probe_media",
     "sha256_file",
+    "transcode_pcm_s16le_16k",
     "verify_decode",
 ]

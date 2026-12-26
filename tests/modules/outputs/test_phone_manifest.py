@@ -723,3 +723,99 @@ def test_scan_phone_service_files_skips_invalid_mp3_names(tmp_path: Path) -> Non
     files, invalid = scan_phone_service_files(tmp_path)
     assert files == [(date(2026, 12, 24), valid)]
     assert invalid == ["2026-02-30.mp3", "not-a-date.mp3"]
+
+
+def fake_pcm_transcoder(data: bytes) -> bytes:
+    return (hashlib.sha256(data).digest() * 20)[:640]
+
+
+def test_phone_stream_pcm_uploads_immutable_objects_and_manifest_urls(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = unchunked_output(
+        store,
+        **phone_options(),
+        phone_stream_pcm=True,
+        pcm_transcoder=fake_pcm_transcoder,
+    )
+    request = make_request(tmp_path)
+    add_phone_renditions(request, tmp_path)
+    output.publish(request)
+
+    state = publication_states(store)[0]
+    for slot in ("sermon", "service"):
+        pcm = state["phone_audio"][slot]["pcm"]
+        assert pcm["key"].startswith("assets/media/")
+        assert pcm["key"].endswith(".pcm")
+        assert pcm["sha256"] in pcm["key"]
+        assert pcm["size"] == 640
+        assert pcm["duration_ms"] == 20
+        assert pcm["encoding"] == "pcm_s16le"
+        assert pcm["sample_rate"] == 16000
+        assert pcm["channels"] == 1
+        assert store.objects[pcm["key"]] == fake_pcm_transcoder(
+            request.files[f"{slot}_phone"].path.read_bytes()
+        )
+        assert store.content_types[pcm["key"]] == "application/octet-stream"
+        assert store.cache_control[pcm["key"]] == "public, max-age=31536000, immutable"
+
+    item = json.loads(store.objects["phone/manifest.json"])["items"][0]
+    assert item["sermon_pcm_url"] == (
+        f"https://sermons.example.org/{state['phone_audio']['sermon']['pcm']['key']}"
+    )
+    assert item["service_pcm_url"] == (
+        f"https://sermons.example.org/{state['phone_audio']['service']['pcm']['key']}"
+    )
+
+
+def test_phone_stream_pcm_false_omits_objects_and_manifest_keys(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = unchunked_output(
+        store,
+        **phone_options(),
+        phone_stream_pcm=False,
+        pcm_transcoder=lambda data: pytest.fail("PCM transcoder must not run"),
+    )
+    request = make_request(tmp_path)
+    add_phone_renditions(request, tmp_path)
+    output.publish(request)
+
+    state = publication_states(store)[0]
+    assert "pcm" not in state["phone_audio"]["sermon"]
+    assert "pcm" not in state["phone_audio"]["service"]
+    assert not any(key.endswith(".pcm") for key in store.objects)
+    item = json.loads(store.objects["phone/manifest.json"])["items"][0]
+    assert "sermon_pcm_url" not in item
+    assert "service_pcm_url" not in item
+
+
+def test_legacy_phone_import_generates_pcm_when_enabled(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = unchunked_output(
+        store,
+        **phone_options(),
+        phone_stream_pcm=True,
+        pcm_transcoder=fake_pcm_transcoder,
+        duration_prober=lambda data, suffix: 3_000,
+    )
+    legacy = tmp_path / "legacy-service.mp3"
+    legacy.write_bytes(b"legacy service audio")
+    result = output.import_phone_service_files([(date(2026, 12, 20), legacy)])
+
+    assert result.files == 1
+    state = publication_states(store)[0]
+    pcm = state["phone_audio"]["service"]["pcm"]
+    assert pcm["key"] in store.objects
+    item = json.loads(store.objects["phone/manifest.json"])["items"][0]
+    assert item["service_pcm_url"] == f"https://sermons.example.org/{pcm['key']}"
+    assert "sermon_pcm_url" not in item
+
+
+def test_default_ffmpeg_pcm_transcoder_produces_16khz_mono_s16le(tmp_path: Path) -> None:
+    source = tmp_path / "tone.mp3"
+    generated_mp3(source, duration_s=0.25)
+    pcm_path = tmp_path / "tone.pcm"
+    ffmpeg.transcode_pcm_s16le_16k(source, pcm_path)
+    data = pcm_path.read_bytes()
+    assert len(data) > 640
+    assert len(data) % 2 == 0
+    assert len(data) / 32_000 == pytest.approx(0.25, abs=0.04)

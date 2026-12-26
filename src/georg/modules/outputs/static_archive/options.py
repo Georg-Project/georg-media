@@ -101,6 +101,13 @@ class StaticArchiveOptions(BaseModel):
             "service_phone. Leave empty to disable service phone audio."
         ),
     )
+    phone_stream_pcm: bool = Field(
+        default=False,
+        description=(
+            "Also publish immutable 16 kHz raw PCM renditions for the optional ECS "
+            "Dial-a-Sermon streamer. Disabled archives use only zero-extra-storage MP3 chunks."
+        ),
+    )
     phone_limit: int = Field(
         default=0,
         ge=0,

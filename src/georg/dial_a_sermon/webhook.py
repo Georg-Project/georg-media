@@ -3,6 +3,7 @@
 
 import urllib.parse
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
@@ -10,11 +11,13 @@ from .manifest import ManifestItem, PhoneManifest, spoken_label
 
 Provider = Literal["twilio", "plivo"]
 PAGE_SIZE = 3
+StreamUrlBuilder = Callable[[ManifestItem, str], str | None]
 
 
 @dataclass(frozen=True)
 class VoiceRenderer:
     provider: Provider
+    stream_url_builder: StreamUrlBuilder | None = None
 
     def response(self) -> ET.Element:
         return ET.Element("Response")
@@ -118,10 +121,40 @@ def playback(
         return invalid_choice(renderer, base_url, "menu")
     item = manifest.items[index]
     urls = item_urls(item, kind)
+    chunk = min(max(chunk, 0), len(urls) - 1) if urls else 0
+    response = renderer.response()
+    stream_url = (
+        renderer.stream_url_builder(item, kind)
+        if chunk == 0 and renderer.stream_url_builder is not None
+        else None
+    )
+    if stream_url:
+        renderer.say(
+            response,
+            f"Now playing the {kind_name(kind)}, {spoken_label(item)}. "
+            "Press 4 to rewind thirty seconds, 6 to skip forward thirty seconds, "
+            "1 to rewind five minutes, 3 to skip forward five minutes, 5 to pause or resume, "
+            "or 0 to stop playback.",
+        )
+        if renderer.provider == "twilio":
+            connect = ET.SubElement(response, "Connect")
+            ET.SubElement(connect, "Stream", {"url": stream_url})
+        else:
+            ET.SubElement(
+                response,
+                "Stream",
+                {
+                    "bidirectional": "true",
+                    "contentType": "audio/x-l16;rate=16000",
+                    "keepCallAlive": "true",
+                },
+            ).text = stream_url
+        renderer.redirect(
+            response, action_url(base_url, route="post", idx=index, kind=kind, item_id=item.id)
+        )
+        return renderer.render(response)
     if not urls:
         return invalid_choice(renderer, base_url, "item", idx=index)
-    chunk = min(max(chunk, 0), len(urls) - 1)
-    response = renderer.response()
     gather = renderer.gather(
         response,
         action_url(
@@ -360,8 +393,9 @@ def handle_webhook(
     base_url: str,
     manifest: PhoneManifest | None,
     params: dict[str, str],
+    stream_url_builder: StreamUrlBuilder | None = None,
 ) -> str:
-    renderer = VoiceRenderer(provider)
+    renderer = VoiceRenderer(provider, stream_url_builder)
     if manifest is None:
         return unavailable(renderer)
     handled = handle_dtmf(renderer, base_url, manifest, params)

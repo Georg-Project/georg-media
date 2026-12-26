@@ -330,3 +330,45 @@ def test_item_id_keeps_chunk_playback_on_same_recording_after_reordering() -> No
         "twilio", BASE, manifest, {**params, "item_id": "older-recording"}
     )
     assert "That choice is not available" in text(ET.fromstring(missing))
+
+
+def stream_xml(provider: str, builder_returns_url: bool = True) -> ET.Element:
+    body = handle_webhook(
+        provider,  # type: ignore[arg-type]
+        BASE,
+        sample_manifest(),  # type: ignore[arg-type]
+        {"route": "play", "idx": "0", "kind": "sermon"},
+        lambda item, kind: "wss://stream.example.org/ws/x" if builder_returns_url else None,
+    )
+    return ET.fromstring(body)
+
+
+def test_twilio_streaming_playback_uses_connect_stream_then_post_redirect() -> None:
+    root = stream_xml("twilio")
+    stream = root.find("Connect/Stream")
+    assert stream is not None
+    assert stream.attrib == {"url": "wss://stream.example.org/ws/x"}
+    redirect = root.find("Redirect")
+    assert redirect is not None and redirect.text
+    assert query_of(redirect.text)["route"] == "post"
+    assert root.find("Gather") is None
+    assert "rewind thirty seconds" in text(root)
+
+
+def test_plivo_streaming_playback_uses_bidirectional_hd_stream() -> None:
+    root = stream_xml("plivo")
+    stream = root.find("Stream")
+    assert stream is not None
+    assert stream.text == "wss://stream.example.org/ws/x"
+    assert stream.attrib["bidirectional"] == "true"
+    assert stream.attrib["contentType"] == "audio/x-l16;rate=16000"
+    assert stream.attrib["keepCallAlive"] == "true"
+    redirect = root.find("Redirect")
+    assert redirect is not None and redirect.text
+    assert query_of(redirect.text)["route"] == "post"
+
+
+def test_streaming_builder_none_falls_back_to_play_chunks() -> None:
+    root = stream_xml("twilio", builder_returns_url=False)
+    assert root.find("Connect") is None
+    assert root.find("Gather/Play") is not None

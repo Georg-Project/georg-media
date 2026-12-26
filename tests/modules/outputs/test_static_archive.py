@@ -104,6 +104,7 @@ def make_output(
     name: str = "archive",
     http_get: Any = None,
     duration_prober: Any = None,
+    pcm_transcoder: Any = None,
     phone_chunk_max_seconds: int = 300,
     phone_chunk_max_bytes: int = 8 * 1024 * 1024,
     **options: Any,
@@ -135,6 +136,7 @@ def make_output(
         clock=fixed_clock,
         http_get=http_get,
         duration_prober=duration_prober,
+        pcm_transcoder=pcm_transcoder,
         phone_chunk_max_seconds=phone_chunk_max_seconds,
         phone_chunk_max_bytes=phone_chunk_max_bytes,
     )
