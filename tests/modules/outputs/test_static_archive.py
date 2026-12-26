@@ -104,6 +104,8 @@ def make_output(
     name: str = "archive",
     http_get: Any = None,
     duration_prober: Any = None,
+    phone_chunk_max_seconds: int = 1200,
+    phone_chunk_max_bytes: int = 8 * 1024 * 1024,
     **options: Any,
 ) -> StaticArchiveOutput:
     opts = {
@@ -133,6 +135,8 @@ def make_output(
         clock=fixed_clock,
         http_get=http_get,
         duration_prober=duration_prober,
+        phone_chunk_max_seconds=phone_chunk_max_seconds,
+        phone_chunk_max_bytes=phone_chunk_max_bytes,
     )
 
 

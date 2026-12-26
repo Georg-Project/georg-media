@@ -3,16 +3,21 @@
 
 import hashlib
 import json
+import subprocess
 from datetime import date
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from georg.cli import scan_phone_service_files
 from georg.core.types import ArtifactRef, PublicationRequest
+from georg.media import ffmpeg
 from georg.modules.outputs.static_archive import render
 from georg.modules.outputs.static_archive.output import (
     STATE_SCHEMA_PHONE_SERVICE,
     ExternalSermonImport,
+    StaticArchiveOutput,
 )
 
 from .test_static_archive import AUDIO, FakeS3, make_output, make_request
@@ -26,6 +31,40 @@ def artifact(path: Path, data: bytes, duration_ms: int) -> ArtifactRef:
         size=len(data),
         mime="audio/mpeg",
         duration_ms=duration_ms,
+    )
+
+
+def generated_mp3(path: Path, duration_s: float = 3.0) -> bytes:
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency=440:sample_rate=22050:duration={duration_s}",
+            "-ac",
+            "1",
+            "-b:a",
+            "48k",
+            str(path),
+        ],
+        check=True,
+    )
+    return path.read_bytes()
+
+
+def generated_artifact(path: Path, duration_s: float = 3.0) -> ArtifactRef:
+    data = generated_mp3(path, duration_s)
+    return ArtifactRef(
+        path=path,
+        sha256=hashlib.sha256(data).hexdigest(),
+        size=len(data),
+        mime="audio/mpeg",
+        duration_ms=ffmpeg.probe(path).duration_ms,
     )
 
 
@@ -59,9 +98,18 @@ def phone_options() -> dict[str, Any]:
     }
 
 
+def unchunked_output(store: FakeS3, **kwargs: Any) -> StaticArchiveOutput:
+    return make_output(
+        store,
+        phone_chunk_max_seconds=10**9,
+        phone_chunk_max_bytes=10**12,
+        **kwargs,
+    )
+
+
 def test_phone_renditions_upload_and_manifest_is_deterministic(tmp_path: Path) -> None:
     store = FakeS3()
-    output = make_output(store, **phone_options())
+    output = unchunked_output(store, **phone_options())
     assert output.renditions == frozenset({"sermon", "sermon_phone", "service_phone"})
 
     request = make_request(tmp_path, occasion="Christmas Eve")
@@ -95,17 +143,159 @@ def test_phone_renditions_upload_and_manifest_is_deterministic(tmp_path: Path) -
     assert item["occasion"] == "Christmas Eve"
     assert item["preacher"] == "Jane Doe"
     assert item["sermon_audio_url"] == f"https://sermons.example.org/{sermon_audio['key']}"
+    assert item["sermon_audio_urls"] == [item["sermon_audio_url"]]
     assert item["sermon_duration_s"] == 1065
     assert item["service_audio_url"] == f"https://sermons.example.org/{service_audio['key']}"
+    assert item["service_audio_urls"] == [item["service_audio_url"]]
     assert item["service_duration_s"] == 3920
 
     output.rebuild()
     assert store.objects["phone/manifest.json"] == manifest_bytes
 
 
+def test_phone_audio_under_threshold_stays_one_chunk(tmp_path: Path) -> None:
+    service_file = tmp_path / "service-phone.mp3"
+    service_artifact = generated_artifact(service_file, duration_s=1.0)
+    store = FakeS3()
+    output = make_output(
+        store,
+        phone_chunk_max_seconds=2,
+        phone_chunk_max_bytes=service_artifact.size + 1000,
+        **phone_options(),
+    )
+    request = make_request(tmp_path)
+    request.files["service_phone"] = service_artifact
+    output.publish(request)
+
+    entry = publication_states(store)[0]["phone_audio"]["service"]
+    assert len(entry["chunks"]) == 1
+    assert entry["chunks"][0]["sha256"] == service_artifact.sha256
+    assert entry["chunks"][0]["size"] == service_artifact.size
+    assert entry["sha256"] == service_artifact.sha256
+    assert entry["duration_ms"] == service_artifact.duration_ms
+
+    item = json.loads(store.objects["phone/manifest.json"])["items"][0]
+    assert item["service_audio_urls"] == [item["service_audio_url"]]
+
+
+@pytest.mark.parametrize(
+    ("max_seconds", "max_bytes"),
+    [(1, 100_000), (10, 8_000)],
+    ids=["duration-limit", "byte-limit"],
+)
+def test_published_phone_audio_splits_into_ordered_chunks(
+    tmp_path: Path, max_seconds: int, max_bytes: int
+) -> None:
+    service_file = tmp_path / "service-phone.mp3"
+    service_artifact = generated_artifact(service_file, duration_s=3.0)
+    store = FakeS3()
+    output = make_output(
+        store,
+        phone_chunk_max_seconds=max_seconds,
+        phone_chunk_max_bytes=max_bytes,
+        **phone_options(),
+    )
+    request = make_request(tmp_path)
+    request.files["service_phone"] = service_artifact
+    output.publish(request)
+
+    entry = publication_states(store)[0]["phone_audio"]["service"]
+    chunks = entry["chunks"]
+    assert len(chunks) > 1
+    assert all(chunk["size"] <= max_bytes for chunk in chunks)
+    assert all(chunk["key"] in store.objects for chunk in chunks)
+    assert entry["key"] == chunks[0]["key"]
+    assert entry["sha256"] == chunks[0]["sha256"]
+    assert entry["size"] == chunks[0]["size"]
+    assert entry["duration_ms"] == service_artifact.duration_ms
+    chunk_duration = sum(int(chunk["duration_ms"]) for chunk in chunks)
+    assert abs(chunk_duration - int(service_artifact.duration_ms)) <= 100
+
+    item = json.loads(store.objects["phone/manifest.json"])["items"][0]
+    expected_urls = [f"https://sermons.example.org/{chunk['key']}" for chunk in chunks]
+    assert item["service_audio_urls"] == expected_urls
+    assert item["service_audio_url"] == expected_urls[0]
+    manifest_bytes = store.objects["phone/manifest.json"]
+    output.rebuild()
+    assert store.objects["phone/manifest.json"] == manifest_bytes
+
+
+def test_legacy_phone_import_chunks_and_is_idempotent(tmp_path: Path) -> None:
+    legacy = tmp_path / "2026-12-20.mp3"
+    generated_mp3(legacy, duration_s=3.0)
+    input_duration_ms = ffmpeg.probe(legacy).duration_ms
+    store = FakeS3()
+    output = make_output(
+        store,
+        phone_chunk_max_seconds=1,
+        phone_chunk_max_bytes=100_000,
+        **phone_options(),
+    )
+
+    result = output.import_phone_service_files([(date(2026, 12, 20), legacy)])
+
+    state = publication_states(store)[0]
+    entry = state["phone_audio"]["service"]
+    chunks = entry["chunks"]
+    assert len(chunks) > 1
+    assert result.uploaded == len(chunks)
+    assert result.created == 1
+    assert entry["duration_ms"] == input_duration_ms
+    assert entry["key"] == chunks[0]["key"]
+    assert all(
+        store.cache_control[chunk["key"]] == "public, max-age=31536000, immutable"
+        for chunk in chunks
+    )
+    assert abs(sum(int(chunk["duration_ms"]) for chunk in chunks) - input_duration_ms) <= 100
+
+    item = json.loads(store.objects["phone/manifest.json"])["items"][0]
+    assert item["service_audio_urls"] == [
+        f"https://sermons.example.org/{chunk['key']}" for chunk in chunks
+    ]
+    assert item["service_audio_url"] == item["service_audio_urls"][0]
+
+    before_state = dict(state)
+    object_count = len(store.objects)
+    rerun = output.import_phone_service_files([(date(2026, 12, 20), legacy)])
+    assert rerun.uploaded == 0
+    assert rerun.attached == 0
+    assert rerun.created == 0
+    assert rerun.unchanged == 1
+    assert publication_states(store)[0] == before_state
+    assert len(store.objects) == object_count
+
+
+def test_oversized_vbr_chunk_resegments_with_shorter_duration(monkeypatch: Any) -> None:
+    output = make_output(
+        FakeS3(),
+        duration_prober=lambda data, suffix: 1000,
+        phone_chunk_max_seconds=10,
+        phone_chunk_max_bytes=300,
+    )
+    segment_lengths: list[int] = []
+
+    def fake_segment_audio_copy(source: Path, output_dir: Path, segment_seconds: int) -> list[Path]:
+        segment_lengths.append(segment_seconds)
+        chunk_size = 400 if segment_seconds == 2 else 100
+        paths = []
+        for index in range(2):
+            path = output_dir / f"chunk-{index:05d}.mp3"
+            path.write_bytes(bytes([index + 1]) * chunk_size)
+            paths.append(path)
+        return paths
+
+    monkeypatch.setattr(ffmpeg, "segment_audio_copy", fake_segment_audio_copy)
+
+    parts = output._phone_audio_parts(b"x" * 500, "audio/mpeg", 4000)
+
+    assert segment_lengths == [2, 1]
+    assert len(parts) == 2
+    assert all(part["size"] <= 300 for part in parts)
+
+
 def test_phone_manifest_omitted_when_phone_renditions_disabled(tmp_path: Path) -> None:
     store = FakeS3()
-    output = make_output(store)
+    output = unchunked_output(store)
     output.publish(make_request(tmp_path))
     assert output.renditions == frozenset({"sermon"})
     assert "phone/manifest.json" not in store.objects
@@ -113,11 +303,11 @@ def test_phone_manifest_omitted_when_phone_renditions_disabled(tmp_path: Path) -
 
 def test_disabling_phone_renditions_removes_stale_manifest(tmp_path: Path) -> None:
     store = FakeS3()
-    enabled = make_output(store, **phone_options())
+    enabled = unchunked_output(store, **phone_options())
     enabled.publish(make_request(tmp_path))
     assert "phone/manifest.json" in store.objects
 
-    disabled = make_output(store)
+    disabled = unchunked_output(store)
     disabled.rebuild()
     assert "phone/manifest.json" not in store.objects
 
@@ -126,7 +316,7 @@ def test_phone_manifest_preserves_prior_slot_when_republish_lacks_replacement(
     tmp_path: Path,
 ) -> None:
     store = FakeS3()
-    output = make_output(store, **phone_options())
+    output = unchunked_output(store, **phone_options())
     request = make_request(tmp_path)
     add_phone_renditions(request, tmp_path)
     output.publish(request)
@@ -148,7 +338,7 @@ def test_phone_manifest_preserves_prior_slot_when_republish_lacks_replacement(
 
 def test_legacy_imported_sermon_falls_back_to_main_audio(tmp_path: Path) -> None:
     store = FakeS3()
-    output = make_output(store, **phone_options())
+    output = unchunked_output(store, **phone_options())
     output.import_external_sermons(
         [
             ExternalSermonImport(
@@ -170,13 +360,15 @@ def test_legacy_imported_sermon_falls_back_to_main_audio(tmp_path: Path) -> None
     item = manifest["items"][0]
     assert item["title"] is None
     assert item["sermon_audio_url"] == "https://legacy.example.org/2020-12-24.mp3"
+    assert item["sermon_audio_urls"] == [item["sermon_audio_url"]]
     assert item["sermon_duration_s"] == 1200
     assert item["service_audio_url"] is None
+    assert item["service_audio_urls"] == []
 
 
 def test_phone_limit_orders_newest_first(tmp_path: Path) -> None:
     store = FakeS3()
-    output = make_output(store, phone_limit=2, **phone_options())
+    output = unchunked_output(store, phone_limit=2, **phone_options())
     for number, day in enumerate((date(2026, 12, 20), date(2026, 12, 24), date(2026, 12, 25))):
         request = make_request(
             tmp_path,
@@ -199,7 +391,7 @@ def test_phone_limit_orders_newest_first(tmp_path: Path) -> None:
     ]
     assert [item["title"] for item in unlimited["items"]] == ["Service 2", "Service 1"]
 
-    unlimited_output = make_output(FakeS3(), phone_limit=0, **phone_options())
+    unlimited_output = unchunked_output(FakeS3(), phone_limit=0, **phone_options())
     states = publication_states(store)
     assert unlimited_output.options.phone_limit == 0
     direct = json.loads(render.phone_manifest_json(unlimited_output.options, states))
@@ -211,7 +403,7 @@ def test_legacy_phone_service_import_attaches_creates_excludes_and_is_idempotent
     tmp_path: Path,
 ) -> None:
     store = FakeS3()
-    output = make_output(
+    output = unchunked_output(
         store,
         duration_prober=lambda data, suffix: 3_920_000,
         **phone_options(),
@@ -281,7 +473,7 @@ def test_legacy_phone_service_import_attaches_creates_excludes_and_is_idempotent
 
 def test_legacy_sermon_reimport_preserves_phone_service(tmp_path: Path) -> None:
     store = FakeS3()
-    output = make_output(
+    output = unchunked_output(
         store,
         duration_prober=lambda data, suffix: 3_920_000,
         **phone_options(),
@@ -322,7 +514,7 @@ def test_legacy_sermon_reimport_preserves_phone_service(tmp_path: Path) -> None:
 
 def test_legacy_date_correction_drops_service_audio_from_old_date(tmp_path: Path) -> None:
     store = FakeS3()
-    output = make_output(
+    output = unchunked_output(
         store,
         duration_prober=lambda data, suffix: 3_920_000,
         **phone_options(),
@@ -361,7 +553,7 @@ def test_legacy_date_correction_drops_service_audio_from_old_date(tmp_path: Path
 
 def test_service_only_audio_joins_sermon_published_later(tmp_path: Path) -> None:
     store = FakeS3()
-    output = make_output(
+    output = unchunked_output(
         store,
         duration_prober=lambda data, suffix: 3_920_000,
         **phone_options(),
@@ -388,7 +580,7 @@ def test_service_only_audio_joins_sermon_published_later(tmp_path: Path) -> None
 
 
 def test_empty_phone_service_import_still_rebuilds_once(monkeypatch: Any) -> None:
-    output = make_output(FakeS3(), **phone_options())
+    output = unchunked_output(FakeS3(), **phone_options())
     builds = 0
 
     def build(*args: Any, **kwargs: Any) -> None:

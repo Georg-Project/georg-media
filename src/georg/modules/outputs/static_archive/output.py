@@ -73,6 +73,8 @@ MUTABLE_CACHE = "public, max-age=60"
 FEED_CACHE = "public, max-age=300"
 META_CACHE = "no-store"
 INVALIDATION_BATCH_SIZE = 3000
+PHONE_CHUNK_MAX_SECONDS = 1200
+PHONE_CHUNK_MAX_BYTES = 8 * 1024 * 1024
 _SLUG_COLLISION = re.compile(r"^\d{4}-\d{2}-\d{2}-")
 
 HttpGet = Callable[[str, dict[str, str], float], tuple[int, dict[str, str], bytes]]
@@ -223,7 +225,11 @@ class StaticArchiveOutput:
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         http_get: HttpGet | None = None,
         duration_prober: DurationProber | None = None,
+        phone_chunk_max_seconds: int = PHONE_CHUNK_MAX_SECONDS,
+        phone_chunk_max_bytes: int = PHONE_CHUNK_MAX_BYTES,
     ) -> None:
+        if phone_chunk_max_seconds < 1 or phone_chunk_max_bytes < 1:
+            raise ConfigError(f"output {config.name!r}: phone chunk limits must be positive")
         try:
             self.options = StaticArchiveOptions.model_validate(config.options)
         except ValidationError as exc:
@@ -250,6 +256,8 @@ class StaticArchiveOutput:
         self._clock = clock
         self._http_get = http_get or _urllib_get
         self._duration_prober = duration_prober or _probe_audio_duration_ms
+        self._phone_chunk_max_seconds = phone_chunk_max_seconds
+        self._phone_chunk_max_bytes = phone_chunk_max_bytes
         if store is None:
             store = default_store(
                 bucket=resolve_secret(opts.bucket),
@@ -384,6 +392,112 @@ class StaticArchiveOutput:
             )
         return media_rel
 
+    def _phone_audio_parts(
+        self, data: bytes, mime: str, duration_ms: int | None
+    ) -> list[dict[str, Any]]:
+        """Ordered in-memory MP3 parts satisfying the phone duration and byte limits."""
+        if not data:
+            raise ModuleError(f"{self.name}: phone audio is empty")
+        if len(data) <= self._phone_chunk_max_bytes and (
+            duration_ms is None or duration_ms <= self._phone_chunk_max_seconds * 1000
+        ):
+            return [
+                {
+                    "data": data,
+                    "sha256": hashlib.sha256(data).hexdigest(),
+                    "size": len(data),
+                    "mime": mime,
+                    "duration_ms": duration_ms,
+                }
+            ]
+
+        if duration_ms is not None and duration_ms > 0:
+            duration_s = duration_ms / 1000
+            byte_limited_seconds = int(
+                duration_s * (self._phone_chunk_max_bytes / len(data)) * 0.85
+            )
+            segment_seconds = min(self._phone_chunk_max_seconds, byte_limited_seconds)
+        else:
+            segment_seconds = self._phone_chunk_max_seconds
+        segment_seconds = max(1, segment_seconds)
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            source = Path(temp_dir) / "source.mp3"
+            source.write_bytes(data)
+            attempt = 0
+            while True:
+                output_dir = Path(temp_dir) / f"segments-{attempt}"
+                output_dir.mkdir()
+                chunk_paths = ffmpeg.segment_audio_copy(source, output_dir, segment_seconds)
+                parts: list[dict[str, Any]] = []
+                for chunk_path in chunk_paths:
+                    chunk_data = chunk_path.read_bytes()
+                    parts.append(
+                        {
+                            "data": chunk_data,
+                            "sha256": hashlib.sha256(chunk_data).hexdigest(),
+                            "size": len(chunk_data),
+                            "mime": mime,
+                            "duration_ms": self._duration_prober(chunk_data, ".mp3"),
+                        }
+                    )
+                if all(part["size"] <= self._phone_chunk_max_bytes for part in parts):
+                    return parts
+                if segment_seconds == 1:
+                    raise ModuleError(
+                        f"{self.name}: one-second phone audio chunk exceeds "
+                        f"{self._phone_chunk_max_bytes} bytes"
+                    )
+                segment_seconds = max(1, int(segment_seconds * 0.75))
+                attempt += 1
+
+    def _store_phone_audio(
+        self, data: bytes, mime: str, duration_ms: int | None
+    ) -> tuple[dict[str, Any], int]:
+        """Chunk and upload phone audio; return state entry plus new object count."""
+        if duration_ms is None:
+            duration_ms = self._duration_prober(data, ".mp3")
+        parts = self._phone_audio_parts(data, mime, duration_ms)
+        uploaded = 0
+        chunks: list[dict[str, Any]] = []
+        for part in parts:
+            media_rel = f"assets/media/{part['sha256']}.mp3"
+            head = self._store.head(self._key(media_rel))
+            if head is None or head.size != part["size"]:
+                self._store.put(
+                    self._key(media_rel),
+                    part["data"],
+                    content_type=str(part["mime"]),
+                    cache_control=IMMUTABLE_CACHE,
+                )
+                uploaded += 1
+            chunks.append(
+                {
+                    "key": media_rel,
+                    "sha256": part["sha256"],
+                    "size": part["size"],
+                    "mime": part["mime"],
+                    "duration_ms": part["duration_ms"],
+                }
+            )
+
+        if duration_ms is not None:
+            total_duration_ms = duration_ms
+        elif all(isinstance(part["duration_ms"], int) for part in parts):
+            total_duration_ms = sum(int(part["duration_ms"]) for part in parts)
+        else:
+            total_duration_ms = None
+        first = chunks[0]
+        entry: dict[str, Any] = {
+            "key": first["key"],
+            "sha256": first["sha256"],
+            "size": first["size"],
+            "mime": mime,
+            "duration_ms": total_duration_ms,
+            "chunks": chunks,
+        }
+        return entry, uploaded
+
     def publish(self, request: PublicationRequest) -> ExternalRef:
         artifact = request.files.get(self.options.rendition)
         if artifact is None:
@@ -420,14 +534,10 @@ class StaticArchiveOutput:
             if phone_artifact is None:
                 continue
             phone_data = self._verify_artifact(phone_artifact)
-            phone_rel = self._store_media_artifact(phone_artifact, phone_data)
-            phone_audio[slot] = {
-                "key": phone_rel,
-                "sha256": phone_artifact.sha256,
-                "size": phone_artifact.size,
-                "mime": phone_artifact.mime,
-                "duration_ms": phone_artifact.duration_ms,
-            }
+            phone_entry, _uploaded = self._store_phone_audio(
+                phone_data, phone_artifact.mime, phone_artifact.duration_ms
+            )
+            phone_audio[slot] = phone_entry
 
         meta = request.metadata
         merged = self._merge_skip(request, prior)
@@ -579,24 +689,10 @@ class StaticArchiveOutput:
                 raise ModuleError(f"{self.name}: cannot read {path}: {exc}") from exc
             if not data:
                 raise ModuleError(f"{self.name}: {path} is empty")
-            sha256 = hashlib.sha256(data).hexdigest()
-            media_rel = f"assets/media/{sha256}.mp3"
-            head = self._store.head(self._key(media_rel))
-            if head is None or head.size != len(data):
-                self._store.put(
-                    self._key(media_rel),
-                    data,
-                    content_type="audio/mpeg",
-                    cache_control=IMMUTABLE_CACHE,
-                )
-                uploaded += 1
-            entry = {
-                "key": media_rel,
-                "sha256": sha256,
-                "size": len(data),
-                "mime": "audio/mpeg",
-                "duration_ms": self._duration_prober(data, ".mp3"),
-            }
+            entry, file_uploaded = self._store_phone_audio(
+                data, "audio/mpeg", self._duration_prober(data, ".mp3")
+            )
+            uploaded += file_uploaded
             service_date_text = service_date.isoformat()
             matching_indexes = [
                 index

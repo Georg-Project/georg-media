@@ -706,10 +706,24 @@ def _audio_duration_seconds(audio: object) -> int | None:
 
 def _phone_audio_entry(
     options: StaticArchiveOptions, audio: object
-) -> tuple[str | None, int | None]:
+) -> tuple[str | None, int | None, list[str]]:
     if not isinstance(audio, dict):
-        return None, None
-    return audio_src(options, audio), _audio_duration_seconds(audio)
+        return None, None, []
+    first_url = audio_src(options, audio)
+    urls: list[str] = []
+    chunks = audio.get("chunks")
+    if isinstance(chunks, list):
+        for chunk in chunks:
+            if not isinstance(chunk, dict):
+                continue
+            url = audio_src(options, chunk)
+            if url is not None:
+                urls.append(url)
+    if first_url is None and urls:
+        first_url = urls[0]
+    if first_url is not None and not urls:
+        urls = [first_url]
+    return first_url, _audio_duration_seconds(audio), urls
 
 
 def phone_manifest_json(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> bytes:
@@ -745,13 +759,21 @@ def phone_manifest_json(options: StaticArchiveOptions, states: list[dict[str, An
         if not isinstance(phone_audio, dict):
             phone_audio = {}
 
-        sermon_url, sermon_duration = _phone_audio_entry(options, phone_audio.get("sermon"))
+        sermon_url, sermon_duration, sermon_urls = _phone_audio_entry(
+            options, phone_audio.get("sermon")
+        )
         if sermon_url is None:
-            sermon_url, sermon_duration = _phone_audio_entry(options, state.get("audio"))
-        service_url, service_duration = _phone_audio_entry(options, phone_audio.get("service"))
+            sermon_url, sermon_duration, sermon_urls = _phone_audio_entry(
+                options, state.get("audio")
+            )
+        service_url, service_duration, service_urls = _phone_audio_entry(
+            options, phone_audio.get("service")
+        )
         if service_url is None and not state.get("phone_service_only"):
             for legacy_service in service_only_audio.get(service_date_text, []):
-                service_url, service_duration = _phone_audio_entry(options, legacy_service)
+                service_url, service_duration, service_urls = _phone_audio_entry(
+                    options, legacy_service
+                )
                 if service_url is not None:
                     break
         if sermon_url is None and service_url is None:
@@ -765,8 +787,10 @@ def phone_manifest_json(options: StaticArchiveOptions, states: list[dict[str, An
             "occasion": effective_occasion(meta),
             "preacher": meta.get("preacher"),
             "sermon_audio_url": sermon_url,
+            "sermon_audio_urls": sermon_urls,
             "sermon_duration_s": sermon_duration if sermon_url else None,
             "service_audio_url": service_url,
+            "service_audio_urls": service_urls,
             "service_duration_s": service_duration if service_url else None,
         }
         rows.append((item, str(state.get("updated_at") or "")))

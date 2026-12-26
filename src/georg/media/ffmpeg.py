@@ -343,6 +343,32 @@ def extract_audio(
     raise MediaError("unreachable")
 
 
+def segment_audio_copy(src: Path, output_dir: Path, segment_seconds: int) -> list[Path]:
+    """Split `src` into ordered MP3 segments without re-encoding the audio stream."""
+    if segment_seconds < 1:
+        raise MediaError("segment_seconds must be at least 1")
+    pattern = output_dir / "chunk-%05d.mp3"
+    _ffmpeg(
+        "-i",
+        str(src),
+        "-map",
+        "0:a:0",
+        "-c",
+        "copy",
+        "-f",
+        "segment",
+        "-segment_time",
+        str(segment_seconds),
+        "-reset_timestamps",
+        "1",
+        str(pattern),
+    )
+    chunks = sorted(output_dir.glob("chunk-*.mp3"))
+    if not chunks:
+        raise MediaError(f"{src}: ffmpeg produced no audio chunks")
+    return chunks
+
+
 def cut(src: Path, span: TimeRange, dest: Path, *, fade_ms: int = 0) -> Path:
     """Copy `span` of `src` into a FLAC file, with optional fade in and out."""
     filters = [f"atrim=start={span.start_ms / 1000:.3f}:end={span.end_ms / 1000:.3f}"]

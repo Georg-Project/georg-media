@@ -138,6 +138,18 @@ greeting MP3 and is otherwise `null`. The manifest's `generated_at` is derived f
 the included publication states rather than the build clock, so rebuilding unchanged
 content does not change the object or cause an unnecessary upload.
 
+Phone audio is limited to 1200 seconds and 8 MiB (`8 * 1024 * 1024` bytes) per chunk,
+safely below common telephony-provider `<Play>` limits. Audio within both limits is
+stored unchanged as one chunk. Longer or larger audio is split losslessly with FFmpeg
+stream-copy segments; segment sizing accounts for the file's average bitrate, every
+chunk is byte-checked, and an oversized variable-bitrate chunk causes a shorter
+re-split. The ordered chunks are uploaded content-addressed below `assets/media/`.
+Publication state stores that ordered `chunks` list and total duration while keeping
+top-level `key`/`sha256` pointed at the first chunk for compatibility. In the manifest,
+singular `sermon_audio_url` and `service_audio_url` are first-chunk URLs, while
+`sermon_audio_urls` and `service_audio_urls` are the ordered chunk URL lists (`[]`
+when the track is absent). The legacy service importer applies the same chunking.
+
 Churches moving from an existing Dial-a-Sermon server can import full-service MP3s
 named exactly `YYYY-MM-DD.mp3`:
 
