@@ -418,7 +418,7 @@ class StaticArchiveOutput:
 
         states = [s for s in states if s.get("publication_key") != request.publication_key]
         states.append(state)
-        self._build_site(states)
+        self._build_site(states, states_complete=True, verify_existing=False)
         return ExternalRef(
             target=self.name,
             external_id=self._state_key(request.publication_key),
@@ -696,7 +696,7 @@ class StaticArchiveOutput:
                 )
             )
         if written:
-            self._build_site(states)
+            self._build_site(states, states_complete=True, verify_existing=False)
         return refs
 
     # ----- legacy import browsing (ADR 0007 §3.3) --------------------------
@@ -1123,35 +1123,52 @@ class StaticArchiveOutput:
             return ["/", "/index.html"]
         return ["/" + rel_key]
 
-    def _build_site(self, states: list[dict[str, Any]]) -> None:
+    def _build_site(
+        self,
+        states: list[dict[str, Any]],
+        *,
+        states_complete: bool = False,
+        verify_existing: bool = True,
+    ) -> None:
         """Converge the bucket on the proposed generation; the completed build manifest
         is written last, so a crash mid-build simply retries against the ownership stub."""
-        current_by_key = {str(state.get("publication_key")): state for state in self._scan_states()}
-        for state in states:
-            current_by_key.setdefault(str(state.get("publication_key")), state)
+        if states_complete:
+            current_by_key = {str(state.get("publication_key")): state for state in states}
+        else:
+            current_by_key = {
+                str(state.get("publication_key")): state for state in self._scan_states()
+            }
+            for state in states:
+                current_by_key[str(state.get("publication_key"))] = state
         proposed = self._generation(list(current_by_key.values()))
         prior_manifest = self._read_build_manifest()
         prior_objects: dict[str, str] = prior_manifest.get("objects") or {}
 
         changed: list[str] = []
 
-        # Mutable writes first in dependency order: sermon pages, browse pages, then
-        # home/catalog/feed/sitemap/search manifest.
+        # Dependency order: immutable assets before the HTML that references them,
+        # then sermon pages, browse pages, and finally shared discovery files.
         def order(rel: str) -> int:
-            if rel.startswith("sermons/"):
+            if rel.startswith("assets/"):
                 return 0
+            if rel.startswith("sermons/"):
+                return 1
             if rel.startswith(
                 ("preachers/", "series/", "occasions/", "years/", "scripture/", "topics/")
             ):
-                return 1
-            return 2
+                return 2
+            return 3
 
+        complete_prior = prior_manifest.get("complete") is True
+        verify_objects = verify_existing or not complete_prior
         for rel in sorted(proposed, key=lambda r: (order(r), r)):
             obj = proposed[rel]
+            if not verify_objects and prior_objects.get(rel) == obj.sha256:
+                continue  # completed manifest proves this exact object was written
             if obj.immutable:
                 head = self._store.head(self._key(rel))
-                if head is not None and head.size == len(obj.data):
-                    continue  # content-addressed: same key means same bytes
+                if head is not None and head.size == len(obj.data) and head.sha256 == obj.sha256:
+                    continue  # verified content hash matches the content-addressed object
             elif prior_objects.get(rel) == obj.sha256:
                 head = self._store.head(self._key(rel))
                 if head is not None and head.size == len(obj.data) and head.sha256 == obj.sha256:
@@ -1440,7 +1457,7 @@ class StaticArchiveOutput:
         states = self._scan_states()
         self._assert_first_write_ownership()
         self._fill_missing_durations(states)
-        self._build_site(states)
+        self._build_site(states, states_complete=True, verify_existing=True)
 
     def unpublish(self, publication_key: str) -> None:
         """Withdraw one sermon: tombstone its page, drop it from all discovery files,
@@ -1482,4 +1499,4 @@ class StaticArchiveOutput:
         self._write_state(publication_key, tombstone)
 
         states = [s if s.get("publication_key") != publication_key else tombstone for s in states]
-        self._build_site(states)
+        self._build_site(states, states_complete=True, verify_existing=False)
