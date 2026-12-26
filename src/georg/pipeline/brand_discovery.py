@@ -20,7 +20,7 @@ import math
 import re
 import socket
 import ssl
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from html import unescape
 from typing import Protocol
@@ -799,7 +799,9 @@ def _logo_candidates(html: str, base_url: str) -> list[LogoInfo]:
 
 def _font_family_names(value: str, props: Mapping[str, str]) -> list[str]:
     """Sanitized concrete font family names from a CSS font-family value."""
-    resolved = _resolve_css_vars(value, props).split("!important", 1)[0]
+    resolved = re.split(
+        r"!important", _resolve_css_vars(value, props), maxsplit=1, flags=re.IGNORECASE
+    )[0]
     names: list[str] = []
     for part in resolved.split(","):
         token = part.strip()
@@ -836,7 +838,9 @@ def _font_size_number(value: str, props: Mapping[str, str]) -> int | None:
 
 def _font_shorthand(value: str, props: Mapping[str, str]) -> tuple[list[str], int | None, bool]:
     """Extract the required size/family tail of a CSS `font` shorthand."""
-    resolved = _resolve_css_vars(value, props).split("!important", 1)[0]
+    resolved = re.split(
+        r"!important", _resolve_css_vars(value, props), maxsplit=1, flags=re.IGNORECASE
+    )[0]
     match = re.search(
         r"(?:^|\s)(\d+(?:\.\d+)?)px(?:\s*/\s*[^\s]+)?(?=\s+)", resolved, re.IGNORECASE
     )
@@ -848,12 +852,327 @@ def _font_shorthand(value: str, props: Mapping[str, str]) -> tuple[list[str], in
     return _font_family_names(resolved[match.end() :], props), size, readable
 
 
-def _selector_is(selector: str, names: tuple[str, ...]) -> bool:
-    for part in selector.split(","):
-        part = part.strip().lower()
-        if any(re.search(rf"(?:^|\s){re.escape(name)}(?:\s|$|[:.#\[])", part) for name in names):
+def _selector_sequence(selector: str) -> tuple[list[str], list[str]]:
+    """Split a complex selector into compounds and combinators.
+
+    This deliberately small parser tracks quotes, attributes, and pseudo-function
+    nesting well enough for the tag relationships used in typography discovery.
+    """
+    compounds: list[str] = []
+    combinators: list[str] = []
+    current: list[str] = []
+    quote: str | None = None
+    escaped = False
+    square_depth = 0
+    paren_depth = 0
+    awaiting_combinator = False
+
+    def flush_compound() -> None:
+        nonlocal awaiting_combinator
+        if current:
+            compounds.append("".join(current))
+            current.clear()
+            awaiting_combinator = True
+
+    def append_compound_char(char: str) -> None:
+        nonlocal awaiting_combinator
+        if awaiting_combinator:
+            combinators.append(" ")
+            awaiting_combinator = False
+        current.append(char)
+
+    for char in selector.strip():
+        if quote is not None:
+            append_compound_char(char)
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = None
+            continue
+        if escaped:
+            escaped = False
+            append_compound_char(char)
+            continue
+        if char == "\\":
+            escaped = True
+            append_compound_char(char)
+            continue
+        if char in "\"'":
+            quote = char
+            append_compound_char(char)
+            continue
+        if char == "[":
+            square_depth += 1
+            append_compound_char(char)
+            continue
+        if char == "]" and square_depth:
+            square_depth -= 1
+            append_compound_char(char)
+            continue
+        if char == "(":
+            paren_depth += 1
+            append_compound_char(char)
+            continue
+        if char == ")" and paren_depth:
+            paren_depth -= 1
+            append_compound_char(char)
+            continue
+        if square_depth or paren_depth:
+            append_compound_char(char)
+            continue
+        if char in ">+~":
+            flush_compound()
+            combinators.append(char)
+            awaiting_combinator = False
+        elif char.isspace():
+            flush_compound()
+        else:
+            append_compound_char(char)
+    flush_compound()
+    return compounds, combinators
+
+
+def _compound_has_tag(compound: str, names: tuple[str, ...]) -> bool:
+    return any(re.match(rf"{re.escape(name)}(?:$|[.:#\[])", compound) for name in names)
+
+
+def _split_css_selector_list(selector: str) -> list[str]:
+    parts: list[str] = []
+    start = 0
+    quote: str | None = None
+    escaped = False
+    square_depth = 0
+    paren_depth = 0
+    for index, char in enumerate(selector):
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = None
+        elif escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char in "\"'":
+            quote = char
+        elif char == "[":
+            square_depth += 1
+        elif char == "]" and square_depth:
+            square_depth -= 1
+        elif char == "(":
+            paren_depth += 1
+        elif char == ")" and paren_depth:
+            paren_depth -= 1
+        elif char == "," and not square_depth and not paren_depth:
+            parts.append(selector[start:index])
+            start = index + 1
+    parts.append(selector[start:])
+    return parts
+
+
+def _selector_in_context(selector: str, names: tuple[str, ...]) -> bool:
+    """Whether the selector target is, or remains inside, one of the named elements."""
+    compounds, combinators = _selector_sequence(selector)
+    for index in range(len(compounds) - 1, -1, -1):
+        if not _compound_has_tag(compounds[index], names):
+            continue
+        if index == len(compounds) - 1:
+            return True
+        if index >= len(combinators) or combinators[index] not in "+~":
             return True
     return False
+
+
+def _strip_css_comments(css: str) -> str:
+    """Remove CSS comments in one linear scan while preserving quoted strings."""
+    output: list[str] = []
+    quote: str | None = None
+    escaped = False
+    index = 0
+    while index < len(css):
+        char = css[index]
+        if quote is not None:
+            output.append(char)
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = None
+            index += 1
+        elif escaped:
+            escaped = False
+            output.append(char)
+            index += 1
+        elif char == "\\":
+            escaped = True
+            output.append(char)
+            index += 1
+        elif char in "\"'":
+            quote = char
+            output.append(char)
+            index += 1
+        elif char == "/" and index + 1 < len(css) and css[index + 1] == "*":
+            end = css.find("*/", index + 2)
+            if end < 0:
+                break
+            output.append(" ")
+            index = end + 2
+        else:
+            output.append(char)
+            index += 1
+    return "".join(output)
+
+
+def _find_css_open_brace(css: str, start: int) -> int:
+    quote: str | None = None
+    escaped = False
+    for index in range(start, len(css)):
+        char = css[index]
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = None
+        elif escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char in "\"'":
+            quote = char
+        elif char == "{":
+            return index
+    return -1
+
+
+def _matching_css_brace(css: str, open_index: int) -> int | None:
+    depth = 1
+    quote: str | None = None
+    escaped = False
+    for index in range(open_index + 1, len(css)):
+        char = css[index]
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = None
+        elif escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char in "\"'":
+            quote = char
+        elif char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return index
+    return None
+
+
+def _last_css_statement_boundary(prelude: str) -> int:
+    boundary = 0
+    quote: str | None = None
+    escaped = False
+    square_depth = 0
+    paren_depth = 0
+    for index, char in enumerate(prelude):
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == quote:
+                quote = None
+        elif escaped:
+            escaped = False
+        elif char == "\\":
+            escaped = True
+        elif char in "\"'":
+            quote = char
+        elif char == "[":
+            square_depth += 1
+        elif char == "]" and square_depth:
+            square_depth -= 1
+        elif char == "(":
+            paren_depth += 1
+        elif char == ")" and paren_depth:
+            paren_depth -= 1
+        elif char == ";" and not square_depth and not paren_depth:
+            boundary = index + 1
+    return boundary
+
+
+def _after_last_css_statement(prelude: str) -> str:
+    """Text after the last top-level semicolon in a rule prelude."""
+    return prelude[_last_css_statement_boundary(prelude) :].strip()
+
+
+def _top_level_css_declarations(block: str, _depth: int = 0) -> str:
+    """Rule declarations, including nested unconditional layer declarations.
+
+    Nested style rules and conditional at-rules are removed. Declarations in a
+    nested unconditional ``@layer`` still apply to the enclosing style rule in
+    CSS nesting, so those declarations remain typography evidence.
+    """
+    output: list[str] = []
+    position = 0
+    while position < len(block):
+        open_index = _find_css_open_brace(block, position)
+        if open_index < 0:
+            output.append(block[position:])
+            break
+        prefix = block[position:open_index]
+        output.append(prefix[: _last_css_statement_boundary(prefix)])
+        close_index = _matching_css_brace(block, open_index)
+        if close_index is None:
+            break
+        nested_rule = _after_last_css_statement(prefix)
+        if re.match(r"@layer(?:\s|$)", nested_rule, re.IGNORECASE) and _depth < 4:
+            output.append(";")
+            output.append(
+                _top_level_css_declarations(block[open_index + 1 : close_index], _depth + 1)
+            )
+            output.append(";")
+        position = close_index + 1
+    return "".join(output)
+
+
+def _iter_css_rules(css: str, _depth: int = 0) -> Iterator[tuple[int, str, str]]:
+    """Yield rules in linear scans, skipping conditional but not layered at-rules."""
+    if _depth == 0:
+        css = _strip_css_comments(css)
+    position = 0
+    index = 0
+    while position < len(css):
+        open_index = _find_css_open_brace(css, position)
+        if open_index < 0:
+            return
+        selector = _after_last_css_statement(css[position:open_index])
+        close_index = _matching_css_brace(css, open_index)
+        if close_index is None:
+            return
+        if selector.startswith("@"):
+            if re.match(r"@layer(?:\s|$)", selector, re.IGNORECASE) and _depth < 4:
+                for _child_index, child_selector, child_block in _iter_css_rules(
+                    css[open_index + 1 : close_index], _depth + 1
+                ):
+                    yield index, child_selector, child_block
+                    index += 1
+            position = close_index + 1
+            continue
+        yield index, selector, css[open_index + 1 : close_index]
+        index += 1
+        position = close_index + 1
 
 
 def _rule_fonts(
@@ -862,31 +1181,30 @@ def _rule_fonts(
     body_family_entries: list[tuple[int, int, list[str]]] = []
     heading_families: list[str] = []
     body_size_entries: list[tuple[int, int, int, int]] = []
-    for index, match in enumerate(re.finditer(r"([^{}@]+)\{([^{}]*)\}", css)):
-        selector, block = match.group(1).strip(), match.group(2)
+    for index, selector, block in _iter_css_rules(css):
         body_rank: int | None = None
-        for part in selector.split(","):
-            part = part.strip().lower()
-            if any(
-                re.search(rf"(?:^|\s){re.escape(name)}(?:\s|$|[:.#\[])", part)
-                for name in ("h1", "h2")
-            ) or re.search(r"(?:^|[\s>+~])(?:nav|footer|header)(?=$|[\s>+~:.#\[])", part):
+        parts = [part.strip().lower() for part in _split_css_selector_list(selector)]
+        is_heading = any(_selector_in_context(part, ("h1", "h2")) for part in parts)
+        for part in parts:
+            if _selector_in_context(part, ("h1", "h2", "nav", "footer", "header")):
                 continue
+            compounds, _combinators = _selector_sequence(part)
+            terminal = compounds[-1] if compounds else part
             part_rank: int | None
             if ".framer-text" in part:
                 part_rank = 0
-            elif re.search(r"(?:^|\s)p(?:\s|$|[:.#\[])", part):
+            elif re.fullmatch(r"p(?:[.:#\[][^\s>+~]+)*", terminal):
                 part_rank = 1
-            elif re.fullmatch(r"body(?:[.:#\[][^\s]+)*", part):
+            elif re.fullmatch(r"body(?:[.:#\[][^\s>+~]+)*", terminal):
                 part_rank = 2
             else:
                 part_rank = None
             if part_rank is not None:
                 body_rank = part_rank if body_rank is None else min(body_rank, part_rank)
-        is_heading = _selector_is(selector, ("h1", "h2"))
+        declarations = _top_level_css_declarations(block)
         for declaration in re.finditer(
             r"(?<![A-Za-z0-9_-])(font-family|font-size|font)\s*:\s*([^;{}]+)",
-            block,
+            declarations,
             re.IGNORECASE,
         ):
             prop, value = declaration.group(1).lower(), declaration.group(2)
@@ -1024,25 +1342,50 @@ def _inline_heading_font_families(html: str, props: Mapping[str, str]) -> list[s
 
 
 def _inline_paragraph_font_sizes(html: str, props: Mapping[str, str]) -> list[int]:
-    """Readable paragraph font sizes declared inline, in document order."""
+    """Effective readable paragraph font sizes declared inline, in document order."""
     sizes: list[int] = []
     declaration_re = re.compile(
-        r"(?:--framer-font-size|--font-body-size|(?<![A-Za-z0-9_-])font-size)\s*:\s*([^;]+)",
+        r"(--framer-font-size|--font-body-size|(?<![A-Za-z0-9_-])font-size|"
+        r"(?<![A-Za-z0-9_-])font)\s*:\s*([^;]+)",
         re.IGNORECASE,
     )
-    shorthand_re = re.compile(r"(?<![A-Za-z0-9_-])font\s*:\s*([^;]+)", re.IGNORECASE)
     for match in re.finditer(r"<p\b[^>]*>", html, re.IGNORECASE | re.DOTALL):
         style = _attr(match.group(0), "style")
         if not style:
             continue
+        direct_seen = False
+        direct_important = False
+        direct_size: int | None = None
+        custom_size: int | None = None
         for declaration in declaration_re.finditer(style):
-            number = _font_size_number(declaration.group(1), props)
-            if number is not None and 14 <= number <= 22:
-                sizes.append(number)
-        for declaration in shorthand_re.finditer(style):
-            _families, size, readable = _font_shorthand(declaration.group(1), props)
-            if size is not None and readable:
-                sizes.append(size)
+            prop, value = declaration.group(1).lower(), declaration.group(2)
+            if prop in ("--framer-font-size", "--font-body-size"):
+                number = _font_size_number(value, props)
+                if number is not None and 14 <= number <= 22:
+                    custom_size = number
+                continue
+            important = re.search(r"!important\s*$", value, re.IGNORECASE) is not None
+            if prop == "font-size":
+                number = _font_size_number(value, props)
+            else:
+                _families, size, readable = _font_shorthand(value, props)
+                if size is None:
+                    number = None
+                elif readable:
+                    number = size
+                else:
+                    number = 0  # valid but unreadable shorthand still overrides prior sizes
+            if number is None:
+                continue
+            if not direct_seen or important or not direct_important:
+                direct_seen = True
+                direct_important = important
+                direct_size = number if number is not None and 14 <= number <= 22 else None
+        if direct_seen:
+            if direct_size is not None:
+                sizes.append(direct_size)
+        elif custom_size is not None:
+            sizes.append(custom_size)
     return sizes
 
 

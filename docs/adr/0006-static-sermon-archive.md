@@ -360,8 +360,14 @@ are ranked by frequency across ordinary body/paragraph declarations and inline
 paragraph styles; clamped out-of-range reset/display sizes never outrank a
 frequent readable size. Header, navigation, and footer chrome selectors are not
 body-text evidence, and WOFF2 matching follows CSS's case-insensitive font-family
-semantics. The archive falls back to curated high-quality system stacks whenever
-discovery is incomplete:
+semantics. Unconditional cascade layers are flattened for extraction. Within a
+style rule, direct declarations in nested unconditional layers are evidence for
+that rule, while nested style rules and conditional at-rule bodies are ignored
+rather than guessing which selector, viewport, or feature context applies.
+Discovery is deliberately not a full CSS cascade engine: frequency and
+readable-text evidence decide ties rather than exact specificity, layer-order,
+or inheritance semantics. The archive falls back to curated high-quality system
+stacks whenever discovery is incomplete:
 
 - **System serif:** a traditional reading-oriented stack;
 - **System sans:** a clean modern stack;

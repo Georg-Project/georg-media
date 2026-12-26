@@ -5,6 +5,7 @@ and the rebuild-time persist-and-fallback integration. No test touches the netwo
 every fetch and every LLM completion is injected."""
 
 import struct
+import time
 import zlib
 from pathlib import Path
 
@@ -711,6 +712,16 @@ def test_css_variable_expansion_is_bounded() -> None:
     assert "#f3ecdf" not in _resolve_css_vars("var(--x11)", props)
 
 
+def test_malformed_large_css_does_not_stall_typography_scan() -> None:
+    css = ("font-family:'unterminated';" * 20_000).encode()
+    html = b"<style>" + css + b"</style>"
+    started = time.perf_counter()
+    candidates = extract_brand_candidates(html)
+    elapsed = time.perf_counter() - started
+    assert candidates.body_font_families == ()
+    assert elapsed < 1.0
+
+
 def test_font_face_matching_uses_css_case_insensitive_family_semantics() -> None:
     html = b"""<style>
     @font-face{font-family:'body serif';src:url('/body.woff2') format('woff2')}
@@ -729,6 +740,171 @@ def test_navigation_and_footer_sizes_do_not_outrank_paragraph_sizes() -> None:
     body footer{font-size:14px}
     body nav p{font-size:14px}
     p{font-size:17px}
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_sizes_px == (17,)
+
+
+def test_inline_font_size_order_determines_effective_paragraph_size() -> None:
+    html = b"""
+    <p style="font:400 14px/1.5 serif;font-size:18px">Overridden upward</p>
+    <p style="font-size:18px;font:400 16px/1.5 serif">Overridden downward</p>
+    """
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_sizes_px == (18, 16)
+
+
+def test_at_rule_statements_do_not_hide_body_typography() -> None:
+    html = b"""<style>
+    @charset "utf-8";
+    @import url('/reset.css');
+    body{font-family:'Body Serif';font-size:16px}
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_families == ("Body Serif",)
+    assert candidates.body_font_sizes_px == (16,)
+
+
+def test_css_comments_do_not_hide_body_typography() -> None:
+    html = b"""<style>
+    /* reset { braces and layout */ body{font-family:'Body Serif';font-size:16px}
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_families == ("Body Serif",)
+    assert candidates.body_font_sizes_px == (16,)
+
+
+def test_out_of_range_inline_shorthand_suppresses_overridden_size() -> None:
+    html = b"""
+    <p style="font-size:18px;font:400 12px/1.5 serif">Tiny reset text</p>
+    """
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_sizes_px == ()
+
+
+def test_inline_important_font_size_wins_cascade_order() -> None:
+    html = b"""
+    <p style="font-size:18px !important;font:400 16px/1.5 serif">Important size</p>
+    <p style="font:400 16px/1.5 serif !important;font-size:18px">Important shorthand</p>
+    """
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_sizes_px == (18, 16)
+
+
+def test_quoted_css_punctuation_does_not_hide_later_typography() -> None:
+    html = b"""<style>
+    @media screen{.x{content:"}"}}
+    p[data-note=";"]{font-size:17px}
+    body{font-family:'Body Serif'}
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_families == ("Body Serif",)
+    assert candidates.body_font_sizes_px == (17,)
+
+
+def test_layered_body_typography_is_discovered() -> None:
+    html = b"""<style>
+    @layer base {
+      body{font-family:'Layer Serif';font-size:16px}
+    }
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_families == ("Layer Serif",)
+    assert candidates.body_font_sizes_px == (16,)
+
+
+def test_paragraph_after_heading_inside_header_is_chrome() -> None:
+    html = b"""<style>
+    header h1 + p{font-size:14px}
+    p{font-size:17px}
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_sizes_px == (17,)
+
+
+def test_quoted_comma_in_attribute_selector_does_not_split_rule() -> None:
+    html = b"""<style>
+    p[data-note="a,b"]{font-size:17px}
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_sizes_px == (17,)
+
+
+def test_nested_media_declarations_are_not_body_evidence() -> None:
+    html = b"""<style>
+    body{font-size:16px;@media (max-width: 600px){font-size:12px}}
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_sizes_px == (16,)
+
+
+def test_nested_layer_declarations_supply_body_typography() -> None:
+    html = b"""<style>
+    body{
+      color:#222;
+      @layer base {
+        font-family:'Nested Layer Serif';
+        font-size:17px;
+      }
+    }
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_families == ("Nested Layer Serif",)
+    assert candidates.body_font_sizes_px == (17,)
+
+
+def test_nested_style_rule_in_layer_is_not_body_evidence() -> None:
+    html = b"""<style>
+    body{
+      font-size:16px;
+      @layer base {
+        p{font-size:12px}
+      }
+    }
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_sizes_px == (16,)
+
+
+def test_escaped_apostrophe_in_selector_does_not_hide_rule() -> None:
+    html = b"""<style>
+    p[data-note=it\\'s]{font-size:17px}
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_sizes_px == (17,)
+
+
+def test_escaped_child_selector_after_header_is_chrome() -> None:
+    html = b"""<style>
+    header \\p{font-size:14px}
+    p{font-size:17px}
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_sizes_px == (17,)
+
+
+def test_attribute_compound_after_header_preserves_descendant_context() -> None:
+    html = b"""<style>
+    header [data-x] p{font-size:14px}
+    p{font-size:17px}
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_sizes_px == (17,)
+
+
+def test_qualified_body_selector_supplies_typography() -> None:
+    html = b"""<style>
+    html > body{font-family:'Body Serif';font-size:18px}
+    </style>"""
+    candidates = extract_brand_candidates(html)
+    assert candidates.body_font_families == ("Body Serif",)
+    assert candidates.body_font_sizes_px == (18,)
+
+
+def test_paragraph_after_header_still_supplies_typography() -> None:
+    html = b"""<style>
+    article > header + p{font-size:17px}
+    header p{font-size:14px}
     </style>"""
     candidates = extract_brand_candidates(html)
     assert candidates.body_font_sizes_px == (17,)
