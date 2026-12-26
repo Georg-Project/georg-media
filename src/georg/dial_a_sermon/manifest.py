@@ -151,10 +151,26 @@ def _spoken_date(iso_date: str, today: date | None = None) -> str:
     return f"{month} {parsed.day}, {parsed.year}"
 
 
+def title_mentions_date(title: str, iso_date: str, spoken_date: str) -> bool:
+    folded = title.casefold()
+    if spoken_date.casefold() in folded or iso_date.casefold() in folded:
+        return True
+    try:
+        parsed = date.fromisoformat(iso_date)
+    except ValueError:
+        return False
+    variants = {
+        f"{parsed.month}/{parsed.day}",
+        f"{parsed.month}/{parsed.day}/{parsed.year}",
+        f"{parsed.month:02}/{parsed.day:02}/{parsed.year}",
+    }
+    return any(variant.casefold() in folded for variant in variants)
+
+
 def spoken_label(item: ManifestItem, today: date | None = None) -> str:
     spoken_date = _spoken_date(item.date, today)
     if item.title:
-        if spoken_date.casefold() in item.title.casefold():
+        if title_mentions_date(item.title, item.date, spoken_date):
             return item.title
         return f"{item.title}, from {spoken_date}"
     if item.occasion:

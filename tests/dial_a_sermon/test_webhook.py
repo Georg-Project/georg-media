@@ -169,3 +169,13 @@ def test_browse_numeric_older_newer_and_menu_keys() -> None:
 
     third = xml("twilio", {"route": "browse", "page": "1", "Digits": "3"})
     assert "press 1 for the sermon" in text(third)
+
+
+def test_unavailable_track_choice_does_not_play_the_other_track() -> None:
+    root = xml("twilio", {"route": "item", "idx": "4", "Digits": "2"})
+    assert "That choice is not available" in text(root)
+    assert root.find("Gather/Play") is None
+
+    post = xml("twilio", {"route": "post", "idx": "4", "kind": "sermon", "Digits": "2"})
+    assert "That choice is not available" in text(post)
+    assert post.find("Gather/Play") is None

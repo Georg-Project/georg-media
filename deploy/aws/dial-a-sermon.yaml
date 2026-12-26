@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 AWSTemplateFormatVersion: "2010-09-09"
 Description: >-
   Optional stateless Dial-a-Sermon webhook: a zero-dependency Python 3.12 Lambda

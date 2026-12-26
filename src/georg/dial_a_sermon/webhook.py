@@ -264,9 +264,14 @@ def handle_dtmf(
     if route == "item":
         if key == "0":
             return menu_response(renderer, base_url, manifest)
-        if key == "1":
-            return playback(renderer, base_url, manifest, index, "sermon")
-        if key == "2":
+        if key == "1" and 0 <= index < len(manifest.items):
+            if item_url(manifest.items[index], "sermon"):
+                return playback(renderer, base_url, manifest, index, "sermon")
+        elif (
+            key == "2"
+            and 0 <= index < len(manifest.items)
+            and item_url(manifest.items[index], "service")
+        ):
             return playback(renderer, base_url, manifest, index, "service")
         return invalid_choice(renderer, base_url, "item", idx=index)
     if route == "playkey":
@@ -278,9 +283,10 @@ def handle_dtmf(
             return menu_response(renderer, base_url, manifest)
         if key == "1":
             return playback(renderer, base_url, manifest, index, kind)
-        if key == "2":
+        if key == "2" and 0 <= index < len(manifest.items):
             other = "service" if kind == "sermon" else "sermon"
-            return playback(renderer, base_url, manifest, index, other)
+            if item_url(manifest.items[index], other):
+                return playback(renderer, base_url, manifest, index, other)
         return invalid_choice(renderer, base_url, "post", idx=index, kind=kind)
     return invalid_choice(renderer, base_url, "menu")
 

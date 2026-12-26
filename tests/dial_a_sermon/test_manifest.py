@@ -120,3 +120,12 @@ def test_spoken_label_includes_year_for_other_years_and_avoids_date_repeat() -> 
     assert spoken_label(item, today=date(2027, 1, 1)) == "Christmas Eve, from December 24, 2026"
     object.__setattr__(item, "title", "Christmas Eve December 24, 2026")
     assert spoken_label(item, today=date(2027, 1, 1)) == "Christmas Eve December 24, 2026"
+
+
+def test_spoken_label_avoids_numeric_date_repeat() -> None:
+    manifest = parse_manifest(
+        json.dumps(manifest_payload()).encode(), f"{ORIGIN}/phone/manifest.json"
+    )
+    item = manifest.items[0]
+    object.__setattr__(item, "title", "Christmas Eve 12/24")
+    assert spoken_label(item, today=date(2026, 12, 26)) == "Christmas Eve 12/24"
