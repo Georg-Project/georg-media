@@ -306,3 +306,31 @@ def test_changing_marq_client_clears_prior_grant(env: Any) -> None:
     assert settings.client_id == "client-2"
     assert settings.client_secret == "secret-1"
     assert not settings.authorized
+
+
+def test_blank_form_does_not_erase_unreadable_marq_settings(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, engine, _calls = env
+    _login(client)
+    _save(client)
+    with session_factory(engine)() as session:
+        before = MarqRepository(session).row().value
+    monkeypatch.setenv(SECRETS_KEY_ENV, generate_key())
+
+    token = _csrf(client)
+    response = client.post(
+        "/admin/marq/settings",
+        data={
+            "csrf_token": token,
+            "client_id": "",
+            "client_secret": "",
+            "token_mode": "account",
+            "folder_id": "",
+            "dpi": "150",
+        },
+    )
+    assert response.status_code == 400
+    assert "enter both the client ID and client secret" in response.text
+    with session_factory(engine)() as session:
+        assert MarqRepository(session).row().value == before

@@ -113,10 +113,17 @@ def register_marq_routes(
                 repo = MarqRepository(session)
                 try:
                     current = repo.load()
+                    unreadable = False
                 except ConfigError:
                     # A replaced encryption key must not make the encrypted row a trap door:
                     # fresh credentials can replace it even though old values are unreadable.
                     current = MarqSettings()
+                    unreadable = True
+                if unreadable and not (_clean(client_id) and _clean(client_secret)):
+                    raise ConfigError(
+                        "The saved Marq settings cannot be read; enter both the client ID "
+                        "and client secret to replace them."
+                    )
                 if token_mode not in ("account", "user"):
                     raise ConfigError("Choose the Marq account or user token type.")
                 if dpi not in MARQ_DPIS:
