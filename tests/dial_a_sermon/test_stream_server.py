@@ -5,8 +5,11 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import http.server
 import json
 import os
+import threading
+import urllib.error
 import urllib.parse
 from typing import Any
 
@@ -20,6 +23,7 @@ from georg.dial_a_sermon.stream_server import (
     TenantConfig,
     WebSocket,
     build_stream_url,
+    fetch_range,
     load_tenants,
     sign_stream_token,
     verify_stream_token,
@@ -155,6 +159,40 @@ def test_multi_tenant_json_and_single_tenant_env_loading(tmp_path: Any) -> None:
         }
     )
     assert single[""].provider == "plivo"
+
+
+def test_fetch_range_rejects_redirect_without_following_it() -> None:
+    followed: list[str] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            followed.append(self.path)
+            if self.path == "/redirect":
+                self.send_response(302)
+                self.send_header("Location", "/secret")
+                self.end_headers()
+                return
+            self.send_response(206)
+            self.send_header("Content-Range", "bytes 0-9/640")
+            self.end_headers()
+            self.wfile.write(b"0123456789")
+
+        def log_message(self, format: str, *args: object) -> None:
+            return None
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}/redirect"
+        with pytest.raises(urllib.error.HTTPError) as caught:
+            fetch_range(url, 0, 640)
+        assert caught.value.code == 302
+        assert followed == ["/redirect"]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
 
 
 def test_signed_stream_token_verification_and_expiry() -> None:

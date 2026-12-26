@@ -197,6 +197,16 @@ def build_stream_url(
     )
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(
+        self, req: object, fp: object, code: int, msg: str, headers: object, newurl: str
+    ) -> None:
+        return None
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def fetch_range(url: str, offset: int, length: int) -> bytes:
     request = urllib.request.Request(
         url,
@@ -206,7 +216,7 @@ def fetch_range(url: str, offset: int, length: int) -> bytes:
         },
     )
     try:
-        response_context = urllib.request.urlopen(request, timeout=4)
+        response_context = _NO_REDIRECT_OPENER.open(request, timeout=4)
     except urllib.error.HTTPError as error:
         if error.code == 416:
             return b""
