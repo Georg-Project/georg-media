@@ -675,6 +675,23 @@ def test_publish_waits_for_missing_renditions(config: GeorgConfig, engine: Engin
     assert err.value.retryable
 
 
+def test_publish_allows_optional_renditions_to_be_missing(
+    config: GeorgConfig, engine: Engine
+) -> None:
+    config = config.model_copy(
+        update={"review": config.review.model_copy(update={"require_approval": False})}
+    )
+    sermon_id, _ = processed(config, engine)
+    output = FakeOutput("archive", {"sermon", "nope"})
+    output.required_renditions = frozenset({"sermon"})
+
+    assert publish_sermon(config, session_factory(engine), sermon_id, outputs=[output]) == {
+        "archive": "published"
+    }
+    assert "nope" not in output.requests[0].files
+    assert "sermon" in output.requests[0].files
+
+
 def test_publish_builds_outputs_in_instance_timezone(
     config: GeorgConfig, engine: Engine, monkeypatch: pytest.MonkeyPatch
 ) -> None:

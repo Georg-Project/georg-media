@@ -242,6 +242,7 @@ class StaticArchiveOutput:
                 )
         self.name = config.name
         self.renditions = frozenset(published_renditions)
+        self.required_renditions = frozenset({opts.rendition})
         self.wants_transcript = config.transcript
         self._clock = clock
         self._http_get = http_get or _urllib_get

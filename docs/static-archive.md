@@ -129,7 +129,9 @@ rendition is set, no `phone/` object is written and existing archives are unchan
 Each manifest item is newest-first and contains the service date, nullable title,
 occasion, preacher, and the available sermon/service audio URLs and durations in
 seconds. A sermon without a phone-specific sermon rendition falls back to its main
-published sermon audio so legacy-imported sermons remain callable. `phone_limit = 0`
+published sermon audio so legacy-imported sermons remain callable; a missing optional
+phone rendition also does not block publication of the principal sermon rendition.
+`phone_limit = 0`
 includes every item with at least one audio URL; a positive limit keeps only the
 newest that many items. `phone_greeting_url` may point at an HTTPS-hosted custom
 greeting MP3 and is otherwise `null`. The manifest's `generated_at` is derived from

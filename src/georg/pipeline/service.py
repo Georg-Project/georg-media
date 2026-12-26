@@ -745,7 +745,8 @@ def publish_sermon(
     errors: list[ModuleError] = []
     actor_detail = {"approver": approver} if approver else {}
     for target in targets:
-        missing = target.renditions - content.files.keys()
+        required_renditions = getattr(target, "required_renditions", target.renditions)
+        missing = required_renditions - content.files.keys()
         if missing:
             errors.append(
                 ModuleError(f"{target.name}: not rendered yet: {sorted(missing)}", retryable=True)
