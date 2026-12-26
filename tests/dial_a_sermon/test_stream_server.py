@@ -1,0 +1,557 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Offline tests for the multi-tenant PCM WebSocket stream server."""
+
+import asyncio
+import base64
+import hashlib
+import hmac
+import json
+import os
+import urllib.parse
+from typing import Any
+
+import pytest
+
+from georg.dial_a_sermon.pcm import PCM_FETCH_BYTES, PCM_FRAME_BYTES
+from georg.dial_a_sermon.stream_server import (
+    DialStreamApplication,
+    PlaybackSession,
+    StreamServerConfig,
+    TenantConfig,
+    WebSocket,
+    build_stream_url,
+    load_tenants,
+    sign_stream_token,
+    verify_stream_token,
+)
+
+TOKEN = "test-auth-token"
+ORIGIN = "https://archive.example.org"
+
+
+def manifest_bytes(*, service_pcm: bool = False) -> bytes:
+    item: dict[str, object] = {
+        "id": "item-1",
+        "date": "2026-12-24",
+        "title": "Christmas Eve",
+        "sermon_audio_url": f"{ORIGIN}/sermon.mp3",
+        "sermon_pcm_url": f"{ORIGIN}/sermon.pcm",
+        "service_audio_url": f"{ORIGIN}/service.mp3",
+    }
+    if service_pcm:
+        item["service_pcm_url"] = f"{ORIGIN}/service.pcm"
+    return json.dumps({"schema": 1, "church_name": "Example Church", "items": [item]}).encode()
+
+
+def twilio_signature(url: str, params: dict[str, str], token: str = TOKEN) -> str:
+    signing = url + "".join(key + params[key] for key in sorted(params))
+    digest = hmac.new(token.encode(), signing.encode(), hashlib.sha1).digest()
+    return base64.b64encode(digest).decode()
+
+
+def tenant(slug: str = "chapel", provider: str = "twilio") -> TenantConfig:
+    return TenantConfig(
+        slug=slug,
+        manifest_url=f"{ORIGIN}/phone/manifest.json",
+        provider=provider,  # type: ignore[arg-type]
+        auth_token=TOKEN,
+    )
+
+
+def app_for(
+    pcm: bytes = bytes(PCM_FRAME_BYTES * 3),
+    *,
+    tenant_slug: str = "chapel",
+    provider: str = "twilio",
+    frame_interval: float = 0,
+    service_pcm: bool = True,
+) -> tuple[DialStreamApplication, list[tuple[int, int]]]:
+    ranges: list[tuple[int, int]] = []
+
+    def range_fetcher(url: str, offset: int, length: int) -> bytes:
+        assert url == f"{ORIGIN}/sermon.pcm"
+        ranges.append((offset, length))
+        return pcm[offset : offset + length]
+
+    config = StreamServerConfig(
+        tenants={tenant_slug: tenant(tenant_slug, provider)},
+        stream_public_base_url="wss://stream.example.org",
+    )
+    return (
+        DialStreamApplication(
+            config,
+            manifest_fetcher=lambda url: manifest_bytes(service_pcm=service_pcm),
+            range_fetcher=range_fetcher,
+            frame_interval=frame_interval,
+        ),
+        ranges,
+    )
+
+
+async def with_server(
+    app: DialStreamApplication,
+    operation: Any,
+) -> Any:
+    server = await asyncio.start_server(app.handle_client, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        return await operation(port)
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+async def raw_http(port: int, request: bytes) -> bytes:
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    writer.write(request)
+    await writer.drain()
+    response = await reader.read()
+    writer.close()
+    await writer.wait_closed()
+    return response
+
+
+def test_multi_tenant_json_and_single_tenant_env_loading(tmp_path: Any) -> None:
+    tenants = load_tenants(
+        {
+            "TENANTS_JSON": json.dumps(
+                {
+                    "alpha": {
+                        "manifest_url": "https://alpha.example.org/phone/manifest.json",
+                        "provider": "twilio",
+                        "auth_token": "alpha-token",
+                    },
+                    "beta": {
+                        "manifest_url": "https://beta.example.org/phone/manifest.json",
+                        "provider": "plivo",
+                        "auth_token": "beta-token",
+                    },
+                }
+            )
+        }
+    )
+    assert sorted(tenants) == ["alpha", "beta"]
+    assert tenants["beta"].provider == "plivo"
+
+    path = tmp_path / "tenants.json"
+    path.write_text(
+        json.dumps(
+            {
+                "gamma": {
+                    "manifest_url": "https://gamma.example.org/phone/manifest.json",
+                    "provider": "twilio",
+                    "auth_token": "gamma-token",
+                }
+            }
+        )
+    )
+    assert load_tenants({"TENANTS_FILE": str(path)})["gamma"].auth_token == "gamma-token"
+
+    single = load_tenants(
+        {
+            "MANIFEST_URL": "https://one.example.org/phone/manifest.json",
+            "PROVIDER": "plivo",
+            "AUTH_TOKEN": "one-token",
+        }
+    )
+    assert single[""].provider == "plivo"
+
+
+def test_signed_stream_token_verification_and_expiry() -> None:
+    expires = 2_000_000_000
+    token = sign_stream_token(TOKEN, "twilio", "chapel", "item-1", "sermon", expires)
+    assert verify_stream_token(TOKEN, "twilio", "chapel", "item-1", "sermon", expires, token, now=1)
+    assert not verify_stream_token(
+        TOKEN, "twilio", "chapel", "item-1", "sermon", expires, token, now=expires
+    )
+    assert not verify_stream_token(
+        TOKEN, "twilio", "other", "item-1", "sermon", expires, token, now=1
+    )
+    assert not verify_stream_token(
+        TOKEN, "twilio", "chapel", "item-1", "sermon", expires, token[:-1] + "x", now=1
+    )
+
+
+def test_build_stream_url_signs_multitenant_path() -> None:
+    url = build_stream_url(
+        "wss://stream.example.org/base",
+        "twilio",
+        tenant(),
+        "item/1",
+        "sermon",
+        now=100,
+    )
+    split = urllib.parse.urlsplit(url)
+    assert split.scheme == "wss"
+    assert split.path.startswith("/ws/chapel/twilio/item%2F1/sermon")
+    query = dict(urllib.parse.parse_qsl(split.query))
+    assert int(query["expires"]) == 100 + 15 * 60
+    assert verify_stream_token(
+        TOKEN,
+        "twilio",
+        "chapel",
+        "item/1",
+        "sermon",
+        int(query["expires"]),
+        query["token"],
+        now=101,
+    )
+
+
+def test_healthz_and_signed_multitenant_twilio_webhook() -> None:
+    app, _ranges = app_for()
+
+    async def scenario(port: int) -> None:
+        assert b"200 OK" in await raw_http(port, b"GET /healthz HTTP/1.1\r\nHost: x\r\n\r\n")
+        params = {"Digits": "1"}
+        body = urllib.parse.urlencode(params).encode()
+        url = "https://phone.example.org/chapel/twilio"
+        signature = twilio_signature(url, params)
+        request = (
+            b"POST /chapel/twilio HTTP/1.1\r\n"
+            b"Host: phone.example.org\r\n"
+            b"X-Forwarded-Proto: https\r\n"
+            b"X-Twilio-Signature: " + signature.encode() + b"\r\n"
+            b"Content-Type: application/x-www-form-urlencoded\r\n"
+            + f"Content-Length: {len(body)}\r\n\r\n".encode()
+            + body
+        )
+        response = await raw_http(port, request)
+        assert b"200 OK" in response
+        assert b'<Connect><Stream url="wss://stream.example.org/ws/chapel/twilio/' in response
+        assert b"<Gather" not in response
+
+        bad = request.replace(signature.encode(), b"invalid")
+        assert b"403 Forbidden" in await raw_http(port, bad)
+
+    asyncio.run(with_server(app, scenario))
+
+
+def test_webhook_falls_back_to_play_when_pcm_url_is_absent() -> None:
+    app, _ranges = app_for(service_pcm=False)
+
+    async def scenario(port: int) -> None:
+        params = {"Digits": "2"}
+        body = urllib.parse.urlencode(params).encode()
+        url = "https://phone.example.org/chapel/twilio"
+        signature = twilio_signature(url, params)
+        request = (
+            b"POST /chapel/twilio HTTP/1.1\r\n"
+            b"Host: phone.example.org\r\n"
+            b"X-Forwarded-Proto: https\r\n"
+            b"X-Twilio-Signature: "
+            + signature.encode()
+            + b"\r\n"
+            + f"Content-Length: {len(body)}\r\n\r\n".encode()
+            + body
+        )
+        response = await raw_http(port, request)
+        assert b"200 OK" in response
+        assert b"<Play>https://archive.example.org/service.mp3</Play>" in response
+        assert b"<Connect>" not in response
+
+    asyncio.run(with_server(app, scenario))
+
+
+def test_manifest_fetcher_uses_service_pcm_when_present() -> None:
+    app, _ranges = app_for()
+    cache = app.caches["chapel"]
+    manifest = cache.get()
+    assert manifest is not None
+    assert manifest.items[0].service_pcm_url == f"{ORIGIN}/service.pcm"
+
+
+def masked_client_frame(payload: bytes, opcode: int = 1, *, finished: bool = True) -> bytes:
+    mask = b"\x01\x02\x03\x04"
+    length = len(payload)
+    first = (0x80 if finished else 0) | opcode
+    if length < 126:
+        header = bytes((first, 0x80 | length))
+    else:
+        header = bytes((first, 0x80 | 126)) + length.to_bytes(2, "big")
+    return header + mask + bytes(value ^ mask[index % 4] for index, value in enumerate(payload))
+
+
+async def read_server_frame(reader: asyncio.StreamReader) -> tuple[int, bytes]:
+    first_two = await reader.readexactly(2)
+    first, second = first_two
+    opcode = first & 0x0F
+    length = second & 0x7F
+    if length == 126:
+        length = int.from_bytes(await reader.readexactly(2), "big")
+    elif length == 127:
+        length = int.from_bytes(await reader.readexactly(8), "big")
+    payload = await reader.readexactly(length) if length else b""
+    return opcode, payload
+
+
+def websocket_path(expires: int = 2_000_000_000) -> str:
+    token = sign_stream_token(TOKEN, "twilio", "chapel", "item-1", "sermon", expires)
+    query = urllib.parse.urlencode({"expires": str(expires), "token": token})
+    return f"/ws/chapel/twilio/item-1/sermon?{query}"
+
+
+def test_websocket_answers_ping_with_pong() -> None:
+    app, _ranges = app_for()
+
+    async def scenario(port: int) -> None:
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        key = base64.b64encode(b"0123456789abcdef").decode()
+        writer.write(
+            (
+                f"GET {websocket_path()} HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\n"
+                f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n"
+                "Sec-WebSocket-Version: 13\r\n\r\n"
+            ).encode()
+        )
+        response = await reader.readuntil(b"\r\n\r\n")
+        assert response.startswith(b"HTTP/1.1 101 ")
+        writer.write(masked_client_frame(b"ping", opcode=9))
+        await writer.drain()
+        opcode, payload = await read_server_frame(reader)
+        assert (opcode, payload) == (10, b"ping")
+        writer.close()
+        await writer.wait_closed()
+
+    asyncio.run(with_server(app, scenario))
+
+
+def test_invalid_or_expired_websocket_upgrade_is_forbidden() -> None:
+    app, _ranges = app_for()
+
+    async def scenario(port: int) -> None:
+        expired = websocket_path(expires=1)
+        request = (
+            f"GET {expired} HTTP/1.1\r\n"
+            "Host: stream.example.org\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+            "Sec-WebSocket-Version: 13\r\n\r\n"
+        ).encode()
+        assert b"403 Forbidden" in await raw_http(port, request)
+
+    asyncio.run(with_server(app, scenario))
+
+
+def test_twilio_websocket_streams_progressive_mulaw_ranges() -> None:
+    pcm = bytes(index % 256 for index in range(PCM_FRAME_BYTES * 4))
+    app, ranges = app_for(pcm)
+
+    async def scenario(port: int) -> None:
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        key = base64.b64encode(os.urandom(16)).decode()
+        path = websocket_path()
+        writer.write(
+            (
+                f"GET {path} HTTP/1.1\r\n"
+                "Host: stream.example.org\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Key: {key}\r\n"
+                "Sec-WebSocket-Version: 13\r\n\r\n"
+            ).encode()
+        )
+        await writer.drain()
+        head = await reader.readuntil(b"\r\n\r\n")
+        assert b"101 Switching Protocols" in head
+        start = {"event": "start", "streamSid": "stream-1", "start": {"streamSid": "stream-1"}}
+        writer.write(masked_client_frame(json.dumps(start).encode()))
+        await writer.drain()
+
+        media_payloads = []
+        close_seen = False
+        for _ in range(10):
+            opcode, payload = await asyncio.wait_for(read_server_frame(reader), 2)
+            if opcode == 8:
+                close_seen = True
+                break
+            assert opcode == 1
+            message = json.loads(payload)
+            if message.get("event") == "media":
+                media_payloads.append(base64.b64decode(message["media"]["payload"]))
+            if len(media_payloads) == 4:
+                continue
+        assert close_seen
+        assert len(media_payloads) == 4
+        assert all(len(payload) == 160 for payload in media_payloads)
+        assert ranges[0] == (0, PCM_FETCH_BYTES)
+        writer.close()
+
+    asyncio.run(with_server(app, scenario))
+
+
+class MemoryWriter:
+    def __init__(self) -> None:
+        self.data = bytearray()
+        self.closed = False
+
+    def write(self, data: bytes) -> None:
+        self.data.extend(data)
+
+    async def drain(self) -> None:
+        return None
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_websocket_parser_unmasks_and_joins_fragmented_text() -> None:
+    async def scenario() -> None:
+        reader = asyncio.StreamReader()
+        writer = MemoryWriter()
+        first = masked_client_frame(b'{"event":"dtmf",', finished=False)
+        second = masked_client_frame(b'"digit":"4"}', opcode=0)
+        ping = masked_client_frame(b"ping", opcode=9)
+        reader.feed_data(first + second + ping)
+        reader.feed_eof()
+        websocket = WebSocket(reader, writer)  # type: ignore[arg-type]
+        assert await websocket.read_frame() == (1, b'{"event":"dtmf","digit":"4"}')
+        assert await websocket.read_frame() == (9, b"ping")
+
+    asyncio.run(scenario())
+
+
+def test_websocket_parser_rejects_unmasked_client_frame_with_protocol_close() -> None:
+    async def scenario() -> None:
+        reader = asyncio.StreamReader()
+        writer = MemoryWriter()
+        reader.feed_data(b"\x81\x02{}")
+        reader.feed_eof()
+        websocket = WebSocket(reader, writer)  # type: ignore[arg-type]
+        assert await websocket.read_frame() is None
+        assert writer.data.startswith(b"\x88\x02\x03\xea")
+        assert writer.closed
+
+    asyncio.run(scenario())
+
+
+class FakeWebSocket:
+    def __init__(self) -> None:
+        self.messages: list[dict[str, object]] = []
+        self.closed = False
+
+    async def send_json(self, payload: dict[str, object]) -> None:
+        self.messages.append(payload)
+
+    async def close(self, code: int = 1000) -> None:
+        self.closed = True
+
+
+def test_dtmf_tape_deck_offsets_pause_and_stop() -> None:
+    async def scenario() -> None:
+        fake = FakeWebSocket()
+        session = PlaybackSession(
+            fake,  # type: ignore[arg-type]
+            "twilio",
+            f"{ORIGIN}/sermon.pcm",
+            lambda url, offset, length: b"",
+        )
+        session.offset = 10_000_000
+        await session.handle_digit("4")
+        assert session.offset == 9_040_000
+        await session.handle_digit("6")
+        assert session.offset == 10_000_000
+        await session.handle_digit("1")
+        assert session.offset == 400_000
+        await session.handle_digit("3")
+        assert session.offset == 10_000_000
+        assert fake.messages[-1] == {"event": "clear", "streamSid": ""}
+        await session.handle_digit("5")
+        assert session.paused
+        await session.handle_digit("5")
+        assert not session.paused
+        await session.handle_digit("0")
+        assert session.stopped
+        assert fake.closed
+
+        session.offset = 100
+        await session.seek(-30)
+        assert session.offset == 0
+
+    asyncio.run(scenario())
+
+
+def test_plivo_frame_is_base64_640_byte_l16_and_clear_event() -> None:
+    async def scenario() -> None:
+        fake = FakeWebSocket()
+        session = PlaybackSession(
+            fake,  # type: ignore[arg-type]
+            "plivo",
+            f"{ORIGIN}/sermon.pcm",
+            lambda url, offset, length: b"",
+        )
+        frame = bytes(range(256)) + bytes(384)
+        assert len(frame) == PCM_FRAME_BYTES
+        await session.send_audio_frame(frame)
+        message = fake.messages[0]
+        assert message["event"] == "playAudio"
+        media = message["media"]
+        assert isinstance(media, dict)
+        assert media["contentType"] == "audio/x-l16"
+        assert media["sampleRate"] == 16000
+        assert base64.b64decode(str(media["payload"])) == frame
+        await session.clear_provider_buffer()
+        assert fake.messages[-1] == {"event": "clearAudio", "streamId": ""}
+
+    asyncio.run(scenario())
+
+
+def test_progressive_pump_uses_bounded_sequential_ranges_until_eof() -> None:
+    async def scenario() -> None:
+        pcm = bytes(PCM_FETCH_BYTES + PCM_FRAME_BYTES)
+        calls: list[tuple[int, int]] = []
+
+        def ranged(url: str, offset: int, length: int) -> bytes:
+            calls.append((offset, length))
+            return pcm[offset : offset + length]
+
+        fake = FakeWebSocket()
+        session = PlaybackSession(fake, "plivo", f"{ORIGIN}/sermon.pcm", ranged, frame_interval=0)  # type: ignore[arg-type]
+        await session.pump()
+        assert calls == [(0, PCM_FETCH_BYTES), (PCM_FETCH_BYTES, PCM_FETCH_BYTES)]
+        media_messages = [
+            message for message in fake.messages if message.get("event") == "playAudio"
+        ]
+        assert len(media_messages) == (PCM_FETCH_BYTES // PCM_FRAME_BYTES) + 1
+        assert fake.closed
+
+    asyncio.run(scenario())
+
+
+def test_multitenant_route_matching_and_slug_validation() -> None:
+    config = StreamServerConfig(
+        tenants={
+            "alpha": tenant("alpha", "twilio"),
+            "beta": tenant("beta", "plivo"),
+        },
+        stream_public_base_url="wss://stream.example.org",
+    )
+    app = DialStreamApplication(config, manifest_fetcher=lambda url: manifest_bytes())
+    routed = app.route_tenant("/alpha/twilio")
+    assert routed is not None and routed[0].slug == "alpha"
+    assert app.route_tenant("/alpha/plivo") is None
+    assert app.route_tenant("/missing/twilio") is None
+    assert app.route_tenant("/twilio") is None
+
+    with pytest.raises(ValueError, match="tenant slug"):
+        load_tenants(
+            {
+                "TENANTS_JSON": json.dumps(
+                    {
+                        "Bad Slug": {
+                            "manifest_url": "https://x.example.org/phone/manifest.json",
+                            "provider": "twilio",
+                            "auth_token": "token",
+                        }
+                    }
+                )
+            }
+        )
+
+
+def test_nested_and_direct_dtmf_message_shapes() -> None:
+    assert PlaybackSession._digit({"event": "dtmf", "dtmf": {"digit": "4"}}) == "4"
+    assert PlaybackSession._digit({"event": "dtmf", "digit": "6"}) == "6"
+    assert PlaybackSession._digit({"event": "digit", "Digits": "0"}) == "0"
+    assert PlaybackSession._digit({"event": "dtmf", "dtmf": {"digit": "12"}}) is None

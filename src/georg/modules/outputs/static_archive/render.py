@@ -728,6 +728,15 @@ def _phone_audio_entry(
     return first_url, duration, urls
 
 
+def _phone_pcm_url(options: StaticArchiveOptions, audio: object) -> str | None:
+    if not isinstance(audio, dict):
+        return None
+    pcm = audio.get("pcm")
+    if not isinstance(pcm, dict):
+        return None
+    return audio_src(options, pcm)
+
+
 def phone_manifest_json(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> bytes:
     """Deterministic Dial-a-Sermon manifest shared with the stateless phone webhook.
 
@@ -768,15 +777,15 @@ def phone_manifest_json(options: StaticArchiveOptions, states: list[dict[str, An
             sermon_url, sermon_duration, sermon_urls = _phone_audio_entry(
                 options, state.get("audio")
             )
-        service_url, service_duration, service_urls = _phone_audio_entry(
-            options, phone_audio.get("service")
-        )
+        service_audio = phone_audio.get("service")
+        service_url, service_duration, service_urls = _phone_audio_entry(options, service_audio)
         if service_url is None and not state.get("phone_service_only"):
             for legacy_service in service_only_audio.get(service_date_text, []):
                 service_url, service_duration, service_urls = _phone_audio_entry(
                     options, legacy_service
                 )
                 if service_url is not None:
+                    service_audio = legacy_service
                     break
         if sermon_url is None and service_url is None:
             continue
@@ -795,6 +804,13 @@ def phone_manifest_json(options: StaticArchiveOptions, states: list[dict[str, An
             "service_audio_urls": service_urls,
             "service_duration_s": service_duration if service_url else None,
         }
+        if options.phone_stream_pcm:
+            item["sermon_pcm_url"] = (
+                _phone_pcm_url(options, phone_audio.get("sermon")) if sermon_url else None
+            )
+            item["service_pcm_url"] = (
+                _phone_pcm_url(options, service_audio) if service_url else None
+            )
         rows.append((item, str(state.get("updated_at") or "")))
 
     rows.sort(

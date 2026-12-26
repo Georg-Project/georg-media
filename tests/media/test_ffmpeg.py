@@ -14,6 +14,7 @@ from georg.media import (
     encode_mp3,
     extract_audio,
     probe,
+    transcode_pcm_s16le_16k,
     verify_decode,
 )
 
@@ -67,3 +68,13 @@ def test_verify_rejects_wrong_duration_and_garbage(tmp_path: Path) -> None:
     junk.write_bytes(b"not audio" * 100)
     with pytest.raises(MediaError):
         verify_decode(junk)
+
+
+def test_transcode_pcm_s16le_16k_writes_raw_mono_pcm(tmp_path: Path) -> None:
+    source = tone_video(tmp_path / "tone.mp4", 1)
+    output = transcode_pcm_s16le_16k(source, tmp_path / "tone.pcm")
+    size = output.stat().st_size
+    assert size % 2 == 0
+    assert 30_000 <= size <= 34_000
+    assert output.read_bytes() != b"\x00" * size
+    assert not list(tmp_path.glob(".*partial*"))

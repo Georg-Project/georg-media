@@ -208,3 +208,18 @@ def test_malformed_plural_type_rejects_track_instead_of_using_fallback() -> None
     manifest = parse_manifest(json.dumps(payload).encode(), f"{ORIGIN}/phone/manifest.json")
     assert manifest.items[0].sermon_audio_urls == ()
     assert manifest.items[0].service_audio_urls == (f"{ORIGIN}/assets/media/service.mp3",)
+
+
+def test_optional_pcm_urls_are_parsed_and_origin_locked() -> None:
+    payload = manifest_payload()
+    payload["items"][0]["sermon_pcm_url"] = f"{ORIGIN}/sermon.pcm"
+    payload["items"][0]["service_pcm_url"] = f"{ORIGIN}/service.pcm"
+    manifest = parse_manifest(json.dumps(payload).encode(), f"{ORIGIN}/phone/manifest.json")
+    assert manifest.items[0].sermon_pcm_url == f"{ORIGIN}/sermon.pcm"
+    assert manifest.items[0].service_pcm_url == f"{ORIGIN}/service.pcm"
+
+    payload["items"][0]["sermon_pcm_url"] = "https://evil.example.org/sermon.pcm"
+    payload["items"][0]["service_pcm_url"] = "http://archive.example.org/service.pcm"
+    manifest = parse_manifest(json.dumps(payload).encode(), f"{ORIGIN}/phone/manifest.json")
+    assert manifest.items[0].sermon_pcm_url is None
+    assert manifest.items[0].service_pcm_url is None

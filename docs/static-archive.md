@@ -153,6 +153,18 @@ singular `sermon_audio_url` and `service_audio_url` are first-chunk URLs, while
 `sermon_audio_urls` and `service_audio_urls` are the ordered chunk URL lists (`[]`
 when the track is absent). The legacy service importer applies the same chunking.
 
+The advanced **Phone stream PCM** option is disabled by default. When enabled, each
+newly published phone rendition and each legacy imported service MP3 is also transcoded
+with FFmpeg to raw 16 kHz mono signed 16-bit little-endian PCM. PCM objects are immutable,
+content-addressed as `assets/media/<sha256>.pcm`, and served as `application/octet-stream`.
+The manifest then includes optional nullable `sermon_pcm_url` and `service_pcm_url` fields
+while retaining schema version 1; Lambda deployments and older consumers can ignore them.
+Enabling the option does not retroactively retranscode already-published states, because the
+archive's public state does not retain source bytes. Republish or re-import audio when PCM is
+needed for older items. The optional ECS streamer in
+[docs/dial-a-sermon.md](dial-a-sermon.md#optional-ecs-pcm-streaming-tier) uses these objects;
+leaving the option disabled produces no extra storage objects.
+
 Churches moving from an existing Dial-a-Sermon server can import full-service MP3s
 named exactly `YYYY-MM-DD.mp3`:
 

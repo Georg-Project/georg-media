@@ -85,6 +85,7 @@ BRANDING_FIELDS: frozenset[str] = frozenset(
         "year_grouping",
         "phone_sermon_rendition",
         "phone_service_rendition",
+        "phone_stream_pcm",
         "phone_limit",
         "phone_greeting_url",
     }
@@ -363,6 +364,7 @@ def register_module_routes(
             "rendition",
             "phone_sermon_rendition",
             "phone_service_rendition",
+            "phone_stream_pcm",
             "phone_limit",
             "phone_greeting_url",
             "background",

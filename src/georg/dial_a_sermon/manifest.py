@@ -27,6 +27,8 @@ class ManifestItem:
     sermon_duration_s: int | None
     service_audio_urls: tuple[str, ...]
     service_duration_s: int | None
+    sermon_pcm_url: str | None = None
+    service_pcm_url: str | None = None
 
     @property
     def sermon_audio_url(self) -> str | None:
@@ -133,6 +135,8 @@ def parse_manifest(data: bytes, manifest_url: str) -> PhoneManifest:
                 sermon_duration_s=_duration(obj.get("sermon_duration_s")),
                 service_audio_urls=service_urls,
                 service_duration_s=_duration(obj.get("service_duration_s")),
+                sermon_pcm_url=locked_url(obj.get("sermon_pcm_url"), expected_origin),
+                service_pcm_url=locked_url(obj.get("service_pcm_url"), expected_origin),
             )
         )
     return PhoneManifest(
