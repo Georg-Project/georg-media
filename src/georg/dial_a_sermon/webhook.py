@@ -103,6 +103,7 @@ def playback(
     manifest: PhoneManifest,
     index: int,
     kind: str,
+    chunk: int = 0,
 ) -> str:
     if index < 0 or index >= len(manifest.items):
         return invalid_choice(renderer, base_url, "menu")
@@ -110,16 +111,27 @@ def playback(
     urls = item_urls(item, kind)
     if not urls:
         return invalid_choice(renderer, base_url, "item", idx=index)
+    chunk = min(max(chunk, 0), len(urls) - 1)
     response = renderer.response()
-    renderer.say(response, f"Now playing the {kind_name(kind)}, {spoken_label(item)}.")
     gather = renderer.gather(
         response,
-        action_url(base_url, route="playkey", idx=index, kind=kind),
+        action_url(base_url, route="play_input", idx=index, kind=kind, chunk=chunk),
         timeout=1,
     )
-    for url in urls:
-        renderer.play(gather, url)
-    renderer.redirect(response, action_url(base_url, route="post", idx=index, kind=kind))
+    if chunk == 0:
+        renderer.say(
+            gather,
+            f"Now playing the {kind_name(kind)}, {spoken_label(item)}. "
+            "Press 4 to go back, 6 to skip forward, 5 to restart, or 0 for the main menu.",
+        )
+    renderer.play(gather, urls[chunk])
+    if chunk + 1 < len(urls):
+        renderer.redirect(
+            response,
+            action_url(base_url, route="play", idx=index, kind=kind, chunk=chunk + 1),
+        )
+    else:
+        renderer.redirect(response, action_url(base_url, route="post", idx=index, kind=kind))
     return renderer.render(response)
 
 
@@ -242,12 +254,19 @@ def handle_dtmf(
     params: dict[str, str],
 ) -> str | None:
     route = params.get("route", "menu")
-    key = digit(params)
-    if key is None:
-        return None
     index = _int_param(params, "idx")
     page = _int_param(params, "page")
     kind = params.get("kind", "sermon")
+    key = digit(params)
+    if key is None:
+        if route == "play_input" and 0 <= index < len(manifest.items):
+            urls = item_urls(manifest.items[index], kind)
+            if urls:
+                chunk = min(max(_int_param(params, "chunk"), 0), len(urls) - 1)
+                if chunk + 1 < len(urls):
+                    return playback(renderer, base_url, manifest, index, kind, chunk + 1)
+                return post_response(renderer, base_url, manifest, index, kind)
+        return None
     if route == "menu":
         if key == "1":
             found = latest_index(manifest.items, "sermon")
@@ -285,10 +304,22 @@ def handle_dtmf(
         ):
             return playback(renderer, base_url, manifest, index, "service")
         return invalid_choice(renderer, base_url, "item", idx=index)
-    if route == "playkey":
+    if route == "play_input":
         if key == "0":
             return menu_response(renderer, base_url, manifest)
-        return post_response(renderer, base_url, manifest, index, kind)
+        if not (0 <= index < len(manifest.items)):
+            return invalid_choice(renderer, base_url, "menu")
+        urls = item_urls(manifest.items[index], kind)
+        if not urls:
+            return invalid_choice(renderer, base_url, "item", idx=index)
+        chunk = min(max(_int_param(params, "chunk"), 0), len(urls) - 1)
+        if key == "4":
+            chunk = max(0, chunk - 1)
+        elif key == "6":
+            if chunk + 1 >= len(urls):
+                return post_response(renderer, base_url, manifest, index, kind)
+            chunk += 1
+        return playback(renderer, base_url, manifest, index, kind, chunk)
     if route == "post":
         if key == "0":
             return menu_response(renderer, base_url, manifest)
@@ -326,6 +357,7 @@ def handle_webhook(
             manifest,
             _int_param(params, "idx"),
             params.get("kind", "sermon"),
+            _int_param(params, "chunk"),
         )
     if route == "post":
         return post_response(

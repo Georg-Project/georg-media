@@ -128,9 +128,9 @@ def test_playback_gather_allows_zero_to_menu_and_post_playback_options() -> None
     gather = root.find("Gather")
     assert gather is not None
     assert gather.attrib["numDigits"] == "1"
-    assert query_of(gather.attrib["action"])["route"] == "playkey"
+    assert query_of(gather.attrib["action"])["route"] == "play_input"
     assert gather.find("Play") is not None
-    menu = xml("twilio", {"route": "playkey", "idx": "0", "kind": "sermon", "Digits": "0"})
+    menu = xml("twilio", {"route": "play_input", "idx": "0", "kind": "sermon", "Digits": "0"})
     assert "Press 1 for the latest sermon" in text(menu)
 
     post = xml("twilio", {"route": "post", "idx": "0", "kind": "sermon"})
@@ -188,7 +188,7 @@ def test_post_playback_timeout_hangs_up_instead_of_replaying() -> None:
     assert redirect is None
 
 
-def chunked_xml(provider: str) -> ET.Element:
+def chunked_manifest() -> object:
     payload = {
         "schema": 1,
         "church_name": "Example Lutheran Church",
@@ -204,30 +204,109 @@ def chunked_xml(provider: str) -> ET.Element:
             }
         ],
     }
-    manifest = parse_manifest(json.dumps(payload).encode(), f"{ORIGIN}/phone/manifest.json")
-    body = handle_webhook(provider, BASE, manifest, {"route": "play", "idx": "0", "kind": "sermon"})  # type: ignore[arg-type]
+    return parse_manifest(json.dumps(payload).encode(), f"{ORIGIN}/phone/manifest.json")
+
+
+def chunked_xml(provider: str, params: dict[str, str]) -> ET.Element:
+    body = handle_webhook(provider, BASE, chunked_manifest(), params)  # type: ignore[arg-type]
     return ET.fromstring(body)
 
 
-def test_twilio_playback_emits_consecutive_ordered_chunk_plays() -> None:
-    root = chunked_xml("twilio")
+def test_twilio_first_chunk_announces_and_redirects_to_next_chunk() -> None:
+    root = chunked_xml("twilio", {"route": "play", "idx": "0", "kind": "sermon"})
     gather = root.find("Gather")
     assert gather is not None
-    plays = gather.findall("Play")
-    assert [play.text for play in plays] == [
-        f"{ORIGIN}/media/chunk-1.mp3",
-        f"{ORIGIN}/media/chunk-2.mp3",
-        f"{ORIGIN}/media/chunk-3.mp3",
-    ]
+    assert query_of(gather.attrib["action"])["route"] == "play_input"
+    assert gather.attrib["numDigits"] == "1"
+    assert len(gather.findall("Play")) == 1
+    assert gather.find("Play").text == f"{ORIGIN}/media/chunk-1.mp3"  # type: ignore[union-attr]
+    spoken = text(gather)
+    assert "Now playing the sermon" in spoken
+    assert "Press 4 to go back, 6 to skip forward, 5 to restart" in spoken
+    redirect = root.find("Redirect")
+    assert redirect is not None and redirect.text
+    assert query_of(redirect.text) == {
+        "route": "play",
+        "idx": "0",
+        "kind": "sermon",
+        "chunk": "1",
+    }
 
 
-def test_plivo_playback_emits_consecutive_ordered_chunk_plays() -> None:
-    root = chunked_xml("plivo")
+def test_twilio_later_chunk_is_silent_and_final_chunk_reaches_end_menu() -> None:
+    root = chunked_xml("twilio", {"route": "play", "idx": "0", "kind": "sermon", "chunk": "1"})
+    gather = root.find("Gather")
+    assert gather is not None
+    assert gather.find("Play").text == f"{ORIGIN}/media/chunk-2.mp3"  # type: ignore[union-attr]
+    assert "Now playing" not in text(root)
+
+    final = chunked_xml("twilio", {"route": "play", "idx": "0", "kind": "sermon", "chunk": "2"})
+    assert final.find("Gather/Play").text == f"{ORIGIN}/media/chunk-3.mp3"  # type: ignore[union-attr]
+    redirect = final.find("Redirect")
+    assert redirect is not None and redirect.text
+    assert query_of(redirect.text)["route"] == "post"
+
+
+def test_twilio_playback_dtmf_seek_controls() -> None:
+    base = {"route": "play_input", "idx": "0", "kind": "sermon", "chunk": "1"}
+
+    back = chunked_xml("twilio", {**base, "Digits": "4"})
+    assert back.find("Gather/Play").text == f"{ORIGIN}/media/chunk-1.mp3"  # type: ignore[union-attr]
+
+    forward = chunked_xml("twilio", {**base, "Digits": "6"})
+    assert forward.find("Gather/Play").text == f"{ORIGIN}/media/chunk-3.mp3"  # type: ignore[union-attr]
+
+    restart = chunked_xml("twilio", {**base, "Digits": "5"})
+    assert restart.find("Gather/Play").text == f"{ORIGIN}/media/chunk-2.mp3"  # type: ignore[union-attr]
+
+    invalid = chunked_xml("twilio", {**base, "Digits": "8"})
+    assert invalid.find("Gather/Play").text == f"{ORIGIN}/media/chunk-2.mp3"  # type: ignore[union-attr]
+
+    menu = chunked_xml("twilio", {**base, "Digits": "0"})
+    assert "Press 1 for the latest sermon" in text(menu)
+
+    end = chunked_xml("twilio", {**base, "chunk": "2", "Digits": "6"})
+    assert "Press 1 to hear it again" in text(end)
+
+
+def test_plivo_first_chunk_and_seek_controls() -> None:
+    root = chunked_xml("plivo", {"route": "play", "idx": "0", "kind": "sermon"})
     gather = root.find("GetDigits")
     assert gather is not None
-    plays = gather.findall("Play")
-    assert [play.text for play in plays] == [
-        f"{ORIGIN}/media/chunk-1.mp3",
-        f"{ORIGIN}/media/chunk-2.mp3",
-        f"{ORIGIN}/media/chunk-3.mp3",
-    ]
+    assert gather.find("Speak") is not None
+    assert gather.find("Play").text == f"{ORIGIN}/media/chunk-1.mp3"  # type: ignore[union-attr]
+    assert query_of(gather.attrib["action"])["route"] == "play_input"
+    redirect = root.find("Redirect")
+    assert redirect is not None and redirect.text
+    assert query_of(redirect.text)["chunk"] == "1"
+
+    base = {"route": "play_input", "idx": "0", "kind": "sermon", "chunk": "1"}
+    back = chunked_xml("plivo", {**base, "Digits": "4"})
+    assert back.find("GetDigits/Play").text == f"{ORIGIN}/media/chunk-1.mp3"  # type: ignore[union-attr]
+    forward = chunked_xml("plivo", {**base, "Digits": "6"})
+    assert forward.find("GetDigits/Play").text == f"{ORIGIN}/media/chunk-3.mp3"  # type: ignore[union-attr]
+    restart = chunked_xml("plivo", {**base, "Digits": "5"})
+    assert restart.find("GetDigits/Play").text == f"{ORIGIN}/media/chunk-2.mp3"  # type: ignore[union-attr]
+    menu = chunked_xml("plivo", {**base, "Digits": "0"})
+    assert "Press 1 for the latest sermon" in text(menu)
+
+
+def test_single_chunk_seek_controls_restart_or_end_track() -> None:
+    base = {"route": "play_input", "idx": "0", "kind": "sermon", "chunk": "0"}
+    back = xml("twilio", {**base, "Digits": "4"})
+    assert back.find("Gather/Play").text == f"{ORIGIN}/media/sermon-24.mp3"  # type: ignore[union-attr]
+    restart = xml("twilio", {**base, "Digits": "5"})
+    assert restart.find("Gather/Play").text == f"{ORIGIN}/media/sermon-24.mp3"  # type: ignore[union-attr]
+    end = xml("twilio", {**base, "Digits": "6"})
+    assert "Press 1 to hear it again" in text(end)
+
+
+def test_play_input_without_digit_continues_after_natural_chunk_completion() -> None:
+    base = {"route": "play_input", "idx": "0", "kind": "sermon", "chunk": "0"}
+    twilio_next = chunked_xml("twilio", base)
+    assert twilio_next.find("Gather/Play").text == f"{ORIGIN}/media/chunk-2.mp3"  # type: ignore[union-attr]
+    plivo_next = chunked_xml("plivo", base)
+    assert plivo_next.find("GetDigits/Play").text == f"{ORIGIN}/media/chunk-2.mp3"  # type: ignore[union-attr]
+
+    final = chunked_xml("twilio", {**base, "chunk": "2"})
+    assert "Press 1 to hear it again" in text(final)

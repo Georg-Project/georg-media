@@ -7,7 +7,7 @@ The feature is intentionally stateless: the caller's menu position is encoded in
 ## Prerequisites
 
 1. A published static archive whose `phone/manifest.json` is publicly reachable over HTTPS, for example `https://archive.example.org/phone/manifest.json`.
-2. Greeting, sermon, and service audio objects served from the same HTTPS origin as that manifest. Long tracks should be published as ordered chunks of about 20 minutes and no more than 8 MiB each.
+2. Greeting, sermon, and service audio objects served from the same HTTPS origin as that manifest. Long tracks should be published as ordered chunks of about five minutes each.
 3. AWS permission to create a small deployment bucket object, IAM role, Lambda function, and Lambda Function URL.
 4. A Twilio or Plivo phone number and its account auth token.
 5. Python 3.12 and `uv` for building the package locally or in CI.
@@ -95,7 +95,7 @@ After replacing the greeting, republish the manifest and wait up to 60 seconds f
 - No keypress after the menu timeout: automatically plays the latest sermon, or the latest service when no sermon exists.
 - Browse: `1`–`3` choose an item on the current page, `9` older, `7` newer, `0` main menu.
 - Item with both recordings: `1` sermon, `2` full service, `0` main menu; timeout chooses the sermon.
-- During playback: `0` returns to the main menu.
+- During playback: `4` back one approximately five-minute chunk, `6` forward one chunk, `5` restart the current chunk, `0` main menu.
 - After playback: `1` replays, `2` plays the other recording when available, `0` main menu.
 
 Items with only sermon audio or only service audio play immediately when selected.
@@ -104,9 +104,9 @@ Items with only sermon audio or only service audio play immediately when selecte
 
 `phone/manifest.json` schema 1 accepts optional `sermon_audio_urls` and `service_audio_urls` arrays beside the original singular URL fields. A present, non-empty array is authoritative and is played in list order. When it is absent or null, the singular `sermon_audio_url` or `service_audio_url` remains a backwards-compatible one-chunk track. An explicitly empty array means the track is unavailable rather than silently mixing representations.
 
-Every chunk URL must use HTTPS and exactly the same scheme and host as `MANIFEST_URL`. If any chunk in a track is invalid or off-origin, that entire track is treated as unavailable; the line never plays a partial service and never follows a cross-origin URL. Both Twilio and Plivo receive consecutive `<Play>` elements, so chunks play back-to-back while `0` can still interrupt playback.
+Every chunk URL must use HTTPS and exactly the same scheme and host as `MANIFEST_URL`. If any chunk in a track is invalid or off-origin, that entire track is treated as unavailable; the line never plays a partial service and never follows a cross-origin URL. Both Twilio and Plivo receive one `<Play>` per callback inside an interruptible one-digit gather. When a chunk finishes without a keypress, the webhook redirects immediately to the next chunk, so playback remains nearly continuous; because every transition is stateless, callers can use `4`, `6`, `5`, or `0` without losing the whole service position.
 
-Publish chunks at roughly 20 minutes and at most 8 MiB each. That sizing stays below Twilio's documented warning that files over 40 minutes can drop calls and Plivo's 10 MB per-`<Play>` limit. A 60-minute service therefore needs at least three chunks, even if its compressed audio is smaller than 10 MB.
+Publish chunks at roughly five minutes each. That sizing remains far below Twilio's documented warning that files over 40 minutes can drop calls and Plivo's 10 MB per-`<Play>` limit while giving shut-in callers practical coarse seeking through 80-90 minute services. A 90-minute service therefore normally uses 18 chunks.
 
 ## Monitoring and troubleshooting
 
