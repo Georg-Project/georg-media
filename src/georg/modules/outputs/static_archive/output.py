@@ -727,7 +727,11 @@ class StaticArchiveOutput:
         # Upload immutable audio when absent; content-addressed, so retries are harmless.
         audio_rel = self._store_media_artifact(artifact, audio_data)
 
-        phone_audio = dict((prior or {}).get("phone_audio") or {})
+        prior_phone_audio = (prior or {}).get("phone_audio") or {}
+        phone_audio = {
+            slot: self._with_phone_pcm(entry) if isinstance(entry, dict) else entry
+            for slot, entry in dict(prior_phone_audio).items()
+        }
         for slot, rendition_name in (
             ("sermon", self.options.phone_sermon_rendition),
             ("service", self.options.phone_service_rendition),
@@ -736,9 +740,6 @@ class StaticArchiveOutput:
                 continue
             phone_artifact = request.files.get(rendition_name)
             if phone_artifact is None:
-                existing_entry = phone_audio.get(slot)
-                if isinstance(existing_entry, dict):
-                    phone_audio[slot] = self._with_phone_pcm(existing_entry)
                 continue
             phone_data = self._verify_artifact(phone_artifact)
             phone_entry, _uploaded = self._store_phone_audio(

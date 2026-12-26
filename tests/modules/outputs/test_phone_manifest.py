@@ -929,6 +929,48 @@ def test_rebuild_repairs_missing_phone_pcm_object(tmp_path: Path) -> None:
     assert output.publication_is_current(request.publication_key)
 
 
+def test_republish_repairs_unconfigured_service_phone_pcm(tmp_path: Path) -> None:
+    store = FakeS3()
+    transcoded: list[bytes] = []
+
+    def transcoder(data: bytes) -> bytes:
+        transcoded.append(data)
+        return fake_pcm_transcoder(data)
+
+    initial = unchunked_output(
+        store,
+        **phone_options(),
+        phone_stream_pcm=True,
+        pcm_transcoder=transcoder,
+    )
+    request = make_request(tmp_path)
+    add_phone_renditions(request, tmp_path)
+    initial.publish(request)
+    state = publication_states(store)[0]
+    service_pcm = state["phone_audio"]["service"]["pcm"]
+    pcm_data = store.objects[service_pcm["key"]]
+    del store.objects[service_pcm["key"]]
+    transcoded.clear()
+
+    options = phone_options()
+    options["phone_service_rendition"] = None
+    republisher = unchunked_output(
+        store,
+        **options,
+        phone_stream_pcm=True,
+        pcm_transcoder=transcoder,
+    )
+    republish = request.model_copy(update={"files": dict(request.files)})
+    republish.files.pop("sermon_phone")
+    republish.files.pop("service_phone")
+    republisher.publish(republish)
+
+    state = publication_states(store)[0]
+    assert store.objects[service_pcm["key"]] == pcm_data
+    assert transcoded == [request.files["service_phone"].path.read_bytes()]
+    assert republisher.publication_is_current(request.publication_key)
+
+
 def test_rebuild_backfill_transcodes_ordered_chunks_independently(tmp_path: Path) -> None:
     store = FakeS3()
     options = phone_options()
