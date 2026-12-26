@@ -147,6 +147,8 @@ class OutputTarget(Protocol):
     def find_existing(self, publication_key: str) -> ExternalRef | None: ... # duplicate guard
 ```
 
+Core normally skips a revision the output already holds. An output may additionally expose `publication_is_current(publication_key)` (outside the required contract) to report that its own target state no longer reflects current media-generation options; core then re-enters the output's idempotent `publish()` path. Outputs without that optional method keep the unchanged skip behavior.
+
 Module selection is by configuration (`georg.toml`): each configured instance names a module type and options. A plain registry dict maps type names to classes; Python entry points can be added later for third-party modules without changing the contracts.
 
 ## 4. Core data model (SQLite)

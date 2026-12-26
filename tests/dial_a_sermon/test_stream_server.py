@@ -18,6 +18,7 @@ import pytest
 from georg.dial_a_sermon.pcm import PCM_FETCH_BYTES, PCM_FRAME_BYTES
 from georg.dial_a_sermon.stream_server import (
     DialStreamApplication,
+    PcmAvailabilityCache,
     PlaybackSession,
     StreamServerConfig,
     TenantConfig,
@@ -69,6 +70,7 @@ def app_for(
     provider: str = "twilio",
     frame_interval: float = 0,
     service_pcm: bool = True,
+    availability_probe: Any = None,
 ) -> tuple[DialStreamApplication, list[tuple[int, int]]]:
     ranges: list[tuple[int, int]] = []
 
@@ -86,6 +88,7 @@ def app_for(
             config,
             manifest_fetcher=lambda url: manifest_bytes(service_pcm=service_pcm),
             range_fetcher=range_fetcher,
+            availability_probe=availability_probe,
             frame_interval=frame_interval,
         ),
         ranges,
@@ -309,6 +312,68 @@ def test_webhook_falls_back_to_play_when_pcm_url_is_absent() -> None:
         assert b"<Connect>" not in response
 
     asyncio.run(with_server(app, scenario))
+
+
+def test_webhook_falls_back_to_play_when_pcm_probe_fails() -> None:
+    def failing_probe(url: str, offset: int, length: int) -> bytes:
+        raise urllib.error.URLError("offline test probe failure")
+
+    app, _ranges = app_for(availability_probe=failing_probe)
+
+    async def scenario(port: int) -> None:
+        params = {"Digits": "1"}
+        body = urllib.parse.urlencode(params).encode()
+        url = "https://phone.example.org/chapel/twilio"
+        signature = twilio_signature(url, params)
+        request = (
+            b"POST /chapel/twilio HTTP/1.1\r\n"
+            b"Host: phone.example.org\r\n"
+            b"X-Forwarded-Proto: https\r\n"
+            b"X-Twilio-Signature: "
+            + signature.encode()
+            + b"\r\n"
+            + f"Content-Length: {len(body)}\r\n\r\n".encode()
+            + body
+        )
+        response = await raw_http(port, request)
+        assert b"200 OK" in response
+        assert b"<Play>https://archive.example.org/sermon.mp3</Play>" in response
+        assert b"<Connect>" not in response
+
+    asyncio.run(with_server(app, scenario))
+
+
+def test_pcm_availability_cache_caches_results_expires_and_is_bounded() -> None:
+    now = 1_000.0
+    calls: list[str] = []
+    failures = True
+
+    def clock() -> float:
+        return now
+
+    def probe(url: str, offset: int, length: int) -> bytes:
+        assert (offset, length) == (0, 1)
+        calls.append(url)
+        if failures:
+            raise urllib.error.URLError("missing")
+        return b"x"
+
+    cache = PcmAvailabilityCache(probe, ttl_seconds=60, max_entries=2, clock=clock)
+    assert not cache.available(f"{ORIGIN}/a.pcm")
+    assert not cache.available(f"{ORIGIN}/a.pcm")
+    assert calls == [f"{ORIGIN}/a.pcm"]
+
+    failures = False
+    now += 61
+    assert cache.available(f"{ORIGIN}/a.pcm")
+    assert cache.available(f"{ORIGIN}/a.pcm")
+    assert calls == [f"{ORIGIN}/a.pcm", f"{ORIGIN}/a.pcm"]
+
+    cache.available(f"{ORIGIN}/b.pcm")
+    cache.available(f"{ORIGIN}/c.pcm")
+    cache.available(f"{ORIGIN}/d.pcm")
+    assert len(cache._entries) == 2
+    assert all(len(key) == 64 for key in cache._entries)
 
 
 def test_manifest_fetcher_uses_service_pcm_when_present() -> None:

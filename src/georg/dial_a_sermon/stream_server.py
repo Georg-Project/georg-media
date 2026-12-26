@@ -7,8 +7,10 @@ import base64
 import contextlib
 import hashlib
 import hmac
+import http.client
 import json
 import os
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -29,6 +31,8 @@ HTTP_IO_TIMEOUT_SECONDS = 10
 MAX_WS_PAYLOAD_BYTES = 65_536
 SINGLE_TENANT_WS_SLUG = "default"
 XML_CONTENT_TYPE = "application/xml; charset=utf-8"
+PCM_PROBE_TTL_SECONDS = 60.0
+PCM_PROBE_CACHE_MAX_ENTRIES = 1024
 RangeFetcher = Callable[[str, int, int], bytes]
 
 _STATUS_TEXT = {
@@ -231,6 +235,45 @@ def fetch_range(url: str, offset: int, length: int) -> bytes:
         if origin(response.geturl()) != origin(url):
             raise ValueError("PCM range response redirected off the manifest origin")
         return cast(bytes, response.read(length))
+
+
+class PcmAvailabilityCache:
+    """Small TTL cache for one-byte probes of manifest-origin PCM objects."""
+
+    def __init__(
+        self,
+        probe: RangeFetcher,
+        *,
+        ttl_seconds: float = PCM_PROBE_TTL_SECONDS,
+        max_entries: int = PCM_PROBE_CACHE_MAX_ENTRIES,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        if ttl_seconds <= 0 or max_entries < 1:
+            raise ValueError("PCM probe cache TTL and size must be positive")
+        self.probe = probe
+        self.ttl_seconds = ttl_seconds
+        self.max_entries = max_entries
+        self.clock = clock
+        self._entries: dict[str, tuple[float, bool]] = {}
+        self._lock = threading.Lock()
+
+    def available(self, url: str) -> bool:
+        now = self.clock()
+        cache_key = hashlib.sha256(url.encode()).hexdigest()
+        with self._lock:
+            cached = self._entries.get(cache_key)
+            if cached is not None and now - cached[0] < self.ttl_seconds:
+                return cached[1]
+        try:
+            available = bool(self.probe(url, 0, 1))
+        except (OSError, ValueError, http.client.HTTPException, urllib.error.URLError):
+            available = False
+        with self._lock:
+            if cache_key not in self._entries and len(self._entries) >= self.max_entries:
+                oldest = next(iter(self._entries))
+                del self._entries[oldest]
+            self._entries[cache_key] = (now, available)
+        return available
 
 
 @dataclass(frozen=True)
@@ -519,7 +562,7 @@ class PlaybackSession:
                 block = await asyncio.to_thread(
                     self.range_fetcher, self.url, start, PCM_FETCH_BYTES
                 )
-            except (OSError, ValueError, urllib.error.URLError):
+            except (OSError, ValueError, http.client.HTTPException, urllib.error.URLError):
                 self.stopped = True
                 break
             if generation != self.generation or self.stopped:
@@ -623,11 +666,13 @@ class DialStreamApplication:
         *,
         manifest_fetcher: Callable[[str], bytes] = fetch_bytes,
         range_fetcher: RangeFetcher = fetch_range,
+        availability_probe: RangeFetcher | None = None,
         frame_interval: float = 0.02,
     ) -> None:
         self.config = config
         self.range_fetcher = range_fetcher
         self.frame_interval = frame_interval
+        self.pcm_availability = PcmAvailabilityCache(availability_probe or range_fetcher)
         self.caches = {
             slug: ManifestCache(tenant.manifest_url, manifest_fetcher)
             for slug, tenant in config.tenants.items()
@@ -664,7 +709,12 @@ class DialStreamApplication:
         self, tenant: TenantConfig, provider: Provider
     ) -> Callable[[ManifestItem, str], str | None]:
         def build(item: ManifestItem, kind: str) -> str | None:
-            if self.config.stream_public_base_url is None or pcm_url(item, kind) is None:
+            url = pcm_url(item, kind)
+            if (
+                self.config.stream_public_base_url is None
+                or url is None
+                or not self.pcm_availability.available(url)
+            ):
                 return None
             return build_stream_url(
                 self.config.stream_public_base_url,
@@ -703,7 +753,8 @@ class DialStreamApplication:
         params = query | form
         split = urllib.parse.urlsplit(full_url)
         base_url = urllib.parse.urlunsplit((split.scheme, split.netloc, split.path, "", ""))
-        xml = handle_webhook(
+        xml = await asyncio.to_thread(
+            handle_webhook,
             provider,
             base_url,
             manifest,

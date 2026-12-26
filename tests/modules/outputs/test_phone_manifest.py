@@ -788,6 +788,190 @@ def test_phone_stream_pcm_false_omits_objects_and_manifest_keys(tmp_path: Path) 
     assert "service_pcm_url" not in item
 
 
+def test_republish_backfills_missing_phone_pcm_without_local_phone_files(tmp_path: Path) -> None:
+    store = FakeS3()
+    disabled = unchunked_output(store, **phone_options(), phone_stream_pcm=False)
+    request = make_request(tmp_path)
+    add_phone_renditions(request, tmp_path)
+    disabled.publish(request)
+
+    transcoded: list[bytes] = []
+
+    def transcoder(data: bytes) -> bytes:
+        transcoded.append(data)
+        return fake_pcm_transcoder(data)
+
+    enabled = unchunked_output(
+        store,
+        **phone_options(),
+        phone_stream_pcm=True,
+        pcm_transcoder=transcoder,
+    )
+    assert not enabled.publication_is_current(request.publication_key)
+    republish = request.model_copy(update={"files": dict(request.files)})
+    republish.files.pop("sermon_phone")
+    republish.files.pop("service_phone")
+    enabled.publish(republish)
+
+    state = publication_states(store)[0]
+    assert enabled.publication_is_current(request.publication_key)
+    assert transcoded == [
+        request.files["sermon_phone"].path.read_bytes(),
+        request.files["service_phone"].path.read_bytes(),
+    ]
+    assert state["phone_audio"]["sermon"]["pcm"]["key"] in store.objects
+    assert state["phone_audio"]["service"]["pcm"]["key"] in store.objects
+
+
+def test_media_selection_change_requires_publish_reentry(tmp_path: Path) -> None:
+    store = FakeS3()
+    options = phone_options()
+    original = unchunked_output(store, **options, phone_stream_pcm=False)
+    request = make_request(tmp_path)
+    add_phone_renditions(request, tmp_path)
+    original.publish(request)
+
+    changed_options = dict(options)
+    changed_options["phone_sermon_rendition"] = "sermon_phone_v2"
+    changed = unchunked_output(store, **changed_options, phone_stream_pcm=False)
+    assert not changed.publication_is_current(request.publication_key)
+    changed.rebuild()
+    assert not changed.publication_is_current(request.publication_key)
+
+    replacement = artifact(tmp_path / "sermon-phone-v2.mp3", b"replacement phone", 1_065_000)
+    republish = request.model_copy(update={"files": dict(request.files)})
+    republish.files["sermon_phone_v2"] = replacement
+    changed.publish(republish)
+
+    assert changed.publication_is_current(request.publication_key)
+    state = publication_states(store)[0]
+    assert state["phone_audio"]["sermon"]["sha256"] == replacement.sha256
+
+
+def test_rebuild_backfills_missing_phone_pcm_from_archive_chunks(tmp_path: Path) -> None:
+    store = FakeS3()
+    disabled = unchunked_output(
+        store,
+        **phone_options(),
+        phone_stream_pcm=False,
+        pcm_transcoder=lambda data: pytest.fail("PCM transcoder must not run"),
+    )
+    request = make_request(tmp_path)
+    add_phone_renditions(request, tmp_path)
+    disabled.publish(request)
+    assert not any(key.endswith(".pcm") for key in store.objects)
+    state_key = next(key for key in store.objects if key.startswith("_meta/publications/"))
+    legacy_state = json.loads(store.objects[state_key])
+    legacy_state.pop("media_selection_hash")
+    legacy_state.pop("pcm_generation_hash")
+    store.objects[state_key] = json.dumps(legacy_state).encode()
+
+    transcoded: list[bytes] = []
+
+    def transcoder(data: bytes) -> bytes:
+        transcoded.append(data)
+        return fake_pcm_transcoder(data)
+
+    enabled = unchunked_output(
+        store,
+        **phone_options(),
+        phone_stream_pcm=True,
+        pcm_transcoder=transcoder,
+    )
+    assert not enabled.publication_is_current(request.publication_key)
+    enabled.rebuild()
+
+    state = publication_states(store)[0]
+    assert enabled.publication_is_current(request.publication_key)
+    assert state["pcm_generation_hash"]
+    expected_inputs = [
+        request.files["sermon_phone"].path.read_bytes(),
+        request.files["service_phone"].path.read_bytes(),
+    ]
+    assert transcoded == expected_inputs
+    for slot in ("sermon", "service"):
+        pcm = state["phone_audio"][slot]["pcm"]
+        assert pcm["key"] in store.objects
+    item = json.loads(store.objects["phone/manifest.json"])["items"][0]
+    assert item["sermon_pcm_url"].endswith(".pcm")
+    assert item["service_pcm_url"].endswith(".pcm")
+
+    enabled.rebuild()
+    assert transcoded == expected_inputs
+
+
+def test_rebuild_repairs_missing_phone_pcm_object(tmp_path: Path) -> None:
+    store = FakeS3()
+    transcoded: list[bytes] = []
+
+    def transcoder(data: bytes) -> bytes:
+        transcoded.append(data)
+        return fake_pcm_transcoder(data)
+
+    output = unchunked_output(
+        store,
+        **phone_options(),
+        phone_stream_pcm=True,
+        pcm_transcoder=transcoder,
+    )
+    request = make_request(tmp_path)
+    add_phone_renditions(request, tmp_path)
+    output.publish(request)
+    state = publication_states(store)[0]
+    pcm = state["phone_audio"]["sermon"]["pcm"]
+    pcm_data = store.objects[pcm["key"]]
+    del store.objects[pcm["key"]]
+    assert not output.publication_is_current(request.publication_key)
+
+    output.rebuild()
+
+    assert store.objects[pcm["key"]] == pcm_data
+    assert output.publication_is_current(request.publication_key)
+
+
+def test_rebuild_backfill_transcodes_ordered_chunks_independently(tmp_path: Path) -> None:
+    store = FakeS3()
+    options = phone_options()
+    options["phone_service_rendition"] = None
+    disabled = make_output(
+        store,
+        **options,
+        phone_stream_pcm=False,
+        phone_chunk_max_seconds=1,
+        phone_chunk_max_bytes=10**12,
+    )
+    request = make_request(tmp_path)
+    request.files["sermon_phone"] = generated_artifact(tmp_path / "sermon-phone.mp3", 2.4)
+    disabled.publish(request)
+    initial_state = publication_states(store)[0]
+    chunks = initial_state["phone_audio"]["sermon"]["chunks"]
+    assert len(chunks) > 1
+
+    transcoded: list[bytes] = []
+
+    def transcoder(data: bytes) -> bytes:
+        pcm_part = bytes([len(transcoded)]) * 640
+        transcoded.append(data)
+        return pcm_part
+
+    enabled = make_output(
+        store,
+        **options,
+        phone_stream_pcm=True,
+        pcm_transcoder=transcoder,
+        phone_chunk_max_seconds=1,
+        phone_chunk_max_bytes=10**12,
+    )
+    enabled.rebuild()
+
+    expected_sources = [store.objects[chunk["key"]] for chunk in chunks]
+    assert transcoded == expected_sources
+    state = publication_states(store)[0]
+    pcm = state["phone_audio"]["sermon"]["pcm"]
+    expected_pcm = b"".join(bytes([index]) * 640 for index in range(len(chunks)))
+    assert store.objects[pcm["key"]] == expected_pcm
+
+
 def test_legacy_phone_import_generates_pcm_when_enabled(tmp_path: Path) -> None:
     store = FakeS3()
     output = unchunked_output(

@@ -22,9 +22,9 @@ Primary CloudFormation parameters are `ImageUri`, `VpcId`, `SubnetIds`, `StreamP
 Archive preparation:
 
 1. Enable **Phone stream PCM** in the static archive output's advanced settings.
-2. Publish new phone renditions or re-run `georg archive import-phone-services` for legacy service MP3s that need stream playback.
-3. Confirm `phone/manifest.json` contains `sermon_pcm_url` or `service_pcm_url` for the expected tracks. Keys are absent when the option is disabled or when an older publication has no PCM object.
-4. Confirm every PCM object is anonymously reachable over HTTPS and supports byte-range requests. The streamer reads bounded ranges progressively; it never downloads an entire service into memory.
+2. Save the output and run or wait for the queued archive rebuild. The rebuild backfills missing PCM from the archive's verified immutable phone MP3 chunks, including tracks whose local artifacts were later purged; newly published phone renditions generate PCM during publication. The first backfill can take substantial FFmpeg time on a large archive.
+3. Confirm `phone/manifest.json` contains `sermon_pcm_url` or `service_pcm_url` for the expected tracks. Keys are absent when the option is disabled or when a track has no phone audio representation.
+4. Confirm every PCM object is anonymously reachable over HTTPS and supports byte-range requests. The streamer probes one byte before choosing WebSocket XML and reads bounded ranges progressively; it never downloads an entire service into memory.
 
 Single-tenant configuration uses the same variable names as Lambda plus the public stream URL:
 
@@ -57,7 +57,7 @@ When a selected track has an origin-locked PCM URL:
 - Twilio receives `<Connect><Stream url="wss://..."/></Connect>` and the streamer sends 20 ms G.711 μ-law `media` frames. The pure-Python encoder decimates 16 kHz PCM to 8 kHz without using deprecated `audioop`.
 - Plivo receives a bidirectional `audio/x-l16;rate=16000` stream and the streamer sends 20 ms base64 linear-PCM `playAudio` frames, preserving HD Voice.
 - The XML also contains the post-playback redirect. When the stream closes, the provider continues to the end-of-track menu.
-- A track without PCM uses the unchanged five-minute MP3 `<Play>` callbacks, so archives can migrate incrementally.
+- A track without PCM, or one whose one-byte PCM availability probe fails because the object is missing, redirected, unreachable, or does not support ranges, uses the unchanged five-minute MP3 `<Play>` callbacks. Probe results are cached for 60 seconds in a bounded in-memory map, so archives can migrate incrementally without probing on every callback.
 
 Streaming controls during a WebSocket stream are `4` rewind 30 seconds, `6` fast-forward 30 seconds, `1` rewind 5 minutes, `3` fast-forward 5 minutes, `5` pause/resume, and `0` stop playback cleanly. Seek operations use exact PCM byte arithmetic (32,000 bytes per second), switch to a new HTTP range at the target, and clear buffered provider audio so the caller does not hear stale audio.
 
@@ -192,7 +192,7 @@ Publish chunks at roughly five minutes each. That sizing remains far below Twili
 | A long service stops or is missing chunks | Chunks are absent, over provider limits, or one URL is off-origin | Verify ordered plural URL arrays, chunk sizes/durations, HTTPS origin, and anonymous fetch of every chunk |
 | DTMF choice loops or fails | Provider callback response timing out, XML invalid, or webhook URL wrong | Inspect provider debugger and Lambda logs for the same call id |
 | No audio plays | Object URL unreachable, wrong content type, or provider cannot fetch the CDN | Fetch the URL anonymously; verify CDN permissions and MP3 encoding |
-| Streaming uses chunks instead of WebSockets | `phone_stream_pcm` disabled, item published before PCM existed, PCM URL cross-origin, or `STREAM_PUBLIC_BASE_URL` unset | Inspect `*_pcm_url` in the manifest and the streamer environment |
+| Streaming uses chunks instead of WebSockets | `phone_stream_pcm` disabled, PCM missing or failing the availability probe, PCM URL cross-origin, or `STREAM_PUBLIC_BASE_URL` unset | Inspect `*_pcm_url` in the manifest, object reachability/range support, and the streamer environment |
 | Stream seek does not move immediately | Provider audio buffer was not cleared or PCM object does not support ranges | Verify clear events in logs and request a small byte range anonymously |
 
 Lambda logs are in CloudWatch Logs under the deployed function's log group. The application intentionally does not log auth tokens or signature secrets.
