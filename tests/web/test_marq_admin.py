@@ -244,3 +244,32 @@ def test_ordinary_settings_still_save_after_marq_setup(env: Any) -> None:
         follow_redirects=False,
     )
     assert response.status_code == 303
+
+
+def test_settings_can_be_replaced_after_encryption_key_loss(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, engine, _calls = env
+    _login(client)
+    _save(client)
+    monkeypatch.setenv(SECRETS_KEY_ENV, generate_key())
+
+    token = _csrf(client)
+    response = client.post(
+        "/admin/marq/settings",
+        data={
+            "csrf_token": token,
+            "client_id": "client-new",
+            "client_secret": "secret-new",
+            "token_mode": "account",
+            "folder_id": "",
+            "dpi": "150",
+            "enabled": "true",
+        },
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    with session_factory(engine)() as session:
+        settings = MarqRepository(session).load()
+    assert settings.client_id == "client-new"
+    assert settings.client_secret == "secret-new"

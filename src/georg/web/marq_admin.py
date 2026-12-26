@@ -111,7 +111,12 @@ def register_marq_routes(
         try:
             with sessions.begin() as session:
                 repo = MarqRepository(session)
-                current = repo.load()
+                try:
+                    current = repo.load()
+                except ConfigError:
+                    # A replaced encryption key must not make the encrypted row a trap door:
+                    # fresh credentials can replace it even though old values are unreadable.
+                    current = MarqSettings()
                 if token_mode not in ("account", "user"):
                     raise ConfigError("Choose the Marq account or user token type.")
                 if dpi not in MARQ_DPIS:
