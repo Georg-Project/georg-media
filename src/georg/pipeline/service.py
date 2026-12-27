@@ -748,8 +748,11 @@ def _content(
         try:
             path = store.path(artifact.sha256)
         except ArtifactNotFoundError:
-            if not missing_ok:
-                raise
+            log.warning(
+                "service %d: catalogued bulletin PDF %s is missing; publishing without it",
+                service.id,
+                artifact.sha256,
+            )
         else:
             bulletin_ref = ArtifactRef(
                 path=path,

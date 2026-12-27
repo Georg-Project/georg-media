@@ -28,6 +28,7 @@ from georg.modules.outputs.static_archive import StaticArchiveOutput
 from georg.modules.outputs.static_archive.storage import StoredObject
 from georg.pipeline import discover, process_service, publish_sermon
 from georg.pipeline import service as pipeline
+from georg.storage.local import LocalStore
 
 BULLETIN_PAGES = [["All Saints Sunday", "November 1, 2026", "Holy Gospel John 11:32-44"]]
 
@@ -170,6 +171,23 @@ def test_companion_pdf_is_catalogued_as_bulletin_pdf(tmp_path: Path, engine: Eng
         assert bulletin.meta == {"name": "bulletin.pdf", "source": "companion_document"}
         assert bulletin.sha256 == hashlib.sha256(pdf_bytes(BULLETIN_PAGES)).hexdigest()
         assert bulletin.size == len(pdf_bytes(BULLETIN_PAGES))
+
+
+def test_missing_bulletin_file_does_not_block_publication(tmp_path: Path, engine: Engine) -> None:
+    config = _config(tmp_path)
+    service_id, sermon_id, revision_id = _process(config, engine)
+    sessions = session_factory(engine)
+    with sessions() as session:
+        [bulletin] = ArtifactRepository(session).for_service(service_id, "bulletin_pdf")
+        LocalStore.for_data_dir(config.data_dir).path(bulletin.sha256).unlink()
+
+    _approve(engine, revision_id)
+    store = MemoryStore()
+    enabled = _archive(store, include_bulletin_pdf=True)
+    assert publish_sermon(config, sessions, sermon_id, outputs=[enabled]) == {
+        "archive": "published"
+    }
+    assert _latest_bulletin_url(store) is None
 
 
 def test_bulletin_does_not_replace_same_named_audio_rendition(
