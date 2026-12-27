@@ -17,9 +17,9 @@ from pdf_fixture import make_pdf, pdf_bytes
 from sqlalchemy import Engine
 from test_local_run import processors, tone
 
-from georg.core.config import GeorgConfig, OutputConfig
+from georg.core.config import GeorgConfig, OutputConfig, RenditionSpec
 from georg.core.secrets import SECRETS_KEY_ENV, generate_key
-from georg.core.types import MetadataContext, SermonMetadata
+from georg.core.types import ExternalRef, MetadataContext, PublicationRequest, SermonMetadata
 from georg.db.engine import session_factory
 from georg.db.marq_store import MarqRepository, MarqSettings
 from georg.db.repositories import ArtifactRepository, SermonRepository, UserRepository
@@ -114,6 +114,22 @@ class MemoryStore:
         self.content_types.pop(key, None)
 
 
+class RecordingOutput:
+    name = "recording"
+    renditions = frozenset({"bulletin_pdf"})
+    wants_transcript = False
+
+    def __init__(self) -> None:
+        self.requests: list[PublicationRequest] = []
+
+    def find_existing(self, publication_key: str) -> ExternalRef | None:
+        return None
+
+    def publish(self, request: PublicationRequest) -> ExternalRef:
+        self.requests.append(request)
+        return ExternalRef(target=self.name, external_id="recording-1")
+
+
 def _archive(store: MemoryStore, *, include_bulletin_pdf: bool = True) -> StaticArchiveOutput:
     config = OutputConfig(
         name="archive",
@@ -154,6 +170,29 @@ def test_companion_pdf_is_catalogued_as_bulletin_pdf(tmp_path: Path, engine: Eng
         assert bulletin.meta == {"name": "bulletin.pdf", "source": "companion_document"}
         assert bulletin.sha256 == hashlib.sha256(pdf_bytes(BULLETIN_PAGES)).hexdigest()
         assert bulletin.size == len(pdf_bytes(BULLETIN_PAGES))
+
+
+def test_bulletin_does_not_replace_same_named_audio_rendition(
+    tmp_path: Path, engine: Engine
+) -> None:
+    config = _config(tmp_path)
+    config = config.model_copy(
+        update={
+            "renditions": (
+                *config.renditions,
+                RenditionSpec(name="bulletin_pdf", span="sermon", channels=1, vbr_quality=2),
+            )
+        }
+    )
+    _service_id, sermon_id, revision_id = _process(config, engine)
+    _approve(engine, revision_id)
+
+    output = RecordingOutput()
+    sessions = session_factory(engine)
+    assert publish_sermon(config, sessions, sermon_id, outputs=[output]) == {
+        "recording": "published"
+    }
+    assert output.requests[0].files["bulletin_pdf"].mime == "audio/mpeg"
 
 
 def _configure_marq(engine: Engine, monkeypatch: pytest.MonkeyPatch, bulletin: bytes) -> None:

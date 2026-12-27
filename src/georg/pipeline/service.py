@@ -706,13 +706,14 @@ def publication_key(church_id: str, sermon_id: int, target_name: str) -> str:
 
 @dataclass(frozen=True)
 class _Content:
-    """What a revision publishes: metadata, date, transcript and stored renditions."""
+    """What a revision publishes: metadata, date, transcript and stored files."""
 
     metadata: SermonMetadata
     service_id: int
     service_date: date | None
     transcript: str | None
     files: dict[str, ArtifactRef]
+    bulletin: ArtifactRef | None
 
 
 def _content(
@@ -740,6 +741,7 @@ def _content(
             mime=artifact.mime,
             duration_ms=artifact.duration_ms,
         )
+    bulletin_ref = None
     bulletins = ArtifactRepository(session).for_service(service.id, "bulletin_pdf")
     if bulletins:
         artifact = bulletins[-1]
@@ -749,7 +751,7 @@ def _content(
             if not missing_ok:
                 raise
         else:
-            files["bulletin_pdf"] = ArtifactRef(
+            bulletin_ref = ArtifactRef(
                 path=path,
                 sha256=artifact.sha256,
                 size=artifact.size,
@@ -761,6 +763,7 @@ def _content(
         service_date=metadata.service_date or service.service_date,
         transcript=revision.transcript_markdown,
         files=files,
+        bulletin=bulletin_ref,
     )
 
 
@@ -777,8 +780,16 @@ def _request(
 ) -> PublicationRequest:
     assert content.service_date is not None
     files = {n: content.files[n] for n in target.renditions if n in content.files}
-    if "bulletin_pdf" in content.files:
-        files["bulletin_pdf"] = content.files["bulletin_pdf"]
+    if content.bulletin is not None:
+        if "bulletin_pdf" in files:
+            log.warning(
+                "service %d: rendition name 'bulletin_pdf' collides with the bulletin artifact; "
+                "output %s receives the rendition",
+                content.service_id,
+                target.name,
+            )
+        else:
+            files["bulletin_pdf"] = content.bulletin
     return PublicationRequest(
         publication_key=key,
         service_date=content.service_date,
