@@ -3743,3 +3743,154 @@ def test_rebuild_duration_backfill_handles_csv_replaced_url_and_concurrent_edit(
     assert states["replaced-external"]["audio"]["duration_ms"] is None
     assert states["concurrent-edit"]["audio"]["duration_ms"] == 720_000
     assert states["concurrent-edit"]["metadata"]["title"] == "Corrected Title"
+
+
+BULLETIN = b"%PDF-1.4 fake bulletin bytes for tests"
+
+
+def make_bulletin_artifact(tmp_path: Path, data: bytes = BULLETIN) -> ArtifactRef:
+    path = tmp_path / "bulletin.pdf"
+    path.write_bytes(data)
+    return ArtifactRef(
+        path=path,
+        sha256=hashlib.sha256(data).hexdigest(),
+        size=len(data),
+        mime="application/pdf",
+    )
+
+
+def publish_with_bulletin_options(
+    store: FakeS3, tmp_path: Path, *, with_artifact: bool, **options: Any
+) -> StaticArchiveOutput:
+    output = make_output(store, **options)
+    request = make_request(tmp_path)
+    if with_artifact:
+        request.files["bulletin_pdf"] = make_bulletin_artifact(tmp_path)
+    output.publish(request)
+    return output
+
+
+def test_bulletin_pdf_disabled_by_default(tmp_path: Path) -> None:
+    store = FakeS3()
+    publish_with_bulletin_options(store, tmp_path, with_artifact=True)
+    assert not any(key.startswith("assets/bulletins/") for key in store.objects)
+    html = next(
+        store.objects[key].decode()
+        for key in store.objects
+        if key.startswith("sermons/") and key.endswith("index.html")
+    )
+    assert "Download Bulletin" not in html
+    latest = json.loads(store.objects["latest.json"])
+    assert latest["sermon"]["bulletin_url"] is None
+
+
+def test_bulletin_pdf_enabled_publishes_and_renders(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = publish_with_bulletin_options(
+        store, tmp_path, with_artifact=True, include_bulletin_pdf=True
+    )
+    sha = hashlib.sha256(BULLETIN).hexdigest()
+    key = f"assets/bulletins/{sha}.pdf"
+    assert store.objects[key] == BULLETIN
+    assert store.content_types[key] == "application/pdf"
+    assert "immutable" in store.cache_control[key]
+
+    html = next(
+        store.objects[k].decode()
+        for k in store.objects
+        if k.startswith("sermons/") and k.endswith("index.html")
+    )
+    assert "Download Bulletin (PDF)" in html
+    url = f"https://sermons.example.org/{key}"
+    assert f'href="{url}"' in html
+
+    latest = json.loads(store.objects["latest.json"])
+    assert latest["sermon"]["bulletin_url"] == url
+
+    state_key = next(k for k in store.objects if k.startswith("_meta/publications/"))
+    state = json.loads(store.objects[state_key])
+    assert state["bulletin_pdf"]["sha256"] == sha
+    assert state["bulletin_pdf"]["bytes"] == len(BULLETIN)
+    assert state["bulletin_pdf"]["url"] == url
+
+    # rebuild() preserves the bulletin metadata and re-renders the link.
+    output.rebuild()
+    state_after = json.loads(store.objects[state_key])
+    assert state_after["bulletin_pdf"] == state["bulletin_pdf"]
+    html_after = next(
+        store.objects[k].decode()
+        for k in store.objects
+        if k.startswith("sermons/") and k.endswith("index.html")
+    )
+    assert "Download Bulletin (PDF)" in html_after
+
+    # A republish without a bulletin artifact preserves the published bulletin.
+    output.publish(make_request(tmp_path))
+    state_republished = json.loads(store.objects[state_key])
+    assert state_republished["bulletin_pdf"]["sha256"] == sha
+
+
+def test_bulletin_pdf_enabled_without_artifact(tmp_path: Path) -> None:
+    store = FakeS3()
+    publish_with_bulletin_options(store, tmp_path, with_artifact=False, include_bulletin_pdf=True)
+    assert not any(key.startswith("assets/bulletins/") for key in store.objects)
+    html = next(
+        store.objects[key].decode()
+        for key in store.objects
+        if key.startswith("sermons/") and key.endswith("index.html")
+    )
+    assert "Download Bulletin" not in html
+    latest = json.loads(store.objects["latest.json"])
+    assert latest["sermon"]["bulletin_url"] is None
+
+
+def test_bulletin_pdf_disabled_hides_link_but_preserves_state(tmp_path: Path) -> None:
+    store = FakeS3()
+    publish_with_bulletin_options(store, tmp_path, with_artifact=True, include_bulletin_pdf=True)
+    state_key = next(k for k in store.objects if k.startswith("_meta/publications/"))
+
+    # Rebuilding with the option disabled renders no link...
+    disabled = make_output(store)
+    disabled.rebuild()
+    html = next(
+        store.objects[k].decode()
+        for k in store.objects
+        if k.startswith("sermons/") and k.endswith("index.html")
+    )
+    assert "Download Bulletin" not in html
+    latest = json.loads(store.objects["latest.json"])
+    assert latest["sermon"]["bulletin_url"] is None
+
+    # ...and republishing while disabled preserves the stored metadata, so
+    # re-enabling the option restores the link without a new artifact.
+    disabled.publish(make_request(tmp_path))
+    state = json.loads(store.objects[state_key])
+    assert state["bulletin_pdf"]["sha256"] == hashlib.sha256(BULLETIN).hexdigest()
+
+    reenabled = make_output(store, include_bulletin_pdf=True)
+    reenabled.rebuild()
+    html = next(
+        store.objects[k].decode()
+        for k in store.objects
+        if k.startswith("sermons/") and k.endswith("index.html")
+    )
+    assert "Download Bulletin (PDF)" in html
+
+
+def test_bulletin_url_follows_base_url_change(tmp_path: Path) -> None:
+    store = FakeS3()
+    publish_with_bulletin_options(store, tmp_path, with_artifact=True, include_bulletin_pdf=True)
+    moved = make_output(store, include_bulletin_pdf=True, base_url="https://archive.example.org")
+    moved.rebuild()
+    sha = hashlib.sha256(BULLETIN).hexdigest()
+    html = next(
+        store.objects[k].decode()
+        for k in store.objects
+        if k.startswith("sermons/") and k.endswith("index.html")
+    )
+    assert f'href="https://archive.example.org/assets/bulletins/{sha}.pdf"' in html
+    latest = json.loads(store.objects["latest.json"])
+    assert (
+        latest["sermon"]["bulletin_url"]
+        == f"https://archive.example.org/assets/bulletins/{sha}.pdf"
+    )

@@ -186,6 +186,19 @@ date, the manifest attaches the imported service audio to the sermon item instea
 listing a duplicate service-only item. Re-running the import with the same files is
 idempotent.
 
+## Bulletin PDF publishing
+
+The advanced **Include bulletin PDF** option is disabled by default, and disabled
+archives never upload or link bulletins. When enabled and a publication carries a
+`bulletin_pdf` artifact (for example a bulletin exported from a design tool and
+attached to the service), the archive uploads it immutably and content-addressed as
+`assets/bulletins/<sha256>.pdf` with `Content-Type: application/pdf`, records its
+URL, digest, and byte size in the sermon's publication state, and renders a
+**Download Bulletin (PDF)** link on the sermon page. `latest.json` then carries a
+nullable `bulletin_url` field. Publications without a bulletin artifact publish
+unchanged, with no link; previously published bulletin metadata survives rebuilds
+and republishes that carry no replacement artifact.
+
 ## Test connection
 
 **Test connection** checks bucket access, writes one small temporary write-probe object

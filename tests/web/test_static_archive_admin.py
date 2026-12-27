@@ -510,6 +510,66 @@ def test_branding_save_enqueues_rebuild(env: tuple[TestClient, Engine, GeorgConf
     assert len(jobs) == 1
 
 
+def test_bulletin_toggle_enqueues_rebuild(env: tuple[TestClient, Engine, GeorgConfig]) -> None:
+    client, engine, _ = env
+    _login(client, "root")
+    _create_archive(client)
+    mod = _module(engine)
+
+    page = client.get(f"/admin/inputs-outputs/{mod.id}/edit")
+    token = _csrf(page.text)
+    resp = client.post(
+        f"/admin/inputs-outputs/{mod.id}/edit",
+        data=_archive_form(token, opt_include_bulletin_pdf="on"),
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    jobs = [j for j in JobQueue(engine).list() if j.kind == REBUILD_OUTPUT]
+    assert len(jobs) == 1
+
+
+def test_unchanged_legacy_save_without_bulletin_key_enqueues_no_rebuild(
+    env: tuple[TestClient, Engine, GeorgConfig],
+) -> None:
+    """Options saved before `include_bulletin_pdf` existed lack the key; an
+    unchanged save must not count the missing key as a change to `False`."""
+    client, engine, _ = env
+    _login(client, "root")
+    _create_archive(client)
+    mod = _module(engine)
+    queue = JobQueue(engine)
+    for job in queue.list():
+        queue.cancel(job.id)
+
+    with session_factory(engine)() as s:
+        repo = ModuleConfigRepository(s)
+        ver = repo.current_version(mod.id)
+        legacy_options = {k: v for k, v in ver.options.items() if k != "include_bulletin_pdf"}
+        repo.add_version(
+            mod.id,
+            options=legacy_options,
+            renditions=ver.renditions,
+            transcript=ver.transcript,
+            secrets_ciphertext=ver.secrets_ciphertext,
+        )
+        s.commit()
+
+    page = client.get(f"/admin/inputs-outputs/{mod.id}/edit")
+    token = _csrf(page.text)
+    resp = client.post(
+        f"/admin/inputs-outputs/{mod.id}/edit",
+        data=_archive_form(token),
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    active = [
+        j
+        for j in JobQueue(engine).list()
+        if j.kind == REBUILD_OUTPUT and j.status in ("queued", "running")
+    ]
+    assert active == []
+
+
 def test_rebuild_button_enqueues_once(env: tuple[TestClient, Engine, GeorgConfig]) -> None:
     client, engine, _ = env
     _login(client, "root")

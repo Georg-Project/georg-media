@@ -695,6 +695,26 @@ def audio_src(options: StaticArchiveOptions, audio: dict[str, Any]) -> str | Non
     return audio_url(options, str(key)) if key else None
 
 
+def bulletin_href(options: StaticArchiveOptions, state: dict[str, Any]) -> str | None:
+    """Public URL of a state's bulletin PDF, derived from its key like audio URLs.
+
+    Returns None unless the archive opts in with `include_bulletin_pdf`, so
+    disabling the option hides existing links, and the URL follows the current
+    base URL rather than the address captured at publish time.
+    """
+    if not options.include_bulletin_pdf:
+        return None
+    bulletin = state.get("bulletin_pdf")
+    if not isinstance(bulletin, dict):
+        return None
+    key = bulletin.get("key")
+    if key:
+        return audio_url(options, str(key))
+    url = bulletin.get("url")
+    href = safe_href(str(url)) if url else None
+    return href
+
+
 def _audio_duration_seconds(audio: object) -> int | None:
     if not isinstance(audio, dict):
         return None
@@ -1000,6 +1020,14 @@ def sermon_page(
         if audio.get("duration_ms"):
             minutes = round(audio["duration_ms"] / 60000)
             player += f'\n<p class="meta">{minutes} min</p>'
+    bulletin_link = ""
+    href = bulletin_href(options, state)
+    if href:
+        bulletin_link = (
+            '<p class="sermon-actions">'
+            f'<a class="bulletin-link" href="{esc(href)}" '
+            'type="application/pdf">Download Bulletin (PDF)</a></p>'
+        )
     summary = ""
     if state.get("summary"):
         summary = f"<p>{esc(state['summary'])}</p>"
@@ -1009,7 +1037,7 @@ def sermon_page(
         transcript = f'<section class="transcript"><h2>Transcript</h2>\n{rendered}</section>'
     body = (
         f"<article>\n<h1>{esc(title)}</h1>\n{meta_line}\n{topics}\n{summary}\n{scripture}\n"
-        f"{player}\n{transcript}\n</article>"
+        f"{player}\n{bulletin_link}\n{transcript}\n</article>"
     )
     return page_shell(options, branding, title=title, body=body, depth=3)
 
@@ -1517,6 +1545,7 @@ def latest_json(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> 
                 else None
             ),
             "sermon_url": sermon_url(options, state["canonical_path"]),
+            "bulletin_url": bulletin_href(options, state),
         }
     payload = {"schema": 1, "sermon": sermon, "archive_url": options.base}
     return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()

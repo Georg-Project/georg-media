@@ -608,6 +608,32 @@ class StaticArchiveOutput:
             )
             phone_audio[slot] = phone_entry
 
+        bulletin_pdf: dict[str, Any] | None = None
+        prior_bulletin = (prior or {}).get("bulletin_pdf")
+        if isinstance(prior_bulletin, dict) and prior_bulletin:
+            # Preserved even when the option is disabled, so re-enabling it later
+            # restores the link without a republish of the artifact.
+            bulletin_pdf = dict(prior_bulletin)
+        if self.options.include_bulletin_pdf:
+            bulletin_artifact = request.files.get("bulletin_pdf")
+            if bulletin_artifact is not None:
+                bulletin_data = self._verify_artifact(bulletin_artifact)
+                bulletin_rel = f"assets/bulletins/{bulletin_artifact.sha256}.pdf"
+                head = self._store.head(self._key(bulletin_rel))
+                if head is None or head.size != bulletin_artifact.size:
+                    self._store.put(
+                        self._key(bulletin_rel),
+                        bulletin_data,
+                        content_type="application/pdf",
+                        cache_control=IMMUTABLE_CACHE,
+                    )
+                bulletin_pdf = {
+                    "key": bulletin_rel,
+                    "url": render.audio_url(self.options, bulletin_rel),
+                    "sha256": bulletin_artifact.sha256,
+                    "bytes": bulletin_artifact.size,
+                }
+
         meta = request.metadata
         merged = self._merge_skip(request, prior)
         state: dict[str, Any] = {
@@ -641,6 +667,8 @@ class StaticArchiveOutput:
         }
         if phone_audio:
             state["phone_audio"] = phone_audio
+        if bulletin_pdf:
+            state["bulletin_pdf"] = bulletin_pdf
         state["content_hash"] = hashlib.sha256(
             _json_bytes({k: v for k, v in state.items() if k not in ("content_hash", "updated_at")})
         ).hexdigest()

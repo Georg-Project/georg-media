@@ -119,6 +119,13 @@ class StaticArchiveOptions(BaseModel):
         default=None,
         description="Optional HTTPS URL of a custom Dial-a-Sermon greeting MP3.",
     )
+    include_bulletin_pdf: bool = Field(
+        default=False,
+        description=(
+            "Publish a bulletin PDF alongside each sermon when the publication carries "
+            "a bulletin_pdf artifact. Disabled archives never upload or link bulletins."
+        ),
+    )
     church_name: str = Field(min_length=1)
     archive_title: str = Field(min_length=1)
     church_url: str | None = None
