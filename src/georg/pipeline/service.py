@@ -843,17 +843,33 @@ def publish_sermon(
             statuses[target.name] = "waiting"
             continue
         key = publication_key(church_id, sermon_id, target.name)
-        with sessions.begin() as session:
+        with sessions() as session:
             pubs = PublicationRepository(session)
             found = pubs.find(sermon_id, target.name)
-            if found and found.status == "published" and found.revision_id == revision_id:
-                statuses[target.name] = "published"
-                continue
             previous = (
                 _content(session, store, found.published_revision_id, missing_ok=True)
                 if found and found.published_revision_id
                 else None
             )
+        if found and found.status == "published" and found.revision_id == revision_id:
+            current = True
+            currency_check = getattr(target, "publication_is_current", None)
+            if callable(currency_check):
+                try:
+                    current = bool(currency_check(found.publication_key))
+                except Exception as exc:
+                    current = False
+                    log.warning(
+                        "sermon %d: %s publication currency check failed; republishing: %s",
+                        sermon_id,
+                        target.name,
+                        exc,
+                    )
+            if current:
+                statuses[target.name] = "published"
+                continue
+        with sessions.begin() as session:
+            pubs = PublicationRepository(session)
             publication = pubs.prepare(sermon_id, target.name, revision_id, key)
             publication_id = publication.id
             key = publication.publication_key

@@ -76,6 +76,12 @@ INVALIDATION_BATCH_SIZE = 3000
 PHONE_CHUNK_MAX_SECONDS = 300
 PHONE_CHUNK_MAX_BYTES = 8 * 1024 * 1024
 PHONE_PCM_BYTES_PER_SECOND = 32_000
+MEDIA_SELECTION_OPTION_FIELDS = (
+    "rendition",
+    "phone_sermon_rendition",
+    "phone_service_rendition",
+)
+PCM_GENERATION_OPTION_FIELDS = ("phone_stream_pcm",)
 _PHONE_SEGMENT_MARGIN_SECONDS = 0.05
 _PHONE_SEGMENT_MIN_SECONDS = 0.05
 _SLUG_COLLISION = re.compile(r"^\d{4}-\d{2}-\d{2}-")
@@ -133,6 +139,21 @@ class Generated:
 
 def _json_bytes(payload: object) -> bytes:
     return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
+
+
+def _options_fingerprint(options: StaticArchiveOptions, names: tuple[str, ...]) -> str:
+    values = {name: getattr(options, name) for name in names}
+    return hashlib.sha256(_json_bytes(values)).hexdigest()
+
+
+def media_selection_fingerprint(options: StaticArchiveOptions) -> str:
+    """Stable fingerprint of options that choose per-sermon source renditions."""
+    return _options_fingerprint(options, MEDIA_SELECTION_OPTION_FIELDS)
+
+
+def pcm_generation_fingerprint(options: StaticArchiveOptions) -> str:
+    """Stable fingerprint of options reconcilable from archive-hosted phone media."""
+    return _options_fingerprint(options, PCM_GENERATION_OPTION_FIELDS)
 
 
 def _mime_ext(mime: str) -> str:
@@ -373,6 +394,38 @@ class StaticArchiveOutput:
             url=url,
         )
 
+    def publication_is_current(self, publication_key: str) -> bool:
+        """Whether the target state reflects this output's media-generation options.
+
+        This additive capability lets core keep normal revision idempotency while still
+        re-entering the output when options such as `phone_stream_pcm` changed. States
+        written before fingerprints existed are judged from their observable media shape,
+        so upgrading Georg alone does not invalidate every publication.
+        """
+        state = self._read_state(publication_key)
+        if state is None or state.get("state") != "published":
+            return False
+        selection_fingerprint = state.get("media_selection_hash")
+        generation_fingerprint = state.get("pcm_generation_hash")
+        phone_audio = state.get("phone_audio")
+        phone_audio = dict(phone_audio) if isinstance(phone_audio, dict) else {}
+        if (
+            selection_fingerprint is not None
+            and selection_fingerprint != media_selection_fingerprint(self.options)
+        ):
+            return False
+        if (
+            generation_fingerprint is not None
+            and generation_fingerprint != pcm_generation_fingerprint(self.options)
+        ):
+            return False
+        for entry in phone_audio.values():
+            if not isinstance(entry, dict):
+                continue
+            if not self._phone_entry_matches_pcm_option(entry):
+                return False
+        return True
+
     # ----- publish -------------------------------------------------------
 
     def _verify_artifact(self, artifact: ArtifactRef) -> bytes:
@@ -491,6 +544,110 @@ class StaticArchiveOutput:
                 segment_seconds = max(_PHONE_SEGMENT_MIN_SECONDS, segment_seconds * 0.75)
                 attempt += 1
 
+    def _write_phone_pcm(self, pcm_data: bytes) -> tuple[dict[str, Any], int]:
+        """Upload one immutable PCM object; return its state entry plus write count."""
+        if not pcm_data:
+            raise ModuleError(f"{self.name}: phone PCM transcode is empty")
+        pcm_sha256 = hashlib.sha256(pcm_data).hexdigest()
+        pcm_rel = f"assets/media/{pcm_sha256}.pcm"
+        uploaded = 0
+        head = self._store.head(self._key(pcm_rel))
+        if head is None or head.size != len(pcm_data):
+            self._store.put(
+                self._key(pcm_rel),
+                pcm_data,
+                content_type="application/octet-stream",
+                cache_control=IMMUTABLE_CACHE,
+            )
+            uploaded += 1
+        return (
+            {
+                "key": pcm_rel,
+                "sha256": pcm_sha256,
+                "size": len(pcm_data),
+                "mime": "application/octet-stream",
+                "encoding": "pcm_s16le",
+                "sample_rate": 16000,
+                "channels": 1,
+                "duration_ms": len(pcm_data) * 1000 // PHONE_PCM_BYTES_PER_SECOND,
+            },
+            uploaded,
+        )
+
+    def _store_phone_pcm(self, data: bytes) -> tuple[dict[str, Any], int]:
+        """Transcode and upload one immutable PCM object; return entry plus write count."""
+        return self._write_phone_pcm(self._pcm_transcoder(data))
+
+    def _store_phone_pcm_parts(self, parts: list[bytes]) -> tuple[dict[str, Any], int]:
+        """Transcode ordered source parts independently and concatenate their PCM frames."""
+        pcm_parts = []
+        for part in parts:
+            pcm_part = self._pcm_transcoder(part)
+            if not pcm_part:
+                raise ModuleError(f"{self.name}: phone PCM transcode is empty")
+            pcm_parts.append(pcm_part)
+        return self._write_phone_pcm(b"".join(pcm_parts))
+
+    def _phone_entry_source_parts(self, entry: dict[str, Any]) -> list[bytes]:
+        """Verified ordered bytes of one archive-hosted phone entry."""
+        chunks = entry.get("chunks")
+        parts = chunks if isinstance(chunks, list) and chunks else [entry]
+        data_parts: list[bytes] = []
+        for part in parts:
+            if not isinstance(part, dict):
+                raise ModuleError(f"{self.name}: malformed phone audio chunk state")
+            rel_key = part.get("key")
+            if not isinstance(rel_key, str) or not rel_key:
+                raise ModuleError(f"{self.name}: phone audio chunk state lacks an object key")
+            data = self._store.get(self._key(rel_key))
+            if data is None:
+                raise ModuleError(f"{self.name}: phone audio object {rel_key!r} is missing")
+            size = part.get("size")
+            sha256 = part.get("sha256")
+            if isinstance(size, int) and len(data) != size:
+                raise ModuleError(f"{self.name}: phone audio object {rel_key!r} size mismatch")
+            if isinstance(sha256, str) and hashlib.sha256(data).hexdigest() != sha256:
+                raise ModuleError(f"{self.name}: phone audio object {rel_key!r} sha256 mismatch")
+            data_parts.append(data)
+        return data_parts
+
+    def _phone_pcm_reference_available(self, pcm: object) -> bool:
+        """Whether one state PCM reference is structurally valid and present in storage."""
+        if not isinstance(pcm, dict):
+            return False
+        key = pcm.get("key")
+        sha256 = pcm.get("sha256")
+        size = pcm.get("size")
+        if not isinstance(key, str) or not key or not isinstance(sha256, str) or not sha256:
+            return False
+        if key != f"assets/media/{sha256}.pcm":
+            return False
+        head = self._store.head(self._key(key))
+        if head is None:
+            return False
+        return isinstance(size, int) and head.size == size
+
+    def _phone_entry_matches_pcm_option(self, entry: dict[str, Any]) -> bool:
+        """Whether a phone entry's PCM representation is present and matches the option."""
+        if not self.options.phone_stream_pcm:
+            return "pcm" not in entry
+        return self._phone_pcm_reference_available(entry.get("pcm"))
+
+    def _with_phone_pcm(self, entry: dict[str, Any]) -> dict[str, Any]:
+        """A phone entry whose PCM representation matches the current option."""
+        if not self.options.phone_stream_pcm:
+            if "pcm" not in entry:
+                return entry
+            updated = dict(entry)
+            updated.pop("pcm", None)
+            return updated
+        if self._phone_pcm_reference_available(entry.get("pcm")):
+            return entry
+        pcm_entry, _uploaded = self._store_phone_pcm_parts(self._phone_entry_source_parts(entry))
+        updated = dict(entry)
+        updated["pcm"] = pcm_entry
+        return updated
+
     def _store_phone_audio(
         self, data: bytes, mime: str, duration_ms: int | None
     ) -> tuple[dict[str, Any], int]:
@@ -523,30 +680,8 @@ class StaticArchiveOutput:
 
         pcm_entry: dict[str, Any] | None = None
         if self.options.phone_stream_pcm:
-            pcm_data = self._pcm_transcoder(data)
-            if not pcm_data:
-                raise ModuleError(f"{self.name}: phone PCM transcode is empty")
-            pcm_sha256 = hashlib.sha256(pcm_data).hexdigest()
-            pcm_rel = f"assets/media/{pcm_sha256}.pcm"
-            head = self._store.head(self._key(pcm_rel))
-            if head is None or head.size != len(pcm_data):
-                self._store.put(
-                    self._key(pcm_rel),
-                    pcm_data,
-                    content_type="application/octet-stream",
-                    cache_control=IMMUTABLE_CACHE,
-                )
-                uploaded += 1
-            pcm_entry = {
-                "key": pcm_rel,
-                "sha256": pcm_sha256,
-                "size": len(pcm_data),
-                "mime": "application/octet-stream",
-                "encoding": "pcm_s16le",
-                "sample_rate": 16000,
-                "channels": 1,
-                "duration_ms": len(pcm_data) * 1000 // PHONE_PCM_BYTES_PER_SECOND,
-            }
+            pcm_entry, pcm_uploaded = self._store_phone_pcm(data)
+            uploaded += pcm_uploaded
 
         if duration_ms is not None:
             total_duration_ms = duration_ms
@@ -593,6 +728,7 @@ class StaticArchiveOutput:
         audio_rel = self._store_media_artifact(artifact, audio_data)
 
         phone_audio = dict((prior or {}).get("phone_audio") or {})
+        replaced_phone_slots: set[str] = set()
         for slot, rendition_name in (
             ("sermon", self.options.phone_sermon_rendition),
             ("service", self.options.phone_service_rendition),
@@ -607,6 +743,13 @@ class StaticArchiveOutput:
                 phone_data, phone_artifact.mime, phone_artifact.duration_ms
             )
             phone_audio[slot] = phone_entry
+            replaced_phone_slots.add(slot)
+        phone_audio = {
+            slot: self._with_phone_pcm(entry)
+            if isinstance(entry, dict) and slot not in replaced_phone_slots
+            else entry
+            for slot, entry in phone_audio.items()
+        }
 
         bulletin_pdf: dict[str, Any] | None = None
         prior_bulletin = (prior or {}).get("bulletin_pdf")
@@ -664,6 +807,8 @@ class StaticArchiveOutput:
             },
             "first_published_at": ((prior or {}).get("first_published_at") or now),
             "updated_at": now,
+            "media_selection_hash": media_selection_fingerprint(self.options),
+            "pcm_generation_hash": pcm_generation_fingerprint(self.options),
         }
         if phone_audio:
             state["phone_audio"] = phone_audio
@@ -1797,6 +1942,77 @@ class StaticArchiveOutput:
             return None
         return key if isinstance(key, str) and key else None
 
+    def _reconcile_phone_pcm(self, states: list[dict[str, Any]]) -> None:
+        """Reconcile state media metadata with the current media-generation options.
+
+        Source MP3 bytes are read back from the archive's immutable phone chunks and
+        verified against their state hashes, so this works after local retention cleanup.
+        """
+        now = self._clock().astimezone(UTC).isoformat()
+        current_generation = pcm_generation_fingerprint(self.options)
+        for index, state in enumerate(states):
+            if state.get("state") != "published":
+                continue
+            publication_key = state.get("publication_key")
+            if not isinstance(publication_key, str) or not publication_key:
+                raise ModuleError(f"{self.name}: published state lacks a publication key")
+            existing_audio = state.get("phone_audio")
+            existing_audio = dict(existing_audio) if isinstance(existing_audio, dict) else {}
+            changed = False
+            phone_audio: dict[str, Any] = {}
+            try:
+                for slot, entry in existing_audio.items():
+                    if isinstance(entry, dict):
+                        normalized = self._with_phone_pcm(entry)
+                        changed = changed or normalized != entry
+                        phone_audio[slot] = normalized
+                    else:
+                        phone_audio[slot] = entry
+            except ModuleError as exc:
+                log.warning(
+                    "%s: skipping PCM reconciliation for %s: %s",
+                    self.name,
+                    publication_key,
+                    exc,
+                )
+                continue
+            stored_generation = state.get("pcm_generation_hash")
+            generation_changed = (
+                stored_generation is not None and stored_generation != current_generation
+            )
+            if not changed and not generation_changed:
+                continue
+            fresh = self._read_state(publication_key)
+            if fresh is None or fresh.get("state") != "published":
+                continue
+            fresh = render.normalize_state(fresh)
+            fresh_audio = fresh.get("phone_audio")
+            fresh_audio = dict(fresh_audio) if isinstance(fresh_audio, dict) else {}
+            if fresh_audio != existing_audio:
+                log.info(
+                    "%s: skipping PCM state write for %s; state changed during rebuild",
+                    self.name,
+                    publication_key,
+                )
+                states[index] = fresh
+                continue
+            updated = dict(fresh)
+            if phone_audio:
+                updated["phone_audio"] = phone_audio
+            updated["updated_at"] = now
+            updated["pcm_generation_hash"] = current_generation
+            updated["content_hash"] = hashlib.sha256(
+                _json_bytes(
+                    {
+                        key: value
+                        for key, value in updated.items()
+                        if key not in ("content_hash", "updated_at")
+                    }
+                )
+            ).hexdigest()
+            self._write_state(publication_key, updated)
+            states[index] = updated
+
     def _fill_missing_durations(self, states: list[dict[str, Any]]) -> None:
         """Probe and persist duration_ms for published audio states that lack it."""
         missing_by_key: dict[str, list[dict[str, Any]]] = {}
@@ -1866,11 +2082,14 @@ class StaticArchiveOutput:
         """Regenerate HTML/CSS/assets/catalog/search/feed from S3 state alone.
 
         Audio is never re-uploaded: immutable keys already present are skipped, and
-        no local files are read, so rebuild works after retention cleanup. Any
-        published audio state missing `duration_ms` is probed once and persisted.
+        no local files are read, so rebuild works after retention cleanup. Missing PCM
+        representations are transcoded from the archive's immutable phone chunks when
+        `phone_stream_pcm` is enabled. Any published audio state missing `duration_ms`
+        is probed once and persisted.
         """
         states = self._scan_states()
         self._assert_first_write_ownership()
+        self._reconcile_phone_pcm(states)
         self._fill_missing_durations(states)
         self._build_site(states, verify_existing=True)
 

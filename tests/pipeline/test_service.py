@@ -269,6 +269,17 @@ class FakeOutput:
         return ExternalRef(target=self.name, external_id=f"id-{len(self.requests)}")
 
 
+class CurrencyCheckingOutput(FakeOutput):
+    def __init__(self, name: str, renditions: set[str]) -> None:
+        super().__init__(name, renditions)
+        self.current = True
+        self.checked_keys: list[str] = []
+
+    def publication_is_current(self, publication_key: str) -> bool:
+        self.checked_keys.append(publication_key)
+        return self.current
+
+
 def processed(config: GeorgConfig, engine: Engine) -> tuple[int, int]:
     sessions = session_factory(engine)
     [service_id] = discover(config, sessions, JobQueue(engine))
@@ -538,6 +549,26 @@ def test_publish_requires_approval_then_publishes_once(config: GeorgConfig, engi
         pubs = {p.target_name: p for p in PublicationRepository(s).for_sermon(sermon_id)}
         assert pubs["website"].status == "published"
         assert pubs["website"].external_id == "id-2"
+
+
+def test_publish_uses_optional_output_currency_check(config: GeorgConfig, engine: Engine) -> None:
+    config = config.model_copy(
+        update={"review": config.review.model_copy(update={"require_approval": False})}
+    )
+    sessions = session_factory(engine)
+    sermon_id, _revision_id = processed(config, engine)
+    output = CurrencyCheckingOutput("archive", {"sermon"})
+
+    assert publish_sermon(config, sessions, sermon_id, outputs=[output]) == {"archive": "published"}
+    assert len(output.requests) == 1
+    assert publish_sermon(config, sessions, sermon_id, outputs=[output]) == {"archive": "published"}
+    assert len(output.requests) == 1
+    assert output.checked_keys == [output.requests[0].publication_key]
+
+    output.current = False
+    assert publish_sermon(config, sessions, sermon_id, outputs=[output]) == {"archive": "published"}
+    assert len(output.requests) == 2
+    assert output.checked_keys == [output.requests[0].publication_key] * 2
 
 
 def test_publish_skips_a_superseded_revision(config: GeorgConfig, engine: Engine) -> None:

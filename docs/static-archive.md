@@ -159,14 +159,23 @@ with FFmpeg to raw 16 kHz mono signed 16-bit little-endian PCM. PCM objects are 
 content-addressed as `assets/media/<sha256>.pcm`, and served as `application/octet-stream`.
 The manifest then includes optional nullable `sermon_pcm_url` and `service_pcm_url` fields
 for tracks with PCM objects while retaining schema version 1; Lambda deployments and older consumers can ignore them.
-Enabling the option does not retroactively retranscode already-published states, because the
-archive's public state does not retain source bytes. New publications generate PCM after the
-option is enabled, and legacy phone-service MP3s can be re-imported. `Publish again` does not
-retrofit ordinary already-published revisions because core publishing skips a revision the
-output already holds; that open product decision is tracked in
-[docs/open-questions.md](open-questions.md). The optional ECS streamer in
+The output records separate fingerprints of its source-rendition selection and PCM generation
+options in the core publication states it writes. When either fingerprint differs, core publishing re-enters
+the output's normal idempotent publish path instead of skipping solely because the same revision
+was previously published; unchanged options still skip normally. Archive rebuild may advance the
+PCM fingerprint only after actually reconciling archived media, so source-selection changes still
+re-enter publication rather than being silently marked current.
+
+Enabling the option also retrofits already-published phone tracks during the next archive
+rebuild. Because the ordered phone MP3 chunks are immutable archive objects, rebuild reads them
+back, verifies their state-recorded sizes and SHA-256 hashes, transcodes the ordered chunks independently,
+concatenates the resulting PCM frames, and updates the publication state and manifest. This works
+after local retention cleanup and does not require re-importing legacy phone-service MP3s.
+Disabling the option removes PCM references from publication state during reconciliation;
+immutable objects already written under `assets/media/` are retained under the archive's
+no-garbage-collection media policy. The optional ECS streamer in
 [docs/dial-a-sermon.md](dial-a-sermon.md#optional-ecs-pcm-streaming-tier) uses these objects;
-leaving the option disabled produces no extra storage objects.
+never enabling the option produces no extra storage objects.
 
 Churches moving from an existing Dial-a-Sermon server can import full-service MP3s
 named exactly `YYYY-MM-DD.mp3`:
