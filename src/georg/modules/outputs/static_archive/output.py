@@ -82,6 +82,7 @@ MEDIA_SELECTION_OPTION_FIELDS = (
     "phone_service_rendition",
 )
 PCM_GENERATION_OPTION_FIELDS = ("phone_stream_pcm",)
+BULLETIN_OPTION_FIELDS = ("include_bulletin_pdf",)
 _PHONE_SEGMENT_MARGIN_SECONDS = 0.05
 _PHONE_SEGMENT_MIN_SECONDS = 0.05
 _SLUG_COLLISION = re.compile(r"^\d{4}-\d{2}-\d{2}-")
@@ -154,6 +155,11 @@ def media_selection_fingerprint(options: StaticArchiveOptions) -> str:
 def pcm_generation_fingerprint(options: StaticArchiveOptions) -> str:
     """Stable fingerprint of options reconcilable from archive-hosted phone media."""
     return _options_fingerprint(options, PCM_GENERATION_OPTION_FIELDS)
+
+
+def bulletin_option_fingerprint(options: StaticArchiveOptions) -> str:
+    """Stable fingerprint of options affecting bulletin artifact publication."""
+    return _options_fingerprint(options, BULLETIN_OPTION_FIELDS)
 
 
 def _mime_ext(mime: str) -> str:
@@ -407,6 +413,7 @@ class StaticArchiveOutput:
             return False
         selection_fingerprint = state.get("media_selection_hash")
         generation_fingerprint = state.get("pcm_generation_hash")
+        stored_bulletin_option_fingerprint = state.get("bulletin_options_hash")
         phone_audio = state.get("phone_audio")
         phone_audio = dict(phone_audio) if isinstance(phone_audio, dict) else {}
         if (
@@ -418,6 +425,20 @@ class StaticArchiveOutput:
             generation_fingerprint is not None
             and generation_fingerprint != pcm_generation_fingerprint(self.options)
         ):
+            return False
+        if (
+            stored_bulletin_option_fingerprint is not None
+            and stored_bulletin_option_fingerprint != bulletin_option_fingerprint(self.options)
+        ):
+            return False
+        if (
+            stored_bulletin_option_fingerprint is None
+            and self.options.include_bulletin_pdf
+            and not state.get("bulletin_pdf")
+        ):
+            # States written before this fingerprint existed cannot prove whether the
+            # artifact was offered to the output. Republish once; the new fingerprint
+            # then prevents a repeating publish loop when no bulletin exists.
             return False
         for entry in phone_audio.values():
             if not isinstance(entry, dict):
@@ -809,6 +830,7 @@ class StaticArchiveOutput:
             "updated_at": now,
             "media_selection_hash": media_selection_fingerprint(self.options),
             "pcm_generation_hash": pcm_generation_fingerprint(self.options),
+            "bulletin_options_hash": bulletin_option_fingerprint(self.options),
         }
         if phone_audio:
             state["phone_audio"] = phone_audio

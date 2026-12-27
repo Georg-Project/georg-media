@@ -211,6 +211,52 @@ def test_revision_source_parts_backfill_uses_currently_included_parts(tmp_path: 
     assert nullable == 1
 
 
+def test_bulletin_pdf_migration_preserves_rows_and_reverses(tmp_path: Path) -> None:
+    path = tmp_path / "old.sqlite3"
+    upgrade(path, "0015")
+    engine = create_engine(path)
+    sha = "a" * 64
+    bulletin_sha = "b" * 64
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO services (id, source_type, source_ref, hints_json, discovered_at,"
+                    " cache_entries) VALUES (1, 'local_folder', 'svc', '{}', '2026-11-01', '[]')"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO artifacts (service_id, kind, storage_key, sha256, size, mime,"
+                    " meta_json, created_at) VALUES (1, 'rendition', :sha, :sha, 10,"
+                    " 'audio/mpeg', '{}', '2026-11-01')"
+                ),
+                {"sha": sha},
+            )
+        upgrade(path)
+        with engine.begin() as conn:
+            assert conn.execute(text("SELECT sha256 FROM artifacts")).all() == [(sha,)]
+            conn.execute(
+                text(
+                    "INSERT INTO artifacts (service_id, kind, storage_key, sha256, size, mime,"
+                    " meta_json, created_at) VALUES (1, 'bulletin_pdf', :sha, :sha, 20,"
+                    " 'application/pdf', '{}', '2026-11-01')"
+                ),
+                {"sha": bulletin_sha},
+            )
+            assert conn.execute(
+                text("SELECT sha256 FROM artifacts WHERE kind = 'bulletin_pdf'")
+            ).all() == [(bulletin_sha,)]
+        command.downgrade(alembic_config(path), "0015")
+        with engine.connect() as conn:
+            assert conn.execute(text("SELECT kind, sha256 FROM artifacts")).all() == [
+                ("rendition", sha)
+            ]
+            assert conn.execute(text("PRAGMA foreign_key_check")).all() == []
+    finally:
+        engine.dispose()
+
+
 def test_pending_migration_writes_a_consistent_backup(tmp_path: Path) -> None:
     path = tmp_path / "g.sqlite3"
     upgrade(path, "0001")

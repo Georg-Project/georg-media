@@ -159,8 +159,8 @@ with FFmpeg to raw 16 kHz mono signed 16-bit little-endian PCM. PCM objects are 
 content-addressed as `assets/media/<sha256>.pcm`, and served as `application/octet-stream`.
 The manifest then includes optional nullable `sermon_pcm_url` and `service_pcm_url` fields
 for tracks with PCM objects while retaining schema version 1; Lambda deployments and older consumers can ignore them.
-The output records separate fingerprints of its source-rendition selection and PCM generation
-options in the core publication states it writes. When either fingerprint differs, core publishing re-enters
+The output records separate fingerprints of its source-rendition selection, PCM generation,
+and bulletin-publication options in the core publication states it writes. When one differs, core publishing re-enters
 the output's normal idempotent publish path instead of skipping solely because the same revision
 was previously published; unchanged options still skip normally. Archive rebuild may advance the
 PCM fingerprint only after actually reconciling archived media, so source-selection changes still
@@ -199,14 +199,17 @@ idempotent.
 
 The advanced **Include bulletin PDF** option is disabled by default, and disabled
 archives never upload or link bulletins. When enabled and a publication carries a
-`bulletin_pdf` artifact (for example a bulletin exported from a design tool and
-attached to the service), the archive uploads it immutably and content-addressed as
+`bulletin_pdf` artifact — for example a Marq-exported bulletin or a companion `.pdf`
+document catalogued with the service — the archive uploads it immutably and content-addressed as
 `assets/bulletins/<sha256>.pdf` with `Content-Type: application/pdf`, records its
 URL, digest, and byte size in the sermon's publication state, and renders a
 **Download Bulletin (PDF)** link on the sermon page. `latest.json` then carries a
 nullable `bulletin_url` field. Publications without a bulletin artifact publish
 unchanged, with no link; previously published bulletin metadata survives rebuilds
-and republishes that carry no replacement artifact.
+and republishes that carry no replacement artifact. Changing the option is part of
+the output's publication fingerprint: rebuilds can show or hide an already recorded
+bulletin, and publication re-entry after enabling the option can upload a catalogued
+artifact that was not previously published.
 
 ## Test connection
 

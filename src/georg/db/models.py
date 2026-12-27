@@ -67,6 +67,7 @@ ARTIFACT_KINDS: Final = (
     "transcript_formatted",
     "metadata_proposal",
     "rendition",
+    "bulletin_pdf",
 )
 
 
