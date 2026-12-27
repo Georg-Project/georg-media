@@ -18,6 +18,7 @@ from importlib import import_module
 from pathlib import Path
 from typing import Annotated, Any, Final
 
+import httpx
 from fastapi import Depends, FastAPI, Form, Request
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from sqlalchemy.exc import IntegrityError
@@ -29,6 +30,7 @@ from georg.core.checks import CheckResult, ConnectionCheck
 from georg.core.config import GeorgConfig
 from georg.core.errors import ConfigError
 from georg.core.settings import apply_overrides, assemble_config, value_at
+from georg.db.marq_store import MARQ_SETTINGS_KEY
 from georg.db.models import USER_ROLES
 from georg.db.module_store import active_module_snapshots, make_secret_resolver, save_module_version
 from georg.db.repositories import (
@@ -80,6 +82,7 @@ class AdminDeps:
     redirect: Callable[[str], Response]
     flash: Callable[..., None]
     reload_config: Callable[[], None]
+    marq_transport: httpx.BaseTransport | None = None
 
 
 class FormProblem(Exception):
@@ -599,7 +602,11 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
 
     def load_overrides() -> dict[str, Any]:
         with readers() as session:
-            return SettingsRepository(session).values()
+            return {
+                key: value
+                for key, value in SettingsRepository(session).values().items()
+                if key != MARQ_SETTINGS_KEY
+            }
 
     def apply_database_settings() -> dict[str, Any]:
         """Refresh the shared runtime config from file + DB; returns the override rows."""
@@ -893,4 +900,17 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
         flash=flash,
         apply_database_settings=apply_database_settings,
         signin_page=signin_page,
+    )
+
+    from georg.web.marq_admin import register_marq_routes
+
+    register_marq_routes(
+        app,
+        sessions=sessions,
+        readers=readers,
+        admin_user=admin_user,
+        render=render,
+        redirect=redirect,
+        flash=flash,
+        marq_transport=deps.marq_transport,
     )

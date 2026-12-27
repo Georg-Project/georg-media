@@ -32,6 +32,7 @@ from georg.core.types import (
     SourceItem,
     SourcePart,
 )
+from georg.db.marq_store import MarqRepository
 from georg.db.models import Artifact, Service
 from georg.db.module_store import make_secret_resolver
 from georg.db.repositories import (
@@ -45,6 +46,8 @@ from georg.db.repositories import (
 )
 from georg.documents import extract_text, is_supported
 from georg.jobs.queue import JobQueue
+from georg.marq.client import MarqClient
+from georg.marq.matcher import match_bulletin_project
 from georg.media import ffmpeg
 from georg.pipeline.local import (
     CUT_PREVIEWS,
@@ -373,6 +376,12 @@ def _run(
         and generator.uses_documents
     ):
         document_texts = _document_texts(source, item, cache.root / "documents")
+    if metadata_override is None:
+        bulletin = _fetch_marq_bulletin(sessions, item, work / "documents")
+        if bulletin is not None:
+            text = extract_text(bulletin, bulletin.name)
+            if text:
+                document_texts = {**document_texts, bulletin.name: text}
     run_cache = copy.copy(cache)
     run_cache.used = set()
     result = run_local(
@@ -390,6 +399,86 @@ def _run(
         format_transcript=format_transcript,
     )
     return result, out_dir, run_cache.used
+
+
+def _project_id(project: Mapping[str, object]) -> str | None:
+    for key in ("id", "projectId", "project_id"):
+        value = project.get(key)
+        if isinstance(value, str) and value:
+            return value
+        if isinstance(value, int):
+            return str(value)
+    return None
+
+
+def _fetch_marq_bulletin(
+    sessions: sessionmaker[Session], item: SourceItem, dest_dir: Path
+) -> Path | None:
+    """Best-effort Marq bulletin export; every failure only logs a warning.
+
+    The PDF is left in the service work directory even though it cannot currently
+    be catalogued as a `bulletin_pdf` artifact: artifact kinds are fixed by the
+    existing database CHECK constraint and this integration is schema-change-free.
+    """
+    if item.service_date is None:
+        return None
+    try:
+        with sessions() as session:
+            settings = MarqRepository(session).load()
+        if not settings.enabled:
+            return None
+        if not settings.configured or not settings.authorized:
+            log.warning(
+                "service %s: Marq bulletin import is enabled but not configured and authorized",
+                item.source_ref,
+            )
+            return None
+        assert settings.client_id is not None
+        assert settings.client_secret is not None
+        assert settings.access_token is not None
+        assert settings.refresh_token is not None
+
+        def persist(
+            access_token: str,
+            refresh_token: str,
+            expires_at: datetime | None,
+            expected_refresh_token: str,
+        ) -> None:
+            with sessions.begin() as session:
+                MarqRepository(session).save_tokens(
+                    access_token=access_token,
+                    refresh_token=refresh_token,
+                    expires_at=expires_at,
+                    expected_refresh_token=expected_refresh_token,
+                )
+
+        with MarqClient(
+            client_id=settings.client_id,
+            client_secret=settings.client_secret,
+            access_token=settings.access_token,
+            refresh_token=settings.refresh_token,
+            expires_at=settings.expires_at,
+            persist_tokens=persist,
+        ) as client:
+            projects = client.list_projects(parent=settings.folder_id)
+            project = match_bulletin_project(projects, item.service_date, item.title)
+            if project is None:
+                log.warning(
+                    "service %s: no Marq bulletin project matches %s",
+                    item.source_ref,
+                    item.service_date.isoformat(),
+                )
+                return None
+            project_id = _project_id(project)
+            if project_id is None:
+                log.warning("service %s: matching Marq project has no id", item.source_ref)
+                return None
+            return client.export_pdf(project_id, dest_dir / "marq-bulletin.pdf", dpi=settings.dpi)
+    except Exception as exc:
+        # Marq evidence is always optional: malformed API data, token persistence
+        # failures, and client bugs must not turn into audio-processing failures.
+        log.warning("service %s: Marq bulletin unavailable: %s", item.source_ref, exc)
+        return None
 
 
 def _document_texts(source: InputSource, item: SourceItem, dest_dir: Path) -> dict[str, str]:

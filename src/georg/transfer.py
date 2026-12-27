@@ -37,6 +37,7 @@ from georg.core.assets import assets_root, parse_asset_ref
 from georg.core.config import GeorgConfig
 from georg.core.errors import GeorgError
 from georg.db.engine import create_engine, database_path, session_factory
+from georg.db.marq_store import MARQ_SETTINGS_KEY
 from georg.db.migrate import current_revision, scripts, upgrade
 from georg.db.models import Job, ModuleConfig, Publication, Sermon, Service, StageRun
 from georg.db.repositories import AuditRepository, IdentityRepository
@@ -127,7 +128,7 @@ def _rewrite_paths(db_path: Path, replacements: Mapping[str, str]) -> int:
 
 
 def _scrub_secrets(db: Path) -> None:
-    """Clear encrypted and literal module and WordPress sign-in secrets from a snapshot."""
+    """Clear encrypted and literal integration secrets from a snapshot."""
     from georg.core.config import SECRET_PREFIX
     from georg.core.secrets import DB_SECRET_PLACEHOLDER, DB_SECRET_PREFIX, MODULE_SECRET_FIELDS
 
@@ -142,7 +143,10 @@ def _scrub_secrets(db: Path) -> None:
         oidc_table = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'oidc_auth_versions'"
         ).fetchone()
-        if not module_table and not auth_table and not oidc_table:
+        settings_table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'setting_overrides'"
+        ).fetchone()
+        if not module_table and not auth_table and not oidc_table and not settings_table:
             return
 
         module_scrubbed: list[tuple[str, int]] = []
@@ -237,6 +241,10 @@ def _scrub_secrets(db: Path) -> None:
                         "UPDATE oidc_auth_versions SET client_secret_ref = ? WHERE id = ?",
                         (DB_SECRET_PLACEHOLDER, ver_id),
                     ).rowcount
+            if settings_table:
+                changed += conn.execute(
+                    "DELETE FROM setting_overrides WHERE key = ?", (MARQ_SETTINGS_KEY,)
+                ).rowcount
             for _, sql in triggers:
                 conn.execute(sql)
             conn.commit()
