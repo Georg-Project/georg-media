@@ -215,7 +215,15 @@ def process_service(
     )
     with sessions.begin() as session:
         sermon_audio_id = _store_files(
-            session, store, config, service_id, result, out_dir, source_part_refs, bulletin=bulletin
+            session,
+            store,
+            config,
+            service_id,
+            result,
+            out_dir,
+            source_part_refs,
+            bulletin=bulletin,
+            refresh_bulletin=True,
         )
         _record_run(session, service_id, cache.root, used)
         sermons = SermonRepository(session)
@@ -594,10 +602,16 @@ def _store_files(
     *,
     transcript: bool = True,
     bulletin: _BulletinDocument | None = None,
+    refresh_bulletin: bool = False,
 ) -> int | None:
     """Store a run's files as artifacts; return the sermon audio's artifact ID."""
-    if bulletin is not None:
-        _catalog_bulletin(session, store, service_id, bulletin)
+    if refresh_bulletin:
+        if bulletin is not None:
+            _catalog_bulletin(session, store, service_id, bulletin)
+        else:
+            artifacts = ArtifactRepository(session)
+            for artifact in artifacts.for_service(service_id, "bulletin_pdf"):
+                session.delete(artifact)
     spans = {spec.name: spec.span for spec in config.renditions}
     preview_spans = {name: span for span, name in CUT_PREVIEWS.items()}
     files = [(n, p) for n, p in result.files.items() if transcript or n != "transcript"]

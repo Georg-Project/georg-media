@@ -173,6 +173,18 @@ def test_companion_pdf_is_catalogued_as_bulletin_pdf(tmp_path: Path, engine: Eng
         assert bulletin.size == len(pdf_bytes(BULLETIN_PAGES))
 
 
+def test_reprocess_without_companion_removes_stale_bulletin(tmp_path: Path, engine: Engine) -> None:
+    config = _config(tmp_path)
+    service_id, _sermon_id, _revision_id = _process(config, engine)
+    (tmp_path / "drive" / "SPX 11.01.26" / "bulletin.pdf").unlink()
+
+    procs = dataclasses.replace(processors(), metadata=TestMetadata())
+    sessions = session_factory(engine)
+    assert process_service(config, sessions, service_id, procs, reprocess=True) is not None
+    with sessions() as session:
+        assert ArtifactRepository(session).for_service(service_id, "bulletin_pdf") == []
+
+
 def test_missing_bulletin_file_does_not_block_publication(tmp_path: Path, engine: Engine) -> None:
     config = _config(tmp_path)
     service_id, sermon_id, revision_id = _process(config, engine)
