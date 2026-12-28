@@ -1297,8 +1297,9 @@ def _files_for_target(content: _Content, target: OutputTarget) -> dict[str, Arti
     video_rendition = content.video_output_renditions.get(target.name)
     files: dict[str, ArtifactRef] = {}
     for name in target.renditions:
-        if name == video_rendition and name in content.video_files:
-            files[name] = content.video_files[name]
+        if name == video_rendition:
+            if name in content.video_files:
+                files[name] = content.video_files[name]
         elif name in content.files:
             files[name] = content.files[name]
     return files
