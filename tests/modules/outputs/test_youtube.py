@@ -193,9 +193,9 @@ def test_existing_video_updates_metadata_without_upload(tmp_path: Path) -> None:
     (body,) = put_bodies
     assert body["id"] == VIDEO_ID
     assert body["snippet"]["title"] == "Test sermon"
-    assert body["status"]["privacyStatus"] == "unlisted"
+    # updates touch only the snippet: privacy set on YouTube is never reapplied
+    assert "status" not in body
     # no upload-session initiation: no duplicate video
-    assert not any(r.url.path == "/upload/youtube/v3/videos" for r in [])
 
 
 def test_chapters_formatted_into_description(tmp_path: Path) -> None:
@@ -296,6 +296,23 @@ def test_quota_error_is_retryable(tmp_path: Path) -> None:
     with pytest.raises(ModuleError) as excinfo:
         out.publish(req)
     assert excinfo.value.retryable
+
+
+def test_playlist_failure_after_upload_still_returns_ref(tmp_path: Path) -> None:
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.host == "oauth2.googleapis.com":
+            return token_ok(req)
+        if req.url.path == "/youtube/v3/playlistItems":
+            return httpx.Response(403, json={"error": {"errors": [{"reason": "forbidden"}]}})
+        if req.method == "POST":
+            return httpx.Response(200, headers={"Location": "https://upload.example.test/s"})
+        if req.method == "PUT":
+            return httpx.Response(200, json={"id": VIDEO_ID})
+        return httpx.Response(404, json={})
+
+    out = make_output(handler, playlist_id="PLxyz")
+    ref = out.publish(request(tmp_path, size=100))
+    assert ref.external_id == VIDEO_ID
 
 
 def test_constants_are_youtube_endpoints() -> None:

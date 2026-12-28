@@ -270,16 +270,24 @@ class YouTubeOutput:
         artifact = self._artifact(request)
         video_id = self._upload(artifact.path, request)
         if self.options.playlist_id:
-            self._add_to_playlist(video_id)
+            # A lost video id here would make the retry upload a duplicate copy, so
+            # insertion failure is logged rather than raised; the next publish of
+            # this service updates metadata and retries the insertion.
+            try:
+                self._add_to_playlist(video_id)
+            except ModuleError:
+                log.warning(
+                    "youtube: video %s uploaded but playlist insertion failed",
+                    video_id,
+                    exc_info=True,
+                )
         return self._ref(self.name, video_id)
 
     def _update(self, video_id: str, request: PublicationRequest) -> ExternalRef:
-        body = {
-            "id": video_id,
-            "snippet": self._snippet(request),
-            "status": {"privacyStatus": self.options.privacy_status},
-        }
-        response = self._request("PUT", VIDEOS_URL, params={"part": "snippet,status"}, json=body)
+        # Only the snippet is updated: re-sending `status` would silently flip a video
+        # the channel owner made private on YouTube back to the configured visibility.
+        body = {"id": video_id, "snippet": self._snippet(request)}
+        response = self._request("PUT", VIDEOS_URL, params={"part": "snippet"}, json=body)
         self._raise_for_status(response, self.name, f"metadata update of video {video_id}")
         if self.options.playlist_id:
             self._add_to_playlist(video_id)
