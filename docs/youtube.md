@@ -56,6 +56,16 @@ accident — and to category 27 (Education).
   timestamps (`0:00 Reading`, `12:34 Sermon`, …) are formatted into the
   description, which YouTube turns into clickable chapters.
 
+## Copying the rendered MP4 elsewhere
+
+Rendered videos are output-specific artifacts rather than configured MP3
+`RenditionSpec`s. An SFTP or Google Drive archive output can copy the same MP4 by
+setting its `rendition` option to the producing output's `video_rendition`
+(`sermon_video` by default). Leave the shared **Renditions** checkboxes empty for
+that file-drop output; they refer to statically configured MP3 renditions. For a
+Google Drive archive, also set `mime` to `video/mp4` and use an `.mp4` filename.
+The producing video output must be enabled when the file-drop output is saved.
+
 ## Quota notes
 
 The YouTube Data API v3 default quota is **10,000 units per day**. Relevant costs:
