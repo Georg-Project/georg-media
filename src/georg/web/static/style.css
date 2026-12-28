@@ -84,6 +84,8 @@ table.settings code { word-break: break-all; }
 .player figcaption { font-weight: 600; }
 .player audio { width: 100%; }
 .recording.sticky { position: sticky; top: 0; z-index: 1; background: var(--bg); padding-bottom: .25rem; }
+/* Anchored to after publish/approve; clear the sticky recording player. */
+#publish-status { scroll-margin-top: 8rem; }
 .boundaries { display: flex; flex-direction: column; gap: .5rem; }
 .boundary { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .6rem; }
 .boundary label { flex: 0 0 8rem; }

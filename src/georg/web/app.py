@@ -1506,7 +1506,7 @@ def create_app(
                 blocked = paused_notice(session)
                 if blocked is not None:
                     _flash(request, blocked, "error")
-                    return _redirect(f"/sermons/{sermon_id}")
+                    return _redirect(f"/sermons/{sermon_id}#publish-status")
                 sermons = SermonRepository(session)
                 if sermons.revision(revision_id).sermon_id != sermon_id:
                     raise NotFoundError(f"revision {revision_id} not found")
@@ -1530,11 +1530,11 @@ def create_app(
                 )
         except NotCurrentRevisionError:
             _flash(request, "A newer revision exists; review it before approving.", "error")
-            return _redirect(f"/sermons/{sermon_id}")
+            return _redirect(f"/sermons/{sermon_id}#publish-status")
         if payload:
             queue.enqueue(PUBLISH, payload)
         _flash(request, f"Approved revision {number}.")
-        return _redirect(f"/sermons/{sermon_id}")
+        return _redirect(f"/sermons/{sermon_id}#publish-status")
 
     @app.post("/sermons/{sermon_id}/reprocess")
     def reprocess(
@@ -1615,12 +1615,12 @@ def create_app(
         payload: dict[str, Any] | None
         if (blocked := paused_notice(session)) is not None:
             _flash(request, blocked, "error")
-            return _redirect(f"/sermons/{sermon_id}")
+            return _redirect(f"/sermons/{sermon_id}#publish-status")
         sermons = SermonRepository(session)
         current = sermons.current_revision(sermon_id)
         if current is None or not sermons.is_approved(sermon_id):
             _flash(request, "Approve the current revision before publishing.", "error")
-            return _redirect(f"/sermons/{sermon_id}")
+            return _redirect(f"/sermons/{sermon_id}#publish-status")
         if not website:
             payload = publish_payload(
                 session, sermon_id, approver=user.actor_name, revision_id=current.id
@@ -1629,7 +1629,7 @@ def create_app(
             raise NotFoundError(f"no website output {website!r}")
         elif decision == "overwrite" and confirm != "yes":
             _flash(request, "Confirm that the website's edits may be overwritten.", "error")
-            return _redirect(f"/sermons/{sermon_id}")
+            return _redirect(f"/sermons/{sermon_id}#publish-status")
         else:
             payload = {
                 "sermon_id": sermon_id,
@@ -1641,7 +1641,7 @@ def create_app(
                 payload[decision] = sorted(set(fields))
         if payload:
             queue.enqueue(PUBLISH, payload)
-        return _redirect(f"/sermons/{sermon_id}")
+        return _redirect(f"/sermons/{sermon_id}#publish-status")
 
     # --- artifacts --------------------------------------------------------------------
 

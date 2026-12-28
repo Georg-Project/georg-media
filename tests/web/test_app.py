@@ -1890,3 +1890,40 @@ def test_title_repeats_occasion_matching() -> None:
     assert not title_repeats_occasion("", "Easter")
     assert not title_repeats_occasion("Easter People", "Easter")
     assert not title_repeats_occasion("Sermon for Easter Sunday", "Easter")
+
+
+def test_approve_redirects_to_publish_status_anchor(env: Env) -> None:
+    _login(env)
+    token = _csrf(env.client, f"/sermons/{env.sermon_id}")
+    response = env.client.post(
+        f"/sermons/{env.sermon_id}/approve",
+        data={"csrf_token": token, "revision_id": str(env.revision_id)},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == f"/sermons/{env.sermon_id}#publish-status"
+
+
+def test_publish_redirects_to_publish_status_anchor(env: Env) -> None:
+    _login(env)
+    _approve(env)
+    token = _csrf(env.client, f"/sermons/{env.sermon_id}")
+    response = env.client.post(
+        f"/sermons/{env.sermon_id}/publish",
+        data={"csrf_token": token},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == f"/sermons/{env.sermon_id}#publish-status"
+
+
+def test_publish_error_redirect_keeps_publish_status_anchor(env: Env) -> None:
+    _login(env)
+    token = _csrf(env.client, f"/sermons/{env.sermon_id}")
+    response = env.client.post(
+        f"/sermons/{env.sermon_id}/publish",
+        data={"csrf_token": token},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert response.headers["location"] == f"/sermons/{env.sermon_id}#publish-status"
