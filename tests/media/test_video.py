@@ -290,7 +290,27 @@ def test_render_multipart_uses_audio_stream_timeline(
         profile=profile(),
     )
     [plan] = plans
-    assert [piece.duration_ms for piece in plan.segments[0].pieces] == [100, 600]
+    assert [piece.duration_ms for piece in plan.segments[0].pieces] == [123, 577]
+
+
+def test_render_multipart_accepts_cut_in_aac_decoder_tail(tmp_path: Path) -> None:
+    part1 = make_video(tmp_path / "tail1.mp4", 1, freq=440)
+    part2 = make_video(tmp_path / "tail2.mp4", 1, freq=550)
+    b = ServiceBoundaries(
+        service_start_ms=0, sermon_start_ms=100, sermon_end_ms=2040, service_end_ms=2040
+    )
+    prof = VideoEncodingProfile(
+        width=320,
+        height=180,
+        fps=15,
+        video_bitrate_kbps=300,
+        audio_bitrate_kbps=64,
+        target_lufs=None,
+        transition_fade_ms=0,
+        edge_fade_ms=0,
+    )
+    result = render_video([part1, part2], "sermon_only", b, tmp_path / "out.mp4", profile=prof)
+    assert result.duration_ms > 1_800
 
 
 def test_render_audioless_intro_gets_silence(tmp_path: Path) -> None:
