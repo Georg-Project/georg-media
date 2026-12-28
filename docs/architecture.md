@@ -181,7 +181,7 @@ jobs             id, kind, payload_json, status, run_after, lease_until, worker_
                  attempts, max_attempts, last_error,
                  failure_notified_at                     -- the queue
 
-sermons          id, service_id, current_revision_id     -- one per service now; schema allows more
+sermons          id, service_id, current_revision_id     -- usually one per service; schema allows more
 
 sermon_revisions id, sermon_id, parent_revision_id, number, author [system|user:<id>],
                  range_start_ms, range_end_ms, metadata_json, transcript_markdown,
@@ -237,6 +237,7 @@ Execution: the worker claims jobs from the `jobs` table (`UPDATE … RETURNING` 
 2. Edits to range, metadata, or transcript create a new revision. A range change enqueues the sermon transcription, extraction, formatting, and metadata stages; the rendered result becomes the next revision. A sermon transcription failure falls back to the matching slice of the full-service transcript.
 3. "Approve" records an approval for the current revision (only allowed once all derived artifacts for that revision are ready).
 4. Revision history with diffs is visible; any revision can be restored (which creates a new revision).
+5. For the rare service containing multiple sermons, an editor can use the collapsed service actions on the review page to add another independent sermon draft. It starts at the existing service span and recording parts with blank metadata, then has its boundaries adjusted, is transcribed, approved, and published like any other sermon; sibling links appear only when a service has more than one sermon.
 
 ### 5.3 Publication
 
@@ -245,7 +246,7 @@ Execution: the worker claims jobs from the `jobs` table (`UPDATE … RETURNING` 
 3. Approving a later revision of an already-published sermon re-publishes as an **update** of the same external object, never a new post.
 4. Failures are retried with backoff and surfaced with "Retry publish" in the UI.
 
-Status visible to the reviewer per service: one line computed live by the web layer. Before a sermon revision exists it is the processing stage (`status_summary`); then *Needs review*, *Edited since approval* (the current revision is newer than the approved one), and for the approved revision *Approved*, *Publishing*, *Published* (every configured output) or *Publish failed (outputs)*. Per-target publication detail is on the review page.
+Status visible to the reviewer per service: one line computed live by the web layer. Before a sermon revision exists it is the processing stage (`status_summary`); then *Needs review*, *Edited since approval* (the current revision is newer than the approved one), and for the approved revision *Approved*, *Publishing*, *Published* (every configured output) or *Publish failed (outputs)*. A multi-sermon service shows the status most needing work. Per-target publication detail is on the review page.
 
 ### 5.4 WordPress / ChurchThemes specifics
 
@@ -404,7 +405,7 @@ backup and a refuse-on-newer-DB guard.
 | D8 | Source-media retention | Keep audio forever; keep source video N days (configurable) — video features later can re-fetch | Light |
 | D9 | Auth | **Implemented broader:** local argon2 users, UI-managed WordPress SSO, and optional OIDC sign-in, with admin/reviewer/viewer roles and break-glass recovery | No |
 | D10 | Artifact store on AWS | Local EBS + S3 backup now; S3Store in a later phase | No |
-| D11 | Multiple sermons per service | Answered: one sermon per service; schema still allows N, detector proposes 1 | No |
+| D11 | Multiple sermons per service | **Decided:** the detector proposes one sermon; editors may manually add independent sermons for rare multi-sermon services, with publication keys distinct by sermon id. Ownership of service-span outputs for those services remains [Q-006](open-questions.md) | No |
 | D12 | Podcast feed: keep `podcast.pl` vs Georg output module | **Implemented both paths:** legacy WordPress/`podcast.pl` compatibility remains, and `static_archive` supplies a Georg-generated feed where wanted | No |
 | D13 | Google Drive auth: service account vs user OAuth | **Decided:** both supported; St. Paul (no Workspace) signs in as its own church Google account, which also stores the archive | No |
 | D14 | Hosting: stop-when-idle EC2 vs always-on | Stop-when-idle (owner agreed in principle) | No |

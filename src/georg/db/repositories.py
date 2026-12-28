@@ -730,6 +730,45 @@ class SermonRepository:
         self.session.flush()
         return sermon
 
+    def create_additional(self, service_id: int, *, author: str) -> Sermon:
+        """Create an independent additional sermon for a service.
+
+        The first revision starts at the existing sermon's boundaries and recording
+        parts (or, before processing, the whole known service duration), while its
+        metadata and transcript are blank so the reviewer can treat it independently.
+        """
+        service = ServiceRepository(self.session).get(service_id)
+        source_revision = next(
+            (
+                revision
+                for sermon in self.for_service(service_id)
+                if (revision := self.current_revision(sermon.id)) is not None
+            ),
+            None,
+        )
+        if source_revision is not None:
+            boundaries = self.boundaries(source_revision)
+            source_part_refs = list(source_revision.source_part_refs)
+        elif service.duration_ms is not None and service.duration_ms > 0:
+            boundaries = ServiceBoundaries(
+                service_start_ms=0,
+                sermon_start_ms=0,
+                sermon_end_ms=service.duration_ms,
+                service_end_ms=service.duration_ms,
+            )
+            source_part_refs = ServiceRepository.included_part_refs(service)
+        else:
+            raise RepositoryError(f"service {service_id} has no sermon or duration to copy")
+        sermon = self.create(service_id)
+        self.add_revision(
+            sermon.id,
+            author=author,
+            boundaries=boundaries,
+            metadata=SermonMetadata(),
+            source_part_refs=source_part_refs,
+        )
+        return sermon
+
     def get(self, sermon_id: int) -> Sermon:
         return _get(self.session, Sermon, sermon_id)
 

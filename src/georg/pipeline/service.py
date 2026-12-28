@@ -198,6 +198,7 @@ def process_service(
         )
         source_part_refs = [part.ref for part in included]
         input_name = service.hints.get(INPUT_HINT)
+        was_purged = service.purged_at is not None
         existing = SermonRepository(session).for_service(service_id)
         has_revisions = any(sermon.current_revision_id for sermon in existing)
         if has_revisions and not reprocess:
@@ -251,6 +252,18 @@ def process_service(
         )
     shutil.rmtree(out_dir, ignore_errors=True)
     log.info("service %d: proposed revision %d (%s)", service_id, revision_id, result.timings)
+    if reprocess and was_purged:
+        with sessions() as session:
+            sermons = SermonRepository(session)
+            sibling_revision_ids = [
+                sibling_revision.id
+                for sibling in sermons.for_service(service_id)[1:]
+                if (sibling_revision := sermons.current_revision(sibling.id)) is not None
+            ]
+        for sibling_revision_id in sibling_revision_ids:
+            render_revision(
+                config, sessions, sibling_revision_id, processors, store=store, cache=cache
+            )
     return revision_id
 
 
@@ -277,6 +290,7 @@ def render_revision(
         )
         replace_transcript = (
             parent is not None
+            and revision.sermon_audio_artifact_id is None
             and (
                 boundaries.sermon_start_ms != parent.sermon_start_ms
                 or boundaries.sermon_end_ms != parent.sermon_end_ms
@@ -289,7 +303,15 @@ def render_revision(
         service = repo.get(service_id)
         expected = {spec.name for spec in config.renditions}
         expected |= cut_preview_sources(config.renditions).keys()
-        if expected <= _rendered_names(session, service, boundaries, source_part_refs):
+        already_rendered = any(
+            candidate.number > revision.number
+            and candidate.author == "system"
+            and sermons.boundaries(candidate) == boundaries
+            for candidate in sermons.revisions(revision.sermon_id)
+        )
+        if (already_rendered or not replace_transcript) and expected <= _rendered_names(
+            session, service, boundaries, source_part_refs
+        ):
             return
         item = repo.to_source_item(service)
         included = _parts_for_refs(item, source_part_refs)

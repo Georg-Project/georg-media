@@ -4,7 +4,7 @@ import os
 import re
 import time
 from collections.abc import Sequence
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -40,7 +40,8 @@ from georg.jobs.queue import JobQueue
 from georg.media.ffmpeg import probe
 from georg.modules.processors.metadata import RulesMetadataGenerator
 from georg.pipeline import Worker, discover, process_service, publish_sermon, render_revision
-from georg.pipeline.service import _bounds_key, _rendered_names, _renditions_for
+from georg.pipeline.retention import cleanup
+from georg.pipeline.service import _bounds_key, _rendered_names, _renditions_for, publication_key
 from georg.storage.local import LocalStore
 
 
@@ -354,6 +355,141 @@ def test_render_edited_boundaries(config: GeorgConfig, engine: Engine) -> None:
         assert abs((sermon_cut.duration_ms or 0) - 6_000) < 200
 
 
+def test_additional_sermon_boundary_edit_retranscribes_independently(
+    config: GeorgConfig, engine: Engine
+) -> None:
+    sessions = session_factory(engine)
+    first_id, first_revision_id = processed(config, engine)
+    edited = PROPOSED.model_copy(update={"sermon_start_ms": 2_000})
+    with sessions.begin() as s:
+        repo = SermonRepository(s)
+        service_id = repo.get(first_id).service_id
+        second = repo.create_additional(service_id, author="user:1")
+        initial = repo.current_revision(second.id)
+        assert initial is not None and initial.transcript_markdown is None
+        revision_id = repo.add_revision(
+            second.id,
+            author="user:1",
+            boundaries=edited,
+            metadata=repo.metadata(initial),
+            transcript_markdown=initial.transcript_markdown,
+        ).id
+        second_id = second.id
+
+    procs = processors()
+    render_revision(config, sessions, revision_id, procs)
+
+    assert procs.formatter.calls == 1  # type: ignore[union-attr]
+    assert procs.transcriber.calls == 1  # type: ignore[attr-defined]
+    with sessions() as s:
+        repo = SermonRepository(s)
+        first = repo.revision(first_revision_id)
+        current = repo.current_revision(second_id)
+        assert current is not None and current.number == 3
+        assert current.transcript_markdown is not None
+        assert "Grace to you." in current.transcript_markdown
+        assert repo.boundaries(current) == edited
+        assert first.transcript_markdown is not None
+        assert repo.get(first_id).current_revision_id == first.id
+
+
+def test_additional_sermon_transcribes_even_when_audio_is_cached(
+    config: GeorgConfig, engine: Engine
+) -> None:
+    sessions = session_factory(engine)
+    first_id, first_revision_id = processed(config, engine)
+    edited = PROPOSED.model_copy(update={"sermon_start_ms": 2_000})
+    with sessions.begin() as s:
+        repo = SermonRepository(s)
+        old = repo.revision(first_revision_id)
+        first_edit_id = repo.add_revision(
+            first_id,
+            author="user:1",
+            boundaries=edited,
+            metadata=repo.metadata(old),
+            transcript_markdown=old.transcript_markdown,
+        ).id
+    render_revision(config, sessions, first_edit_id, processors())
+
+    with sessions.begin() as s:
+        repo = SermonRepository(s)
+        service_id = repo.get(first_id).service_id
+        second = repo.create_additional(service_id, author="user:1")
+        initial = repo.current_revision(second.id)
+        assert initial is not None and repo.boundaries(initial) == edited
+        second_edit_id = repo.add_revision(
+            second.id,
+            author="user:1",
+            boundaries=PROPOSED,
+            metadata=repo.metadata(initial),
+            transcript_markdown=initial.transcript_markdown,
+        ).id
+        second_id = second.id
+
+    render_revision(config, sessions, second_edit_id, processors())
+
+    with sessions() as s:
+        current = SermonRepository(s).current_revision(second_id)
+        assert current is not None and current.id != second_edit_id
+        assert current.transcript_markdown is not None
+        assert "Grace to you." in current.transcript_markdown
+        assert SermonRepository(s).boundaries(current) == PROPOSED
+
+
+def test_restore_with_existing_audio_keeps_its_transcript(
+    config: GeorgConfig, engine: Engine
+) -> None:
+    sessions = session_factory(engine)
+    sermon_id, initial_id = processed(config, engine)
+    edited_transcript = "Edited transcript"
+    moved = PROPOSED.model_copy(update={"sermon_start_ms": 2_000})
+    with sessions.begin() as s:
+        repo = SermonRepository(s)
+        initial = repo.revision(initial_id)
+        edited_id = repo.add_revision(
+            sermon_id,
+            author="user:1",
+            boundaries=repo.boundaries(initial),
+            metadata=repo.metadata(initial),
+            transcript_markdown=edited_transcript,
+            sermon_audio_artifact_id=initial.sermon_audio_artifact_id,
+        ).id
+        edited = repo.revision(edited_id)
+        moved_id = repo.add_revision(
+            sermon_id,
+            author="user:1",
+            boundaries=moved,
+            metadata=repo.metadata(edited),
+            transcript_markdown=edited.transcript_markdown,
+        ).id
+    render_revision(config, sessions, moved_id, processors())
+
+    with sessions.begin() as s:
+        repo = SermonRepository(s)
+        rendered = repo.current_revision(sermon_id)
+        assert rendered is not None and rendered.transcript_markdown != edited_transcript
+        repo.add_revision(
+            sermon_id,
+            author="user:1",
+            boundaries=repo.boundaries(rendered),
+            metadata=repo.metadata(rendered),
+            transcript_markdown=edited_transcript,
+            sermon_audio_artifact_id=rendered.sermon_audio_artifact_id,
+        )
+        restored = repo.restore(edited_id, author="user:1")
+        restored_id = restored.id
+
+    procs = processors()
+    render_revision(config, sessions, restored_id, procs)
+
+    assert procs.transcriber.calls == 0  # type: ignore[attr-defined]
+    assert procs.formatter.calls == 0  # type: ignore[union-attr]
+    with sessions() as s:
+        current = SermonRepository(s).current_revision(sermon_id)
+        assert current is not None and current.id == restored_id
+        assert current.transcript_markdown == edited_transcript
+
+
 def test_render_adds_missing_cut_previews(config: GeorgConfig, engine: Engine) -> None:
     sessions = session_factory(engine)
     sermon_id, revision_id = processed(config, engine)
@@ -549,6 +685,38 @@ def test_publish_requires_approval_then_publishes_once(config: GeorgConfig, engi
         pubs = {p.target_name: p for p in PublicationRepository(s).for_sermon(sermon_id)}
         assert pubs["website"].status == "published"
         assert pubs["website"].external_id == "id-2"
+
+
+def test_two_sermons_from_one_service_publish_with_distinct_keys(
+    config: GeorgConfig, engine: Engine
+) -> None:
+    sessions = session_factory(engine)
+    first_id, first_revision_id = processed(config, engine)
+    with sessions.begin() as s:
+        sermons = SermonRepository(s)
+        service_id = sermons.get(first_id).service_id
+        second = sermons.create_additional(service_id, author="user:1")
+        user = UserRepository(s).add("rev", "x", "admin")
+        sermons.approve(first_revision_id, approved_by=user.id)
+        second_revision = sermons.current_revision(second.id)
+        assert second_revision is not None
+        sermons.approve(second_revision.id, approved_by=user.id)
+        second_id = second.id
+
+    output = FakeOutput("archive", {"sermon"})
+    assert publish_sermon(config, sessions, first_id, outputs=[output]) == {"archive": "published"}
+    assert publish_sermon(config, sessions, second_id, outputs=[output]) == {"archive": "published"}
+
+    first_key, second_key = (request.publication_key for request in output.requests)
+    assert first_key != second_key
+    with sessions() as s:
+        church_id = IdentityRepository(s).church_id()
+        assert first_key == publication_key(church_id, first_id, "archive")
+        assert second_key == publication_key(church_id, second_id, "archive")
+        first_pubs = PublicationRepository(s).for_sermon(first_id)
+        second_pubs = PublicationRepository(s).for_sermon(second_id)
+        assert [p.publication_key for p in first_pubs] == [first_key]
+        assert [p.publication_key for p in second_pubs] == [second_key]
 
 
 def test_publish_uses_optional_output_currency_check(config: GeorgConfig, engine: Engine) -> None:
@@ -801,6 +969,72 @@ def test_reprocess_after_purge_keeps_publications(config: GeorgConfig, engine: E
         (pub,) = PublicationRepository(s).for_sermon(sermon_id)
         assert pub.id == pub_id and pub.external_id == "8216"
         assert [x.id for x in SermonRepository(s).for_service(service_id)] == [sermon_id]
+
+
+def test_reprocess_after_purge_restores_sibling_audio(config: GeorgConfig, engine: Engine) -> None:
+    sessions = session_factory(engine)
+    first_id, first_revision_id = processed(config, engine)
+    sibling_cut = PROPOSED.model_copy(update={"sermon_end_ms": 7_000})
+    with sessions.begin() as s:
+        repo = SermonRepository(s)
+        service_id = repo.get(first_id).service_id
+        second = repo.create_additional(service_id, author="user:1")
+        initial = repo.current_revision(second.id)
+        assert initial is not None
+        second_edit_id = repo.add_revision(
+            second.id,
+            author="user:1",
+            boundaries=sibling_cut,
+            metadata=repo.metadata(initial),
+            transcript_markdown=initial.transcript_markdown,
+        ).id
+        second_id = second.id
+    render_revision(config, sessions, second_edit_id, processors())
+
+    old_enough = utcnow() - timedelta(days=61)
+    with sessions.begin() as s:
+        repo = SermonRepository(s)
+        publications = PublicationRepository(s)
+        second_current = repo.current_revision(second_id)
+        assert second_current is not None
+        for sermon_id, revision_id in (
+            (first_id, first_revision_id),
+            (second_id, second_current.id),
+        ):
+            pub = publications.prepare(sermon_id, "website", revision_id, f"georg:test:{sermon_id}")
+            pub.status = "published"
+            pub.external_id = str(sermon_id)
+            pub.published_at = old_enough
+        service = ServiceRepository(s).get(service_id)
+        service.discovered_at = old_enough
+
+    queue = JobQueue(engine)
+    for job in queue.list(status="queued"):
+        queue.cancel(job.id)
+    report = cleanup(config, sessions, queue, now=utcnow() + timedelta(days=1))
+    assert [purge.service_id for purge in report.purges] == [service_id]
+    with sessions() as s:
+        assert ServiceRepository(s).get(service_id).purged_at is not None
+        assert ArtifactRepository(s).for_service(service_id, "rendition") == []
+
+    new_revision = process_service(config, sessions, service_id, processors(), reprocess=True)
+    assert new_revision is not None
+
+    store = LocalStore.for_data_dir(config.data_dir)
+    with sessions() as s:
+        repo = SermonRepository(s)
+        current = repo.current_revision(second_id)
+        assert current is not None and repo.boundaries(current) == sibling_cut
+        sibling_renditions = [
+            artifact
+            for artifact in ArtifactRepository(s).for_service(service_id, "rendition")
+            if artifact.meta.get("boundaries") == _bounds_key(sibling_cut)
+        ]
+        assert sibling_renditions
+        assert all(
+            store.location(artifact.storage_key).is_file() for artifact in sibling_renditions
+        )
+        assert ServiceRepository(s).get(service_id).purged_at is None
 
 
 def _events(engine: Engine) -> list[tuple[str, str, str]]:

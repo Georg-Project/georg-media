@@ -1167,9 +1167,16 @@ def create_app(
         same_date = same_date_posts(session, found)
         recent = utcnow() - timedelta(days=RECENT_DAYS)
         rows = []
+        sermon_repo = SermonRepository(session)
         for service in found:
             posts = same_date.get(service.id, {}).get("posts", [])
-            row = {"service": service, "status": status[service.id], "same_date": posts}
+            service_sermons = sermon_repo.for_service(service.id)
+            row = {
+                "service": service,
+                "status": status[service.id],
+                "same_date": posts,
+                "sermons": service_sermons,
+            }
             row["shown"] = service.discovered_at >= recent or _needs_attention(row["status"], posts)
             rows.append(row)
         if attention_only:
@@ -1198,6 +1205,32 @@ def create_app(
             "retention_days": config.retention.days,
         }
         return render(request, "service.html", context, user=user)
+
+    @app.post("/services/{service_id}/sermons")
+    def add_service_sermon(request: Request, service_id: int, user: Editor) -> Response:
+        try:
+            with sessions.begin() as session:
+                sermon = SermonRepository(session).create_additional(
+                    service_id, author=f"user:{user.id}"
+                )
+                service = ServiceRepository(session).get(service_id)
+                ActivityRepository(session).record(
+                    "review",
+                    f"{user.actor_name} added another sermon"
+                    + (f" to {service.title}" if service.title else ""),
+                    service_id=service_id,
+                    detail={"sermon_id": sermon.id, "actor": user.actor_name},
+                )
+                sermon_id = sermon.id
+        except RepositoryError as exc:
+            if isinstance(exc, NotFoundError):
+                raise
+            _flash(request, str(exc), "error")
+            return _redirect(f"/services/{service_id}")
+        _flash(
+            request, "Added another sermon. Adjust its boundaries, then review it independently."
+        )
+        return _redirect(f"/sermons/{sermon_id}")
 
     # --- sermon review ----------------------------------------------------------------
 
@@ -1316,6 +1349,12 @@ def create_app(
         users = UserRepository(session)
         numbers = {r.id: r.number for r in revisions}
         publications = PublicationRepository(session).for_sermon(sermon_id)
+        service_sermons = list(sermons.for_service(service.id))
+        service_publications = [
+            publication
+            for sibling in service_sermons
+            for publication in PublicationRepository(session).for_sermon(sibling.id)
+        ]
         publishing = any(j.payload.get("sermon_id") == sermon_id for j in active_jobs(PUBLISH))
         service_process_jobs = process_jobs(service.id)
         active_process = next(
@@ -1341,6 +1380,7 @@ def create_app(
             "service": service,
             "parts": list(service.parts),
             "sermon": sermon,
+            "service_sermons": service_sermons,
             "revision": revision,
             "values": form_values(
                 boundaries, sermons.metadata(revision), revision.transcript_markdown
@@ -1377,7 +1417,7 @@ def create_app(
             "author_name": lambda author: _author_name(users, author),
             "publishing": publishing,
             "purged": service.purged_at,
-            "can_reprocess": _can_reprocess(service, publications),
+            "can_reprocess": _can_reprocess(service, service_publications),
             "reprocessing": active_process is not None,
             "failed_process": (
                 latest_process
@@ -1881,29 +1921,21 @@ def _add_user_revision(
     )
 
 
-def _service_status(
-    service: Service,
+def _sermon_status(
+    sermon_id: int,
     sermons: SermonRepository,
     pubs: PublicationRepository,
     configured: list[str],
     publishing: set[Any],
-    failed_processing: Collection[int] = (),
 ) -> str:
-    """One live status line for a service, from its sermon's approval and publications."""
-    found = sermons.for_service(service.id)
-    sermon = found[0] if found else None
-    if sermon is None or sermon.current_revision_id is None:
-        if service.id in failed_processing:
-            return "Processing failed"
-        return service.status_summary or "processing"
-    approval = sermons.current_approval(sermon.id)
+    approval = sermons.current_approval(sermon_id)
     if approval is None:
-        return "Edited since approval" if sermons.approvals(sermon.id) else "Needs review"
+        return "Edited since approval" if sermons.approvals(sermon_id) else "Needs review"
     approved = approval.revision_id
     states = [
         s
         for s in _output_states(
-            configured, pubs.for_sermon(sermon.id), approved, sermon.id in publishing
+            configured, pubs.for_sermon(sermon_id), approved, sermon_id in publishing
         )
         if s.name in configured
     ]
@@ -1931,6 +1963,49 @@ def _service_status(
     if len(states) > 1 and 0 < published_count < len(states):
         return f"Published ({published_count}/{len(states)})"
     return "Approved"
+
+
+def _status_rank(status: str) -> int:
+    if status == "Processing failed":
+        return 0
+    if status.startswith("Publish failed"):
+        return 1
+    if status == CONFLICT_STATUS:
+        return 2
+    if status == "Edited since approval":
+        return 3
+    if status == "Needs review":
+        return 4
+    if status == "Publishing":
+        return 5
+    if status == "Approved":
+        return 6
+    if status.startswith("Published"):
+        return 7
+    return 8
+
+
+def _service_status(
+    service: Service,
+    sermons: SermonRepository,
+    pubs: PublicationRepository,
+    configured: list[str],
+    publishing: set[Any],
+    failed_processing: Collection[int] = (),
+) -> str:
+    """One live status line for a service, reflecting the sermon most needing work."""
+    found = sermons.for_service(service.id)
+    current = [sermon for sermon in found if sermon.current_revision_id is not None]
+    if not current:
+        if service.id in failed_processing:
+            return "Processing failed"
+        return service.status_summary or "processing"
+    statuses = [
+        _sermon_status(sermon.id, sermons, pubs, configured, publishing) for sermon in current
+    ]
+    if len(statuses) == 1:
+        return statuses[0]
+    return min(statuses, key=_status_rank)
 
 
 def _can_reprocess(service: Service, publications: Sequence[Publication]) -> bool:
