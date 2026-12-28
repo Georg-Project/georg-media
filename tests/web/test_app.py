@@ -2029,8 +2029,9 @@ def test_reading_spans_save_and_round_trip(env: Env) -> None:
 
     reloaded = env.client.get(f"/sermons/{env.sermon_id}").text
     assert "Romans 5:1-11" in reloaded
-    assert 'value="0:04:00.0"' in reloaded
-    assert 'value="0:12:00.0"' in reloaded
+    assert 'value="0:04:00"' in reloaded
+    assert 'value="0:08:00.5"' in reloaded
+    assert 'value="0:12:00"' in reloaded
 
 
 @pytest.mark.parametrize("env", [VIDEO_OUTPUTS], indirect=True)
@@ -2149,3 +2150,60 @@ def test_video_rendition_preview(env: Env, tmp_path: Path) -> None:
     assert "<video controls" in html
     assert "Rendered video" in html
     assert "video_hq" in html
+
+
+@pytest.mark.parametrize("env", [VIDEO_OUTPUTS], indirect=True)
+def test_reading_spans_keep_millisecond_precision(env: Env) -> None:
+    _login(env)
+    form = _form(
+        env,
+        reading_0_label="Romans 5:1-11",
+        reading_0_start="0:04:00.123",
+        reading_0_end="0:07:30.7",
+    )
+    assert (
+        env.client.post(
+            f"/sermons/{env.sermon_id}/revisions", data=form, follow_redirects=False
+        ).status_code
+        == 303
+    )
+    html = env.client.get(f"/sermons/{env.sermon_id}").text
+    assert 'value="0:04:00.123"' in html
+    assert 'value="0:07:30.7"' in html
+    # Saving again without touching the spans must not truncate the milliseconds.
+    form = _form(env, title="Unrelated edit")
+    assert (
+        env.client.post(
+            f"/sermons/{env.sermon_id}/revisions", data=form, follow_redirects=False
+        ).status_code
+        == 303
+    )
+    with session_factory(env.engine)() as s:
+        revision = SermonRepository(s).current_revision(env.sermon_id)
+        assert revision is not None
+        spans = SermonRepository(s).metadata(revision).extra["video_readings"]
+    assert spans == [{"label": "Romans 5:1-11", "start_ms": 240_123, "end_ms": 450_700}]
+
+
+def test_video_preview_shows_newest_render(env: Env, tmp_path: Path) -> None:
+    _login(env)
+    store = LocalStore.for_data_dir(tmp_path / "data")
+    with session_factory(env.engine).begin() as s:
+        artifacts = ArtifactRepository(s)
+        for content in (b"old render", b"new render!"):
+            clip = tmp_path / f"{len(content)}.mp4"
+            clip.write_bytes(content)
+            ref = store.put(clip, mime="video/mp4")
+            artifacts.add(
+                env.service_id,
+                "rendition",
+                ref,
+                storage_key=ref.sha256,
+                meta={"name": "video_hq", "media_type": "video/mp4"},
+            )
+    html = env.client.get(f"/sermons/{env.sermon_id}").text
+    assert html.count("<video controls") == 1
+    match = re.search(r'<video controls[^>]*src="/artifacts/(\d+)"', html)
+    assert match is not None
+    response = env.client.get(f"/artifacts/{match.group(1)}")
+    assert response.content == b"new render!"

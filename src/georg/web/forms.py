@@ -44,6 +44,16 @@ def format_tenths(ms: int) -> str:
     return f"{format_hms(ms)}.{ms // 100 % 10}"
 
 
+def format_hms_precise(ms: int) -> str:
+    """H:MM:SS with just enough fractional digits to render `ms` exactly,
+    so a timestamp round-trips through the form without losing precision."""
+    fraction = ms % 1000
+    if fraction == 0:
+        return format_hms(ms)
+    digits = f"{fraction:03d}".rstrip("0")
+    return f"{format_hms(ms)}.{digits}"
+
+
 def parse_hms(value: str) -> int:
     """Parse "H:MM:SS", "MM:SS" or "SS" (seconds may have a fraction) into milliseconds."""
     match = _HMS.match(value.strip())

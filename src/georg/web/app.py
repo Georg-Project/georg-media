@@ -79,6 +79,7 @@ from georg.web.forms import (
     ReviewEdit,
     form_values,
     format_hms,
+    format_hms_precise,
     format_tenths,
     parse_edit,
     reading_rows_for_display,
@@ -2222,8 +2223,8 @@ def _reading_rows(metadata_extra: dict[str, Any]) -> list[dict[str, object]]:
             {
                 "index": index,
                 "label": str(span.get("label") or ""),
-                "start": format_tenths(start_ms),
-                "end": format_tenths(end_ms),
+                "start": format_hms_precise(start_ms),
+                "end": format_hms_precise(end_ms),
             }
         )
     return rows
