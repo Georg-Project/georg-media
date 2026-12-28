@@ -198,6 +198,7 @@ def process_service(
         )
         source_part_refs = [part.ref for part in included]
         input_name = service.hints.get(INPUT_HINT)
+        was_purged = service.purged_at is not None
         existing = SermonRepository(session).for_service(service_id)
         has_revisions = any(sermon.current_revision_id for sermon in existing)
         if has_revisions and not reprocess:
@@ -251,6 +252,18 @@ def process_service(
         )
     shutil.rmtree(out_dir, ignore_errors=True)
     log.info("service %d: proposed revision %d (%s)", service_id, revision_id, result.timings)
+    if reprocess and was_purged:
+        with sessions() as session:
+            sermons = SermonRepository(session)
+            sibling_revision_ids = [
+                sibling_revision.id
+                for sibling in sermons.for_service(service_id)[1:]
+                if (sibling_revision := sermons.current_revision(sibling.id)) is not None
+            ]
+        for sibling_revision_id in sibling_revision_ids:
+            render_revision(
+                config, sessions, sibling_revision_id, processors, store=store, cache=cache
+            )
     return revision_id
 
 
