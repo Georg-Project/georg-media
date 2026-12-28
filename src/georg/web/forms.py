@@ -44,6 +44,16 @@ def format_tenths(ms: int) -> str:
     return f"{format_hms(ms)}.{ms // 100 % 10}"
 
 
+def format_hms_precise(ms: int) -> str:
+    """H:MM:SS with just enough fractional digits to render `ms` exactly,
+    so a timestamp round-trips through the form without losing precision."""
+    fraction = ms % 1000
+    if fraction == 0:
+        return format_hms(ms)
+    digits = f"{fraction:03d}".rstrip("0")
+    return f"{format_hms(ms)}.{digits}"
+
+
 def parse_hms(value: str) -> int:
     """Parse "H:MM:SS", "MM:SS" or "SS" (seconds may have a fraction) into milliseconds."""
     match = _HMS.match(value.strip())
@@ -116,6 +126,71 @@ def _text(form: Mapping[str, str], name: str) -> str:
     return form.get(name, "").replace("\r\n", "\n").strip()
 
 
+READING_ROW_RE: Final = re.compile(r"^reading_(\d+)_(label|start|end)$")
+VIDEO_READINGS_ORIGIN: Final = "video_readings"
+
+
+def reading_rows_for_display(form: Mapping[str, str]) -> list[dict[str, object]]:
+    """Echo submitted `reading_<n>_*` fields back into the form after a validation
+    error, so the admin does not lose typed-in spans."""
+    rows: dict[int, dict[str, str]] = {}
+    for key, value in form.items():
+        match = READING_ROW_RE.match(key)
+        if match:
+            rows.setdefault(int(match.group(1)), {})[match.group(2)] = value
+    return [
+        {
+            "index": index,
+            "label": rows[index].get("label", ""),
+            "start": rows[index].get("start", ""),
+            "end": rows[index].get("end", ""),
+        }
+        for index in sorted(rows)
+    ]
+
+
+def parse_reading_spans(form: Mapping[str, str]) -> tuple[list[dict[str, object]], list[str]]:
+    """Parse indexed `reading_<n>_label|start|end` form rows into span dicts shaped
+    like `georg.media.video.VideoReadingSpan` (label, start_ms, end_ms). Blank rows
+    are skipped; partial or invalid rows produce form errors."""
+    rows: dict[int, dict[str, str]] = {}
+    for key, value in form.items():
+        match = READING_ROW_RE.match(key)
+        if match:
+            rows.setdefault(int(match.group(1)), {})[match.group(2)] = value.strip()
+    spans: list[dict[str, object]] = []
+    errors: list[str] = []
+    ordinal = 0
+    for index in sorted(rows):
+        row = rows[index]
+        label, start, end = row.get("label", ""), row.get("start", ""), row.get("end", "")
+        if not (label or start or end):
+            continue
+        ordinal += 1
+        where = f"Reading {ordinal}"
+        if not label:
+            errors.append(f"{where}: the label or Scripture reference is required")
+        if not start or not end:
+            errors.append(f"{where}: both start and end times are required")
+            continue
+        try:
+            start_ms = parse_hms(start)
+        except ValueError:
+            errors.append(f"{where}: {start!r} is not a time like 1:02:03")
+            continue
+        try:
+            end_ms = parse_hms(end)
+        except ValueError:
+            errors.append(f"{where}: {end!r} is not a time like 1:02:03")
+            continue
+        if end_ms <= start_ms:
+            errors.append(f"{where}: the end must be after the start")
+            continue
+        if label:
+            spans.append({"label": label, "start_ms": start_ms, "end_ms": end_ms})
+    return spans, errors
+
+
 def parse_edit(
     form: Mapping[str, str],
     boundaries: ServiceBoundaries,
@@ -168,6 +243,20 @@ def parse_edit(
         raise FormError(errors)
     updates.update({name: getattr(metadata, name) for name in hidden})
 
+    readings_present = any(READING_ROW_RE.match(key) for key in form)
+    new_extra = dict(metadata.extra)
+    if readings_present:
+        spans, reading_errors = parse_reading_spans(form)
+        if reading_errors:
+            raise FormError(reading_errors)
+        existing = metadata.extra.get(VIDEO_READINGS_ORIGIN) or []
+        if spans != existing:
+            if spans:
+                new_extra[VIDEO_READINGS_ORIGIN] = spans
+            else:
+                new_extra.pop(VIDEO_READINGS_ORIGIN, None)
+    updates["extra"] = new_extra
+
     new_metadata = metadata.model_copy(update=updates)
     new_transcript: str | None = form.get("transcript", "").replace("\r\n", "\n")
     if (new_transcript or "").strip() == (transcript or "").strip():
@@ -177,6 +266,10 @@ def parse_edit(
 
     changed = [BOUNDARIES_ORIGIN] if new_boundaries != boundaries else []
     changed += [n for n in METADATA_FIELDS if getattr(new_metadata, n) != getattr(metadata, n)]
+    if (new_metadata.extra.get(VIDEO_READINGS_ORIGIN) or []) != (
+        metadata.extra.get(VIDEO_READINGS_ORIGIN) or []
+    ):
+        changed.append(VIDEO_READINGS_ORIGIN)
     if new_transcript != transcript:
         changed.append(TRANSCRIPT_ORIGIN)
     return ReviewEdit(new_boundaries, new_metadata, new_transcript, changed)

@@ -11,6 +11,7 @@ from georg.core.assets import (
     MAX_FAVICON_BYTES,
     MAX_FONT_BYTES,
     MAX_LOGO_BYTES,
+    MAX_VIDEO_ASSET_BYTES,
     AssetError,
     parse_asset_ref,
     resolve_asset_ref,
@@ -19,6 +20,7 @@ from georg.core.assets import (
     validate_favicon,
     validate_font,
     validate_logo,
+    validate_video,
 )
 from georg.core.errors import ConfigError
 
@@ -210,3 +212,71 @@ def test_webp_without_bitstream_rejected() -> None:
     data = b"RIFF" + struct.pack("<I", len(body)) + body
     with pytest.raises(AssetError, match="no image bitstream"):
         validate_logo(data)
+
+
+def _video(tmp_path: Path, name: str = "clip.mp4", *, audio_only: bool = False) -> bytes:
+    """A tiny synthetic MP4/MOV generated offline with FFmpeg lavfi sources."""
+    import subprocess
+
+    path = tmp_path / name
+    if audio_only:
+        inputs = ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=1"]
+    else:
+        inputs = [
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=64x64:rate=10:duration=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=48000:cl=stereo:d=1",
+        ]
+    subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-y", *inputs,
+         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", str(path)],
+        check=True,
+    )  # fmt: skip
+    return path.read_bytes()
+
+
+def test_validate_video_mp4(tmp_path: Path) -> None:
+    assert validate_video(_video(tmp_path)) == "mp4"
+
+
+def test_validate_video_mov(tmp_path: Path) -> None:
+    data = bytearray(_video(tmp_path, "clip.mov"))
+    assert bytes(data[4:8]) == b"ftyp"
+    data[8:12] = b"qt  "
+    assert validate_video(bytes(data)) == "mov"
+
+
+def test_validate_video_rejects_invalid(tmp_path: Path) -> None:
+    with pytest.raises(AssetError, match="empty"):
+        validate_video(b"")
+    with pytest.raises(AssetError, match="MP4 or QuickTime"):
+        validate_video(b"not a video file at all")
+    with pytest.raises(AssetError, match="200 MiB"):
+        validate_video(b"\x00" * (MAX_VIDEO_ASSET_BYTES + 1))
+    corrupt = bytearray(_video(tmp_path))
+    del corrupt[len(corrupt) // 2 :]
+    with pytest.raises(AssetError):
+        validate_video(bytes(corrupt))
+
+
+def test_validate_video_rejects_audio_only(tmp_path: Path) -> None:
+    with pytest.raises(AssetError, match="no video stream"):
+        validate_video(_video(tmp_path, "audio.mp4", audio_only=True))
+
+
+def test_store_and_resolve_video_asset(tmp_path: Path) -> None:
+    data = _video(tmp_path)
+    ext = validate_video(data)
+    ref = store_asset(tmp_path, data, ext)
+    digest, stored_ext = parse_asset_ref(ref)
+    assert stored_ext == "mp4"
+    assert (tmp_path / "output-assets" / f"{digest}.mp4").read_bytes() == data
+    resolved = resolve_output_asset_options({"intro_asset": ref, "outro_asset": ref}, tmp_path)
+    assert "intro_asset" not in resolved
+    assert resolved["intro_path"] == resolved["outro_path"]
+    assert Path(str(resolved["intro_path"])).read_bytes() == data

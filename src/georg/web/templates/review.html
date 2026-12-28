@@ -106,6 +106,16 @@
   <p>No audio has been rendered yet.</p>
   {% endfor %}
   {% endif %}
+  {% if videos %}
+  <h3>Rendered video</h3>
+  {% for f in videos %}
+  <figure class="player video">
+    <figcaption>{{ f.name }}</figcaption>
+    <video controls preload="metadata" src="/artifacts/{{ f.artifact.id }}"></video>
+    <p class="downloads"><a href="/artifacts/{{ f.artifact.id }}" download>Download {{ f.name }}</a></p>
+  </figure>
+  {% endfor %}
+  {% endif %}
 </section>
 {% endif %}
 
@@ -146,6 +156,51 @@
     {% endfor %}
     </div>
     {% if not seek %}<p class="hint">The player controls need the recording preview or the service_hq rendition.</p>{% endif %}
+    {% if show_readings %}
+    <section aria-labelledby="readings-h" class="readings">
+      <h3 id="readings-h">Scripture reading spans</h3>
+      <p class="hint">
+        Cut these passages into the video ahead of the sermon. Times are recording time,
+        as in the boundary fields. To remove a reading without JavaScript, clear its fields.
+      </p>
+      <div id="reading-rows" class="stack">
+        {% for row in reading_rows %}
+        <div class="reading-row pair" data-reading-row>
+          <label>Label or Scripture reference
+            <input name="reading_{{ row.index }}_label" id="reading_{{ row.index }}_label" value="{{ row.label }}">
+          </label>
+          <label>Start
+            <input name="reading_{{ row.index }}_start" id="reading_{{ row.index }}_start" value="{{ row.start }}" inputmode="decimal" placeholder="0:00:00">
+          </label>
+          <label>End
+            <input name="reading_{{ row.index }}_end" id="reading_{{ row.index }}_end" value="{{ row.end }}" inputmode="decimal" placeholder="0:00:00">
+          </label>
+          <span class="reading-actions">
+            <button type="button" class="play-from" data-field="reading_{{ row.index }}_start"{% if not seek %} disabled{% endif %} aria-label="Jump the player to the reading start">▶ Jump to</button>
+            <button type="button" class="small reading-remove" aria-label="Remove this reading">Remove</button>
+          </span>
+        </div>
+        {% endfor %}
+        <div class="reading-row pair" data-reading-row data-blank="true">
+          {% set blank = reading_rows | length %}
+          <label>Label or Scripture reference
+            <input name="reading_{{ blank }}_label" id="reading_{{ blank }}_label" value="">
+          </label>
+          <label>Start
+            <input name="reading_{{ blank }}_start" id="reading_{{ blank }}_start" value="" inputmode="decimal" placeholder="0:00:00">
+          </label>
+          <label>End
+            <input name="reading_{{ blank }}_end" id="reading_{{ blank }}_end" value="" inputmode="decimal" placeholder="0:00:00">
+          </label>
+          <span class="reading-actions">
+            <button type="button" class="play-from" data-field="reading_{{ blank }}_start"{% if not seek %} disabled{% endif %} aria-label="Jump the player to the reading start">▶ Jump to</button>
+            <button type="button" class="small reading-remove" aria-label="Remove this reading">Remove</button>
+          </span>
+        </div>
+      </div>
+      <button type="button" class="small" id="reading-add">+ Add reading</button>
+    </section>
+    {% endif %}
   </fieldset>
   <fieldset>
     <legend>Metadata</legend>

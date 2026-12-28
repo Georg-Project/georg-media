@@ -111,9 +111,14 @@ async def _extract_asset_files(module_type: str, form: Any) -> dict[str, bytes]:
     file input was left blank). Never trusts the browser-supplied filename. Reads at
     most one byte past the kind's size limit, so an oversized upload is rejected
     without ever being fully loaded into memory."""
-    from georg.core.assets import MAX_FAVICON_BYTES, MAX_LOGO_BYTES
+    from georg.core.assets import MAX_FAVICON_BYTES, MAX_LOGO_BYTES, MAX_VIDEO_ASSET_BYTES
 
-    limits = {"logo": MAX_LOGO_BYTES, "favicon": MAX_FAVICON_BYTES}
+    limits = {
+        "logo": MAX_LOGO_BYTES,
+        "favicon": MAX_FAVICON_BYTES,
+        "intro": MAX_VIDEO_ASSET_BYTES,
+        "outro": MAX_VIDEO_ASSET_BYTES,
+    }
     files: dict[str, bytes] = {}
     for spec in ASSET_FIELDS.get(module_type, ()):
         upload = form.get(f"asset_{spec.name}")

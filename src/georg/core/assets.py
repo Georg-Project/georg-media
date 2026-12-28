@@ -10,8 +10,12 @@ module itself stays free of any data-directory knowledge beyond the resolved fil
 is handed. Browser forms never carry filesystem paths.
 """
 
+import json
+import os
 import re
 import struct
+import subprocess
+import tempfile
 import zlib
 from pathlib import Path
 from typing import Final
@@ -22,14 +26,18 @@ OUTPUT_ASSETS_DIR: Final = "output-assets"
 MAX_LOGO_BYTES: Final = 256 * 1024
 MAX_FAVICON_BYTES: Final = 64 * 1024
 MAX_FONT_BYTES: Final = 512 * 1024
+MAX_VIDEO_ASSET_BYTES: Final = 200 * 1024 * 1024
 MAX_LOGO_DIMENSION: Final = 2048
 MAX_FAVICON_DIMENSION: Final = 1024
 
 LOGO_EXTENSIONS: Final = frozenset({"png", "webp"})
 FAVICON_EXTENSIONS: Final = frozenset({"png", "ico"})
 FONT_EXTENSIONS: Final = frozenset({"woff2"})
+VIDEO_EXTENSIONS: Final = frozenset({"mp4", "mov"})
 
-ASSET_REF_RE: Final = re.compile(r"^asset:([0-9a-f]{64}):(png|webp|ico|woff2)$")
+ASSET_REF_RE: Final = re.compile(r"^asset:([0-9a-f]{64}):(png|webp|ico|woff2|mp4|mov)$")
+
+FFPROBE: Final = os.environ.get("GEORG_FFPROBE", "ffprobe")
 
 _PNG_MAGIC: Final = b"\x89PNG\r\n\x1a\n"
 _ICO_MAGIC: Final = b"\x00\x00\x01\x00"
@@ -203,6 +211,74 @@ def validate_font(data: bytes) -> str:
     if len(data) < 48:
         raise AssetError("truncated WOFF2 header")
     return "woff2"
+
+
+def validate_video(data: bytes) -> str:
+    """Validate intro/outro video bytes structurally with ffprobe; return the
+    extension ("mp4" or "mov"). Raises AssetError.
+
+    The container brand only decides the stored extension: validity comes from
+    ffprobe confirming a decodable video stream with non-zero duration and
+    dimensions, never from magic bytes alone.
+    """
+    if not data:
+        raise AssetError("the video file is empty")
+    if len(data) > MAX_VIDEO_ASSET_BYTES:
+        raise AssetError(f"the video is larger than {MAX_VIDEO_ASSET_BYTES // 1024 // 1024} MiB")
+    if len(data) < 12 or data[4:8] != b"ftyp":
+        raise AssetError("the video must be an MP4 or QuickTime (.mov) file")
+    brand = data[8:12]
+    ext = "mov" if brand == b"qt  " else "mp4"
+    suffix = f".{ext}"
+    with tempfile.NamedTemporaryFile(suffix=suffix) as tmp:
+        tmp.write(data)
+        tmp.flush()
+        try:
+            proc = subprocess.run(
+                [
+                    FFPROBE,
+                    "-v",
+                    "error",
+                    "-print_format",
+                    "json",
+                    "-show_format",
+                    "-show_streams",
+                    tmp.name,
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except FileNotFoundError as exc:
+            raise AssetError("ffprobe is not installed; cannot validate video uploads") from exc
+    if proc.returncode != 0:
+        raise AssetError("the video file is corrupt or unreadable")
+    try:
+        probed = json.loads(proc.stdout)
+    except ValueError:
+        raise AssetError("the video file is corrupt or unreadable") from None
+    streams = probed.get("streams") or []
+    video = next((s for s in streams if s.get("codec_type") == "video"), None)
+    if video is None:
+        raise AssetError("the file has no video stream")
+    try:
+        width, height = int(video.get("width") or 0), int(video.get("height") or 0)
+    except (TypeError, ValueError):
+        width, height = 0, 0
+    if width <= 0 or height <= 0:
+        raise AssetError("the video stream has no valid dimensions")
+    duration = 0.0
+    for candidate in (
+        video.get("duration"),
+        (probed.get("format") or {}).get("duration"),
+    ):
+        try:
+            duration = max(duration, float(candidate or 0))
+        except (TypeError, ValueError):
+            continue
+    if duration <= 0:
+        raise AssetError("the video has no playable duration")
+    return ext
 
 
 def assets_root(data_dir: Path) -> Path:
