@@ -2204,8 +2204,8 @@ def _video_files(
         if not is_video or not artifact_matches_source_parts(a, source_part_refs, legacy_part_refs):
             continue
         name = str(a.meta.get("name") or a.kind)
-        if name not in chosen:
-            chosen[name] = AudioFile(a, name, None, True)
+        # Artifacts come oldest first: overwriting keeps the newest render per name.
+        chosen[name] = AudioFile(a, name, None, True)
     return sorted(chosen.values(), key=lambda f: f.name)
 
 
