@@ -8,6 +8,7 @@ module is constructed.
 
 import os
 import tomllib
+from collections.abc import Iterable
 from datetime import date
 from pathlib import Path
 from typing import Any, Final, Literal
@@ -40,6 +41,18 @@ class NamedModuleConfig(ModuleConfig):
 class OutputConfig(NamedModuleConfig):
     renditions: tuple[str, ...] = ()
     transcript: bool = False
+
+
+def video_rendition_names(outputs: Iterable[OutputConfig]) -> set[str]:
+    """Rendition names produced by the configured video outputs."""
+    names: set[str] = set()
+    for output in outputs:
+        if output.type != "youtube" and "video_mode" not in output.options:
+            continue
+        rendition = output.options.get("video_rendition", "sermon_video")
+        if isinstance(rendition, str) and rendition:
+            names.add(rendition)
+    return names
 
 
 class RenditionSpec(_Section):
@@ -222,8 +235,8 @@ class GeorgConfig(_Section):
             names = [item.name for item in group]
             if len(names) != len(set(names)):
                 raise ValueError(f"duplicate names: {names}")
-        known = {r.name for r in self.renditions}
-        reserved = known.intersection(RESERVED_RENDITIONS)
+        known = {r.name for r in self.renditions} | video_rendition_names(self.outputs)
+        reserved = {r.name for r in self.renditions}.intersection(RESERVED_RENDITIONS)
         if reserved:
             raise ValueError(
                 f"rendition names {sorted(reserved)} are reserved for built-in previews"

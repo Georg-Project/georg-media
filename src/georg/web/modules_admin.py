@@ -10,7 +10,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from sqlalchemy.orm import Session, sessionmaker
 
 from georg.core.checks import CheckResult, ConnectionCheck
-from georg.core.config import GeorgConfig, OutputConfig
+from georg.core.config import GeorgConfig, OutputConfig, video_rendition_names
 from georg.core.errors import ConfigError
 from georg.core.secrets import load_secret_box
 from georg.db.module_store import (
@@ -211,7 +211,9 @@ def register_module_routes(
         renditions: tuple[str, ...],
         transcript: bool,
     ) -> str | None:
-        known_renditions = {r.name for r in config.renditions}
+        known_renditions = {r.name for r in config.renditions} | video_rendition_names(
+            config.outputs
+        )
         for r in renditions:
             if not r or r not in known_renditions:
                 return f"Unknown rendition {r!r}."
@@ -413,6 +415,10 @@ def register_module_routes(
             if request.headers.get("hx-request")
             else "admin_module_form.html"
         )
+        available_renditions = [r.name for r in config.renditions]
+        available_renditions.extend(
+            sorted(video_rendition_names(config.outputs) - set(available_renditions))
+        )
         return render(
             request,
             template,
@@ -424,7 +430,7 @@ def register_module_routes(
                 "module_id": module_id,
                 "name": name,
                 "fields": rendered_fields,
-                "available_renditions": [r.name for r in config.renditions],
+                "available_renditions": available_renditions,
                 "selected_renditions": set(renditions),
                 "transcript": transcript,
                 "checkable": has_check(kind, module_type),

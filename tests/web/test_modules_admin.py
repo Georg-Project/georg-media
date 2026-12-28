@@ -141,6 +141,63 @@ def test_inputs_outputs_admin_only_and_linked_from_settings(
     assert "phone" in page.text
 
 
+def test_file_drop_output_accepts_configured_video_rendition(
+    env: tuple[TestClient, Engine, GeorgConfig],
+) -> None:
+    client, engine, cfg = env
+    _login(client, "root")
+
+    form_page = client.get("/admin/inputs-outputs/new?kind=output&module_type=youtube")
+    token = _csrf(form_page.text)
+    resp = client.post(
+        "/admin/inputs-outputs/new",
+        data={
+            "csrf_token": token,
+            "kind": "output",
+            "module_type": "youtube",
+            "name": "yt",
+            "opt_client_id": "cid",
+            "opt_client_secret": "client-secret",
+            "opt_refresh_token": "refresh-token",
+            "opt_video_mode": "sermon_only",
+            "opt_video_rendition": "sermon_video",
+            "opt_privacy_status": "unlisted",
+        },
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303, resp.text
+    assert any(output.name == "yt" for output in cfg.outputs)
+
+    form_page = client.get("/admin/inputs-outputs/new?kind=output&module_type=sftp")
+    assert 'value="sermon_video"' in form_page.text
+    token = _csrf(form_page.text)
+    resp = client.post(
+        "/admin/inputs-outputs/new",
+        data={
+            "csrf_token": token,
+            "kind": "output",
+            "module_type": "sftp",
+            "name": "video_drop",
+            "renditions": ["sermon_video"],
+            "opt_host": "sftp.example",
+            "opt_port": "22",
+            "opt_username": "georg",
+            "opt_password": "sftp-secret",
+            "opt_remote_path": "/srv/{date}.mp4",
+            "opt_rendition": "sermon_video",
+            "opt_timeout_s": "30",
+        },
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303, resp.text
+    with session_factory(engine)() as session:
+        mod = ModuleConfigRepository(session).by_name("output", "video_drop")
+        assert mod is not None
+        ver = ModuleConfigRepository(session).current_version(mod.id)
+        assert set(ver.renditions) == {"sermon_video"}
+        assert ver.options["rendition"] == "sermon_video"
+
+
 def test_create_edit_preserve_secret_and_restore(
     env: tuple[TestClient, Engine, GeorgConfig],
 ) -> None:
