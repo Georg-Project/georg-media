@@ -169,7 +169,6 @@ def test_file_drop_output_accepts_configured_video_rendition(
     assert any(output.name == "yt" for output in cfg.outputs)
 
     form_page = client.get("/admin/inputs-outputs/new?kind=output&module_type=sftp")
-    assert 'value="sermon_video"' in form_page.text
     token = _csrf(form_page.text)
     resp = client.post(
         "/admin/inputs-outputs/new",
@@ -178,7 +177,6 @@ def test_file_drop_output_accepts_configured_video_rendition(
             "kind": "output",
             "module_type": "sftp",
             "name": "video_drop",
-            "renditions": ["sermon_video"],
             "opt_host": "sftp.example",
             "opt_port": "22",
             "opt_username": "georg",
@@ -194,8 +192,42 @@ def test_file_drop_output_accepts_configured_video_rendition(
         mod = ModuleConfigRepository(session).by_name("output", "video_drop")
         assert mod is not None
         ver = ModuleConfigRepository(session).current_version(mod.id)
-        assert set(ver.renditions) == {"sermon_video"}
+        assert set(ver.renditions) == set()
         assert ver.options["rendition"] == "sermon_video"
+
+    form_page = client.get("/admin/inputs-outputs/new?kind=output&module_type=wordpress")
+    token = _csrf(form_page.text)
+    resp = client.post(
+        "/admin/inputs-outputs/new",
+        data={
+            "csrf_token": token,
+            "kind": "output",
+            "module_type": "wordpress",
+            "name": "bad_video_site",
+            "opt_base_url": "https://church.example",
+            "opt_key_id": "k1",
+            "opt_key": "secret",
+            "opt_rendition": "sermon_video",
+        },
+        follow_redirects=False,
+    )
+    assert resp.status_code == 400
+    assert "Unknown rendition" in resp.text
+    assert "sermon_video" in resp.text
+
+    with session_factory(engine)() as session:
+        yt_mod = ModuleConfigRepository(session).by_name("output", "yt")
+        assert yt_mod is not None
+        yt_id = yt_mod.id
+    page = client.get("/admin/inputs-outputs")
+    token = _csrf(page.text)
+    resp = client.post(
+        f"/admin/inputs-outputs/{yt_id}/toggle",
+        data={"csrf_token": token},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    assert client.get("/admin/settings").status_code == 200
 
 
 def test_create_edit_preserve_secret_and_restore(

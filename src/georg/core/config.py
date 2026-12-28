@@ -235,8 +235,8 @@ class GeorgConfig(_Section):
             names = [item.name for item in group]
             if len(names) != len(set(names)):
                 raise ValueError(f"duplicate names: {names}")
-        known = {r.name for r in self.renditions} | video_rendition_names(self.outputs)
-        reserved = {r.name for r in self.renditions}.intersection(RESERVED_RENDITIONS)
+        known = {r.name for r in self.renditions}
+        reserved = known.intersection(RESERVED_RENDITIONS)
         if reserved:
             raise ValueError(
                 f"rendition names {sorted(reserved)} are reserved for built-in previews"

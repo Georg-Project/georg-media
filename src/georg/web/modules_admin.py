@@ -211,20 +211,23 @@ def register_module_routes(
         renditions: tuple[str, ...],
         transcript: bool,
     ) -> str | None:
-        known_renditions = {r.name for r in config.renditions} | video_rendition_names(
-            config.outputs
-        )
+        audio_renditions = {r.name for r in config.renditions}
         for r in renditions:
-            if not r or r not in known_renditions:
+            if not r or r not in audio_renditions:
                 return f"Unknown rendition {r!r}."
+        # Video rendition names are output-specific, so media-agnostic file drops
+        # select them by option rather than through the static MP3 rendition list.
+        option_renditions = set(audio_renditions)
+        if module_type in {"sftp", "google_drive_upload"}:
+            option_renditions |= video_rendition_names(config.outputs)
         if "rendition" in options:
             opt_r = options.get("rendition")
-            if not isinstance(opt_r, str) or not opt_r or opt_r not in known_renditions:
+            if not isinstance(opt_r, str) or not opt_r or opt_r not in option_renditions:
                 return f"Unknown rendition {opt_r!r}."
         for phone_field in ("phone_sermon_rendition", "phone_service_rendition"):
             phone_rendition = options.get(phone_field)
             if phone_rendition is not None and (
-                not isinstance(phone_rendition, str) or phone_rendition not in known_renditions
+                not isinstance(phone_rendition, str) or phone_rendition not in audio_renditions
             ):
                 return f"Unknown rendition {phone_rendition!r}."
         # Valid 32-byte base64url placeholder so key-length validators pass for stored/env refs.
@@ -415,10 +418,6 @@ def register_module_routes(
             if request.headers.get("hx-request")
             else "admin_module_form.html"
         )
-        available_renditions = [r.name for r in config.renditions]
-        available_renditions.extend(
-            sorted(video_rendition_names(config.outputs) - set(available_renditions))
-        )
         return render(
             request,
             template,
@@ -430,7 +429,7 @@ def register_module_routes(
                 "module_id": module_id,
                 "name": name,
                 "fields": rendered_fields,
-                "available_renditions": available_renditions,
+                "available_renditions": [r.name for r in config.renditions],
                 "selected_renditions": set(renditions),
                 "transcript": transcript,
                 "checkable": has_check(kind, module_type),
