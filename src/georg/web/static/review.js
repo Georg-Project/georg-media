@@ -45,7 +45,6 @@
   function trackUnsaved() {
     var form = document.getElementById("review-form");
     if (!form) return;
-    var fields = editableFields(form);
     var revert = document.getElementById("revert-form");
     var update = function () {
       var dirty = formIsDirty(form);
@@ -59,7 +58,8 @@
     form.addEventListener("input", update);
     form.addEventListener("change", update);
     if (revert) revert.addEventListener("click", function () {
-      fields.forEach(function (el) { el.value = el.defaultValue; });
+      // Computed at click time: fields added after load (reading rows) revert too.
+      editableFields(form).forEach(function (el) { el.value = el.defaultValue; });
       update();
     });
     document.body.addEventListener("htmx:afterSwap", function () {
@@ -212,6 +212,7 @@
       var blank = list.querySelector("[data-blank]");
       var clone = (blank || list.lastElementChild).cloneNode(true);
       clone.removeAttribute("data-blank");
+      clone.hidden = false;
       clone.querySelectorAll("input").forEach(function (input) { input.value = ""; });
       renumber(clone, nextIndex());
       list.appendChild(clone);
@@ -230,6 +231,12 @@
       });
       row.hidden = true;
       ping();
+    });
+    // Revert restores input values but not visibility: rows hidden by Remove must
+    // come back with their restored values, or the revert silently loses readings.
+    var revert = document.getElementById("revert-form");
+    if (revert) revert.addEventListener("click", function () {
+      list.querySelectorAll("[data-reading-row]").forEach(function (row) { row.hidden = false; });
     });
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", readingRows);
