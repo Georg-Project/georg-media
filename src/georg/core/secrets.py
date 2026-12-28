@@ -48,6 +48,7 @@ MODULE_SECRET_FIELDS: Final[dict[str, tuple[str, ...]]] = {
     "wordpress": ("key",),
     "sftp": ("password", "key_passphrase", "private_key"),
     "static_archive": ("access_key_id", "secret_access_key"),
+    "youtube": ("client_secret", "refresh_token"),
 }
 """Option fields whose literal values are stored encrypted in `module_config_versions`."""
 
