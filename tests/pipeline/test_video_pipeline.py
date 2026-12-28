@@ -66,6 +66,27 @@ def make_video(path: Path, seconds: float, *, freq: int = 440) -> Path:
     return path
 
 
+def make_audio(path: Path, seconds: float) -> Path:
+    subprocess.run(
+        [
+            ffmpeg.FFMPEG,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency=440:sample_rate=44100:duration={seconds}",
+            "-c:a",
+            "libmp3lame",
+            str(path),
+        ],
+        check=True,
+    )
+    return path
+
+
 def output_options(**extra: Any) -> dict[str, Any]:
     return {
         "client_id": "cid",
@@ -77,10 +98,16 @@ def output_options(**extra: Any) -> dict[str, Any]:
     }
 
 
-def video_config(tmp_path: Path, options: dict[str, Any]) -> GeorgConfig:
+def video_config(
+    tmp_path: Path, options: dict[str, Any], *, media_name: str = "service.mp4"
+) -> GeorgConfig:
     folder = tmp_path / "input" / "SPX 11.01.26"
     folder.mkdir(parents=True)
-    make_video(folder / "service.mp4", 2)
+    media = folder / media_name
+    if media.suffix == ".mp3":
+        make_audio(media, 2)
+    else:
+        make_video(media, 2)
     (folder / "notes.txt").write_text("notes", encoding="utf-8")
     return GeorgConfig.model_validate(
         {
@@ -207,6 +234,15 @@ def test_audio_only_pipeline_does_no_video_work(
     assert publish_sermon(config, sessions, sermon_id, outputs=[AudioTarget()]) == {
         "audio": "published"
     }
+    assert video_artifacts(engine, service_id) == []
+
+
+def test_audio_only_source_is_processed_without_a_video_render(tmp_path: Path, engine) -> None:  # type: ignore[no-untyped-def]
+    config = video_config(
+        tmp_path, output_options(video_mode="sermon_only"), media_name="service.mp3"
+    )
+    service_id, _sermon_id, revision_id = process_one(config, engine)
+    assert revision_id is not None
     assert video_artifacts(engine, service_id) == []
 
 

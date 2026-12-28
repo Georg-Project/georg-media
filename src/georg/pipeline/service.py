@@ -8,7 +8,7 @@ import logging
 import mimetypes
 import shutil
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
@@ -838,6 +838,18 @@ def _rendered_video_cache_keys(
     return rendered
 
 
+def _probe_input_part(part: MediaInput, cache: StageCache) -> ffmpeg.MediaInfo:
+    """Probe one input part, reusing the audio pipeline's cache for remote media."""
+    if isinstance(part, RemoteMedia):
+        cached = cache.text(
+            "probe",
+            cache.key(part.key),
+            lambda: json.dumps(asdict(ffmpeg.probe_media(part, retryable=True))),
+        )[0]
+        return ffmpeg.MediaInfo(**json.loads(cached))
+    return ffmpeg.probe_media(part)
+
+
 def _media_source_cache_key(parts: Sequence[MediaInput]) -> str:
     stats: list[object] = []
     for part in parts:
@@ -876,6 +888,12 @@ def _render_video_files(
                 requirement.rendition,
             )
     if not renderable:
+        return {}, {}
+    if not any(_probe_input_part(part, cache).has_video for part in parts):
+        log.warning(
+            "service %d: source recording has no video streams; skipping video renditions",
+            service_id,
+        )
         return {}, {}
     with sessions() as session:
         service = ServiceRepository(session).get(service_id)
