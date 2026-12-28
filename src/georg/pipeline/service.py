@@ -756,12 +756,6 @@ def _video_requirements(
         options = _parse_video_options(output, resolved)
         if options is None:
             continue
-        audio_renditions = {spec.name for spec in config.renditions}
-        if options.video_rendition in audio_renditions:
-            raise ConfigError(
-                f"output {output.name!r}: video rendition {options.video_rendition!r} collides "
-                "with an audio rendition; choose a distinct video_rendition name"
-            )
         readings = _video_readings(
             metadata, output.name, overlay_badges=options.draw_overlay_badges
         )
@@ -1057,6 +1051,7 @@ def _store_files(
     if transcript:
         files.append(("report", out_dir / "report.json"))
     video_details = video_meta or {}
+    video_paths = set((video_files or {}).values())
     artifacts = ArtifactRepository(session)
     legacy_refs = [part.ref for part in ServiceRepository(session).get(service_id).parts]
     previews = {
@@ -1079,7 +1074,7 @@ def _store_files(
             ref = ref.model_copy(update={"duration_ms": ffmpeg.probe(path).duration_ms})
             meta.update(span=preview_spans[name], preview=True)
             meta["boundaries"] = _bounds_key(result.boundaries)
-        elif name in video_details:
+        elif name in video_details and path in video_paths:
             kind = "rendition"
             details = dict(video_details[name])
             duration_ms = details.pop("duration_ms", None)
@@ -1133,20 +1128,18 @@ def _rendered_names(
     }
 
 
-def _renditions_for(
+def _rendition_artifacts(
     session: Session,
     service: Service,
     boundaries: ServiceBoundaries,
     source_part_refs: Sequence[str],
     video_cache_keys: Mapping[str, Collection[str]] | None = None,
-) -> dict[str, Artifact]:
-    """The newest stored rendition of each name cut at exactly these boundaries and parts.
-
-    Cut previews are left out: outputs never publish them.
-    """
+) -> tuple[dict[str, Artifact], dict[str, Artifact]]:
+    """Newest audio and video renditions at these boundaries, each keyed by name."""
     key = _bounds_key(boundaries)
     legacy_refs = [part.ref for part in service.parts]
-    found: dict[str, Artifact] = {}
+    audio: dict[str, Artifact] = {}
+    video: dict[str, Artifact] = {}
     for artifact in ArtifactRepository(session).for_service(service.id):
         if (
             artifact.kind in ("rendition", "sermon_audio")
@@ -1166,9 +1159,27 @@ def _renditions_for(
                 )
             ):
                 continue
+            found = video if is_video else audio
             if name not in found or artifact.id > found[name].id:
                 found[name] = artifact
-    return found
+    return audio, video
+
+
+def _renditions_for(
+    session: Session,
+    service: Service,
+    boundaries: ServiceBoundaries,
+    source_part_refs: Sequence[str],
+    video_cache_keys: Mapping[str, Collection[str]] | None = None,
+) -> dict[str, Artifact]:
+    """The newest stored rendition of each name, with audio winning name collisions.
+
+    Cut previews are left out: outputs never publish them.
+    """
+    audio, video = _rendition_artifacts(
+        session, service, boundaries, source_part_refs, video_cache_keys
+    )
+    return {**video, **audio}
 
 
 def publication_key(church_id: str, sermon_id: int, target_name: str) -> str:
@@ -1189,6 +1200,8 @@ class _Content:
     service_date: date | None
     transcript: str | None
     files: dict[str, ArtifactRef]
+    video_files: dict[str, ArtifactRef]
+    video_output_renditions: dict[str, str]
     bulletin: ArtifactRef | None
     video_chapters: dict[str, list[dict[str, object]]]
 
@@ -1210,29 +1223,38 @@ def _content(
     video_keys: dict[str, set[str]] = {}
     for requirement in requirements:
         video_keys.setdefault(requirement.rendition, set()).add(requirement.cache_key)
-    renditions = _renditions_for(
+    audio_renditions, video_renditions = _rendition_artifacts(
         session,
         service,
         boundaries,
         revision.source_part_refs,
         video_cache_keys=video_keys,
     )
-    files = {}
+
+    def stored_refs(candidates: Mapping[str, Artifact]) -> dict[str, ArtifactRef]:
+        refs: dict[str, ArtifactRef] = {}
+        for name, artifact in candidates.items():
+            try:
+                path = store.path(artifact.sha256)
+            except ArtifactNotFoundError:
+                if not missing_ok:
+                    raise
+                continue
+            refs[name] = ArtifactRef(
+                path=path,
+                sha256=artifact.sha256,
+                size=artifact.size,
+                mime=artifact.mime,
+                duration_ms=artifact.duration_ms,
+            )
+        return refs
+
+    files = stored_refs(audio_renditions)
+    video_files = stored_refs(video_renditions)
     video_chapters: dict[str, list[dict[str, object]]] = {}
-    for name, artifact in renditions.items():
-        try:
-            path = store.path(artifact.sha256)
-        except ArtifactNotFoundError:
-            if not missing_ok:
-                raise
+    for name, artifact in video_renditions.items():
+        if name not in video_files:
             continue
-        files[name] = ArtifactRef(
-            path=path,
-            sha256=artifact.sha256,
-            size=artifact.size,
-            mime=artifact.mime,
-            duration_ms=artifact.duration_ms,
-        )
         chapters = artifact.meta.get("video_chapters")
         if isinstance(chapters, list):
             video_chapters[name] = [dict(c) for c in chapters if isinstance(c, dict)]
@@ -1261,9 +1283,25 @@ def _content(
         service_date=metadata.service_date or service.service_date,
         transcript=revision.transcript_markdown,
         files=files,
+        video_files=video_files,
+        video_output_renditions={
+            requirement.output_name: requirement.rendition for requirement in requirements
+        },
         bulletin=bulletin_ref,
         video_chapters=video_chapters,
     )
+
+
+def _files_for_target(content: _Content, target: OutputTarget) -> dict[str, ArtifactRef]:
+    """Rendition files for one output, resolving audio/video name collisions by type."""
+    video_rendition = content.video_output_renditions.get(target.name)
+    files: dict[str, ArtifactRef] = {}
+    for name in target.renditions:
+        if name == video_rendition and name in content.video_files:
+            files[name] = content.video_files[name]
+        elif name in content.files:
+            files[name] = content.files[name]
+    return files
 
 
 def _request(
@@ -1278,7 +1316,7 @@ def _request(
     overwrite: Collection[str] = (),
 ) -> PublicationRequest:
     assert content.service_date is not None
-    files = {n: content.files[n] for n in target.renditions if n in content.files}
+    files = _files_for_target(content, target)
     if content.bulletin is not None:
         if "bulletin_pdf" in files:
             log.warning(
@@ -1426,7 +1464,7 @@ def publish_sermon(
     actor_detail = {"approver": approver} if approver else {}
     for target in targets:
         required_renditions = getattr(target, "required_renditions", target.renditions)
-        missing = required_renditions - content.files.keys()
+        missing = required_renditions - _files_for_target(content, target).keys()
         if missing:
             video = video_options.get(target.name)
             if (

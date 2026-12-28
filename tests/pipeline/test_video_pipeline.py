@@ -13,7 +13,7 @@ from test_local_run import processors
 from georg.core.assets import store_asset
 from georg.core.config import GeorgConfig, OutputConfig
 from georg.core.errors import ConfigError, ModuleError
-from georg.core.types import BoundaryProposal, ExternalRef, SermonMetadata, ServiceBoundaries
+from georg.core.types import BoundaryProposal, ExternalRef, ServiceBoundaries
 from georg.db.engine import session_factory
 from georg.db.repositories import ArtifactRepository, SermonRepository, ServiceRepository
 from georg.jobs.queue import JobQueue
@@ -22,6 +22,7 @@ from georg.media.video import MP4_MIME
 from georg.modules.outputs.youtube import YouTubeOutput
 from georg.pipeline import discover, process_service, publish_sermon, render_revision
 from georg.pipeline import service as pipeline_service
+from georg.storage.local import LocalStore
 from georg.web.app import _video_files
 
 BOUNDS = ServiceBoundaries(
@@ -196,12 +197,44 @@ def add_revision_with_metadata(engine, sermon_id: int, metadata) -> int:  # type
         ).id
 
 
-def test_video_rendition_name_cannot_collide_with_audio(tmp_path: Path) -> None:
+def test_video_audio_name_collision_publishes_each_media_type(tmp_path: Path, engine) -> None:  # type: ignore[no-untyped-def]
     config = video_config(
         tmp_path, output_options(video_mode="sermon_only", video_rendition="sermon")
     )
-    with pytest.raises(ConfigError, match="collides with an audio rendition"):
-        pipeline_service._video_requirements(config, BOUNDS, SermonMetadata(), ["part"])
+    _service_id, sermon_id, revision_id = process_one(config, engine)
+    assert revision_id is not None
+
+    class AudioTarget:
+        name = "wordpress"
+        renditions = frozenset({"sermon"})
+        wants_transcript = False
+
+        def __init__(self) -> None:
+            self.requests = []
+
+        def find_existing(self, publication_key: str) -> ExternalRef | None:
+            return None
+
+        def publish(self, request) -> ExternalRef:  # type: ignore[no-untyped-def]
+            self.requests.append(request)
+            return ExternalRef(target=self.name, external_id="done")
+
+    audio = AudioTarget()
+    server = UploadServer()
+    youtube = mocked_youtube(config.outputs[0], server)
+    with session_factory(engine)() as session:
+        content = pipeline_service._content(
+            session, LocalStore.for_data_dir(config.data_dir), revision_id, config
+        )
+    assert pipeline_service._files_for_target(content, audio)["sermon"].mime == "audio/mpeg"
+    assert pipeline_service._files_for_target(content, youtube)["sermon"].mime == MP4_MIME
+    assert publish_sermon(config, session_factory(engine), sermon_id, outputs=[audio, youtube]) == {
+        "wordpress": "published",
+        "yt": "published",
+    }
+    [audio_request] = audio.requests
+    assert audio_request.files["sermon"].mime == "audio/mpeg"
+    assert server.initiations, "the same rendition name still reaches YouTube as video"
 
 
 def test_audio_only_pipeline_does_no_video_work(
