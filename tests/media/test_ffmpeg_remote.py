@@ -240,6 +240,16 @@ def test_extract_streams_remote_part(server: _Server, tmp_path: Path) -> None:
     assert all(r.headers.get("Authorization") == f"Bearer {server.token}" for r in server.requests)
 
 
+def test_packet_audio_duration_streams_remote_part(server: _Server) -> None:
+    duration = ffmpeg.packet_audio_duration_media(remote(server))
+    assert abs(duration - SECONDS * 1000) < 100
+    assert server.requests
+    assert all(
+        request.headers.get("Authorization") == f"Bearer {server.token}"
+        for request in server.requests
+    )
+
+
 def test_render_video_streams_remote_part(server: _Server, tmp_path: Path) -> None:
     output = tmp_path / "sermon.mp4"
     result = render_video(
