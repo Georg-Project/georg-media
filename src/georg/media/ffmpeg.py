@@ -52,7 +52,6 @@ class MediaInfo:
     has_video: bool
     sample_rate: int | None
     channels: int | None
-    audio_duration_ms: int | None = None
 
 
 def _run(
@@ -247,13 +246,9 @@ def _probe_data(out: str, path: Path) -> MediaInfo:
     duration = data.get("format", {}).get("duration")
     if duration is None:
         raise MediaError(f"{path}: duration unknown")
-    audio_duration = audio.get("duration") if audio else None
     return MediaInfo(
         duration_ms=round(float(duration) * 1000),
         has_audio=audio is not None,
-        audio_duration_ms=(
-            round(float(audio_duration) * 1000) if audio_duration is not None else None
-        ),
         has_video=has_video,
         sample_rate=int(audio["sample_rate"]) if audio and "sample_rate" in audio else None,
         channels=int(audio["channels"]) if audio and "channels" in audio else None,
