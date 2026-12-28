@@ -254,6 +254,8 @@ def test_video_audio_name_collision_publishes_each_media_type(tmp_path: Path, en
     assert pipeline_service._files_for_target(content, youtube)["sermon"].mime == MP4_MIME
     without_video = dataclasses.replace(content, video_files={})
     assert "sermon" not in pipeline_service._files_for_target(without_video, youtube)
+    without_audio = dataclasses.replace(content, files={})
+    assert "sermon" not in pipeline_service._files_for_target(without_audio, audio)
     assert publish_sermon(config, session_factory(engine), sermon_id, outputs=[audio, youtube]) == {
         "wordpress": "published",
         "yt": "published",

@@ -1204,6 +1204,7 @@ class _Content:
     service_date: date | None
     transcript: str | None
     files: dict[str, ArtifactRef]
+    audio_rendition_names: frozenset[str]
     video_files: dict[str, ArtifactRef]
     video_output_renditions: dict[str, str]
     bulletin: ArtifactRef | None
@@ -1287,6 +1288,7 @@ def _content(
         service_date=metadata.service_date or service.service_date,
         transcript=revision.transcript_markdown,
         files=files,
+        audio_rendition_names=frozenset(spec.name for spec in config.renditions),
         video_files=video_files,
         video_output_renditions={
             requirement.output_name: requirement.rendition for requirement in requirements
@@ -1306,7 +1308,7 @@ def _files_for_target(content: _Content, target: OutputTarget) -> dict[str, Arti
                 files[name] = content.video_files[name]
         elif name in content.files:
             files[name] = content.files[name]
-        elif name in content.video_files:
+        elif name in content.video_files and name not in content.audio_rendition_names:
             files[name] = content.video_files[name]
     return files
 
