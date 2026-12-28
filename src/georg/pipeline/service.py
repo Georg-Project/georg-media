@@ -1306,6 +1306,8 @@ def _files_for_target(content: _Content, target: OutputTarget) -> dict[str, Arti
                 files[name] = content.video_files[name]
         elif name in content.files:
             files[name] = content.files[name]
+        elif name in content.video_files:
+            files[name] = content.video_files[name]
     return files
 
 
