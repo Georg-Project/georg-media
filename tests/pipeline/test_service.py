@@ -40,7 +40,7 @@ from georg.jobs.queue import JobQueue
 from georg.media.ffmpeg import probe
 from georg.modules.processors.metadata import RulesMetadataGenerator
 from georg.pipeline import Worker, discover, process_service, publish_sermon, render_revision
-from georg.pipeline.service import _bounds_key, _rendered_names, _renditions_for
+from georg.pipeline.service import _bounds_key, _rendered_names, _renditions_for, publication_key
 from georg.storage.local import LocalStore
 
 
@@ -354,6 +354,44 @@ def test_render_edited_boundaries(config: GeorgConfig, engine: Engine) -> None:
         assert abs((sermon_cut.duration_ms or 0) - 6_000) < 200
 
 
+def test_additional_sermon_boundary_edit_retranscribes_independently(
+    config: GeorgConfig, engine: Engine
+) -> None:
+    sessions = session_factory(engine)
+    first_id, first_revision_id = processed(config, engine)
+    edited = PROPOSED.model_copy(update={"sermon_start_ms": 2_000})
+    with sessions.begin() as s:
+        repo = SermonRepository(s)
+        service_id = repo.get(first_id).service_id
+        second = repo.create_additional(service_id, author="user:1")
+        initial = repo.current_revision(second.id)
+        assert initial is not None and initial.transcript_markdown is None
+        revision_id = repo.add_revision(
+            second.id,
+            author="user:1",
+            boundaries=edited,
+            metadata=repo.metadata(initial),
+            transcript_markdown=initial.transcript_markdown,
+        ).id
+        second_id = second.id
+
+    procs = processors()
+    render_revision(config, sessions, revision_id, procs)
+
+    assert procs.formatter.calls == 1  # type: ignore[union-attr]
+    assert procs.transcriber.calls == 1  # type: ignore[attr-defined]
+    with sessions() as s:
+        repo = SermonRepository(s)
+        first = repo.revision(first_revision_id)
+        current = repo.current_revision(second_id)
+        assert current is not None and current.number == 3
+        assert current.transcript_markdown is not None
+        assert "Grace to you." in current.transcript_markdown
+        assert repo.boundaries(current) == edited
+        assert first.transcript_markdown is not None
+        assert repo.get(first_id).current_revision_id == first.id
+
+
 def test_render_adds_missing_cut_previews(config: GeorgConfig, engine: Engine) -> None:
     sessions = session_factory(engine)
     sermon_id, revision_id = processed(config, engine)
@@ -549,6 +587,38 @@ def test_publish_requires_approval_then_publishes_once(config: GeorgConfig, engi
         pubs = {p.target_name: p for p in PublicationRepository(s).for_sermon(sermon_id)}
         assert pubs["website"].status == "published"
         assert pubs["website"].external_id == "id-2"
+
+
+def test_two_sermons_from_one_service_publish_with_distinct_keys(
+    config: GeorgConfig, engine: Engine
+) -> None:
+    sessions = session_factory(engine)
+    first_id, first_revision_id = processed(config, engine)
+    with sessions.begin() as s:
+        sermons = SermonRepository(s)
+        service_id = sermons.get(first_id).service_id
+        second = sermons.create_additional(service_id, author="user:1")
+        user = UserRepository(s).add("rev", "x", "admin")
+        sermons.approve(first_revision_id, approved_by=user.id)
+        second_revision = sermons.current_revision(second.id)
+        assert second_revision is not None
+        sermons.approve(second_revision.id, approved_by=user.id)
+        second_id = second.id
+
+    output = FakeOutput("archive", {"sermon"})
+    assert publish_sermon(config, sessions, first_id, outputs=[output]) == {"archive": "published"}
+    assert publish_sermon(config, sessions, second_id, outputs=[output]) == {"archive": "published"}
+
+    first_key, second_key = (request.publication_key for request in output.requests)
+    assert first_key != second_key
+    with sessions() as s:
+        church_id = IdentityRepository(s).church_id()
+        assert first_key == publication_key(church_id, first_id, "archive")
+        assert second_key == publication_key(church_id, second_id, "archive")
+        first_pubs = PublicationRepository(s).for_sermon(first_id)
+        second_pubs = PublicationRepository(s).for_sermon(second_id)
+        assert [p.publication_key for p in first_pubs] == [first_key]
+        assert [p.publication_key for p in second_pubs] == [second_key]
 
 
 def test_publish_uses_optional_output_currency_check(config: GeorgConfig, engine: Engine) -> None:

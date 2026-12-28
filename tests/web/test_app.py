@@ -233,6 +233,61 @@ def test_post_without_csrf_token_is_rejected(env: Env) -> None:
     assert env.queue.list() == []
 
 
+def test_additional_sermon_requires_csrf_login_and_editor(env: Env) -> None:
+    assert env.client.post(f"/services/{env.service_id}/sermons").status_code == 403
+
+    _login(env, "look")
+    token = _csrf(env.client, f"/sermons/{env.sermon_id}")
+    response = env.client.post(f"/services/{env.service_id}/sermons", data={"csrf_token": token})
+    assert response.status_code == 403
+    with session_factory(env.engine)() as s:
+        assert len(SermonRepository(s).for_service(env.service_id)) == 1
+
+
+def test_add_additional_sermon_redirects_to_independent_blank_draft(env: Env) -> None:
+    _login(env)
+    html = env.client.get(f"/sermons/{env.sermon_id}").text
+    assert "Add another sermon from this service" in html
+    assert "Sermons in this service:" not in html
+
+    token = _csrf(env.client, f"/sermons/{env.sermon_id}")
+    response = env.client.post(
+        f"/services/{env.service_id}/sermons",
+        data={"csrf_token": token},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    location = response.headers["location"]
+    assert re.fullmatch(r"/sermons/\d+", location)
+    new_id = int(location.rsplit("/", 1)[1])
+    assert new_id != env.sermon_id
+
+    with session_factory(env.engine)() as s:
+        repo = SermonRepository(s)
+        first = repo.current_revision(env.sermon_id)
+        second = repo.current_revision(new_id)
+        assert first is not None and second is not None
+        assert repo.metadata(first).title == "Saints"
+        assert first.transcript_markdown is not None
+        assert second.number == 1
+        assert repo.boundaries(second) == BOUNDS
+        assert second.source_part_refs == ["1.wav"]
+        assert repo.metadata(second) == SermonMetadata()
+        assert second.transcript_markdown is None
+
+    first_page = env.client.get(f"/sermons/{env.sermon_id}").text
+    second_page = env.client.get(location).text
+    assert "Sermons in this service:" in first_page
+    assert f'href="/sermons/{new_id}"' in first_page
+    assert f'href="/sermons/{env.sermon_id}"' in second_page
+    assert '<strong aria-current="page">Sermon 2</strong>' in second_page
+
+    services_page = env.client.get("/services").text
+    assert "Sermons:" in services_page
+    assert f'href="/sermons/{env.sermon_id}"' in services_page
+    assert f'href="/sermons/{new_id}"' in services_page
+
+
 def test_login_post_requires_csrf(env: Env) -> None:
     response = env.client.post("/login", data={"username": "rev", "password": PASSWORD})
     assert response.status_code == 403

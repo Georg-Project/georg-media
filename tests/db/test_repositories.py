@@ -169,6 +169,44 @@ def test_first_revision_uses_currently_included_part_refs(
         assert revision.source_part_refs == ["file-a"]
 
 
+def test_additional_sermon_copies_span_but_not_metadata(
+    sessions: sessionmaker[Session], sermon_id: int
+) -> None:
+    with sessions.begin() as s:
+        repo = SermonRepository(s)
+        first_revision = repo.add_revision(
+            sermon_id,
+            author="system",
+            boundaries=BOUNDS,
+            metadata=META,
+            transcript_markdown="First transcript",
+        )
+        before_hash = first_revision.content_hash
+        before_current = repo.get(sermon_id).current_revision_id
+        service_id = repo.get(sermon_id).service_id
+        added = repo.create_additional(service_id, author="user:7")
+        added_id = added.id
+    assert added_id != sermon_id
+
+    with sessions() as s:
+        repo = SermonRepository(s)
+        first = repo.current_revision(sermon_id)
+        second = repo.current_revision(added_id)
+        assert first is not None and second is not None
+        assert first.content_hash == before_hash
+        assert repo.get(sermon_id).current_revision_id == before_current
+        assert second.number == 1
+        assert second.parent_revision_id is None
+        assert repo.boundaries(second) == BOUNDS
+        assert second.source_part_refs == ["file-a", "file-b"]
+        assert repo.metadata(second) == SermonMetadata()
+        assert second.transcript_markdown is None
+        assert [sermon.id for sermon in repo.for_service(repo.get(sermon_id).service_id)] == [
+            sermon_id,
+            added_id,
+        ]
+
+
 def test_revisions_are_immutable(sessions: sessionmaker[Session], sermon_id: int) -> None:
     with sessions.begin() as s:
         rev_id = (

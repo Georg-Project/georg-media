@@ -6,6 +6,14 @@
   Service {{ service.service_date or "date unknown" }} · <span class="badge">{{ status }}</span> ·
   revision {{ revision.number }} by {{ author_name(revision.author) }}
 </p>
+{% if service_sermons|length > 1 %}
+<nav class="meta" aria-label="Sermons in this service">
+  Sermons in this service:
+  {% for sibling in service_sermons %}
+    {% if sibling.id == sermon.id %}<strong aria-current="page">Sermon {{ loop.index }}</strong>{% else %}<a href="/sermons/{{ sibling.id }}">Sermon {{ loop.index }}</a>{% endif %}{{ " · " if not loop.last }}
+  {% endfor %}
+</nav>
+{% endif %}
 
 {% if errors %}
 <div class="flash error" role="alert">
@@ -186,6 +194,17 @@
   {% include "_publish_status.html" %}
   {% include "_website_update.html" %}
 </section>
+
+{% if user.can_edit %}
+<details class="meta">
+  <summary>More service actions</summary>
+  <form method="post" action="/services/{{ service.id }}/sermons">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit" class="small">Add another sermon from this service</button>
+    <p class="hint">Creates a separate sermon draft with blank metadata for occasional multi-sermon services.</p>
+  </form>
+</details>
+{% endif %}
 
 {% if user.is_admin and can_reprocess %}
 <section aria-labelledby="reprocess-h">

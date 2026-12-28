@@ -237,6 +237,33 @@ def publish_one(store: FakeS3, tmp_path: Path, **kwargs: Any) -> StaticArchiveOu
     return output
 
 
+def test_same_day_same_title_sermons_publish_to_distinct_pages(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    first = output.publish(
+        make_request(tmp_path, key="georg:test:sermon-1:archive", title="Good Friday")
+    )
+    second = output.publish(
+        make_request(tmp_path, key="georg:test:sermon-2:archive", title="Good Friday")
+    )
+
+    assert first.url != second.url
+    assert first.url is not None and second.url is not None
+    states = [
+        json.loads(store.objects[key])
+        for key in store.objects
+        if key.startswith("_meta/publications/")
+    ]
+    assert {state["publication_key"] for state in states} == {
+        "georg:test:sermon-1:archive",
+        "georg:test:sermon-2:archive",
+    }
+    paths = {state["canonical_path"] for state in states}
+    assert len(paths) == 2
+    assert all(path + "index.html" in store.objects for path in paths)
+    assert any(render.short_hash("georg:test:sermon-2:archive", 6) in path for path in paths)
+
+
 def test_protocol_compliance(tmp_path: Path) -> None:
     store = FakeS3()
     output = make_output(store)
