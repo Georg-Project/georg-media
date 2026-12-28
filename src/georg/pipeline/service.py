@@ -302,7 +302,15 @@ def render_revision(
         service = repo.get(service_id)
         expected = {spec.name for spec in config.renditions}
         expected |= cut_preview_sources(config.renditions).keys()
-        if expected <= _rendered_names(session, service, boundaries, source_part_refs):
+        already_rendered = any(
+            candidate.number > revision.number
+            and candidate.author == "system"
+            and sermons.boundaries(candidate) == boundaries
+            for candidate in sermons.revisions(revision.sermon_id)
+        )
+        if (already_rendered or not replace_transcript) and expected <= _rendered_names(
+            session, service, boundaries, source_part_refs
+        ):
             return
         item = repo.to_source_item(service)
         included = _parts_for_refs(item, source_part_refs)

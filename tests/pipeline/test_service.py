@@ -393,6 +393,49 @@ def test_additional_sermon_boundary_edit_retranscribes_independently(
         assert repo.get(first_id).current_revision_id == first.id
 
 
+def test_additional_sermon_transcribes_even_when_audio_is_cached(
+    config: GeorgConfig, engine: Engine
+) -> None:
+    sessions = session_factory(engine)
+    first_id, first_revision_id = processed(config, engine)
+    edited = PROPOSED.model_copy(update={"sermon_start_ms": 2_000})
+    with sessions.begin() as s:
+        repo = SermonRepository(s)
+        old = repo.revision(first_revision_id)
+        first_edit_id = repo.add_revision(
+            first_id,
+            author="user:1",
+            boundaries=edited,
+            metadata=repo.metadata(old),
+            transcript_markdown=old.transcript_markdown,
+        ).id
+    render_revision(config, sessions, first_edit_id, processors())
+
+    with sessions.begin() as s:
+        repo = SermonRepository(s)
+        service_id = repo.get(first_id).service_id
+        second = repo.create_additional(service_id, author="user:1")
+        initial = repo.current_revision(second.id)
+        assert initial is not None and repo.boundaries(initial) == edited
+        second_edit_id = repo.add_revision(
+            second.id,
+            author="user:1",
+            boundaries=PROPOSED,
+            metadata=repo.metadata(initial),
+            transcript_markdown=initial.transcript_markdown,
+        ).id
+        second_id = second.id
+
+    render_revision(config, sessions, second_edit_id, processors())
+
+    with sessions() as s:
+        current = SermonRepository(s).current_revision(second_id)
+        assert current is not None and current.id != second_edit_id
+        assert current.transcript_markdown is not None
+        assert "Grace to you." in current.transcript_markdown
+        assert SermonRepository(s).boundaries(current) == PROPOSED
+
+
 def test_render_adds_missing_cut_previews(config: GeorgConfig, engine: Engine) -> None:
     sessions = session_factory(engine)
     sermon_id, revision_id = processed(config, engine)
