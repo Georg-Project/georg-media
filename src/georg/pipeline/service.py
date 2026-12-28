@@ -290,6 +290,7 @@ def render_revision(
         )
         replace_transcript = (
             parent is not None
+            and revision.sermon_audio_artifact_id is None
             and (
                 boundaries.sermon_start_ms != parent.sermon_start_ms
                 or boundaries.sermon_end_ms != parent.sermon_end_ms

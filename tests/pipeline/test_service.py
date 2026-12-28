@@ -436,6 +436,60 @@ def test_additional_sermon_transcribes_even_when_audio_is_cached(
         assert SermonRepository(s).boundaries(current) == PROPOSED
 
 
+def test_restore_with_existing_audio_keeps_its_transcript(
+    config: GeorgConfig, engine: Engine
+) -> None:
+    sessions = session_factory(engine)
+    sermon_id, initial_id = processed(config, engine)
+    edited_transcript = "Edited transcript"
+    moved = PROPOSED.model_copy(update={"sermon_start_ms": 2_000})
+    with sessions.begin() as s:
+        repo = SermonRepository(s)
+        initial = repo.revision(initial_id)
+        edited_id = repo.add_revision(
+            sermon_id,
+            author="user:1",
+            boundaries=repo.boundaries(initial),
+            metadata=repo.metadata(initial),
+            transcript_markdown=edited_transcript,
+            sermon_audio_artifact_id=initial.sermon_audio_artifact_id,
+        ).id
+        edited = repo.revision(edited_id)
+        moved_id = repo.add_revision(
+            sermon_id,
+            author="user:1",
+            boundaries=moved,
+            metadata=repo.metadata(edited),
+            transcript_markdown=edited.transcript_markdown,
+        ).id
+    render_revision(config, sessions, moved_id, processors())
+
+    with sessions.begin() as s:
+        repo = SermonRepository(s)
+        rendered = repo.current_revision(sermon_id)
+        assert rendered is not None and rendered.transcript_markdown != edited_transcript
+        repo.add_revision(
+            sermon_id,
+            author="user:1",
+            boundaries=repo.boundaries(rendered),
+            metadata=repo.metadata(rendered),
+            transcript_markdown=edited_transcript,
+            sermon_audio_artifact_id=rendered.sermon_audio_artifact_id,
+        )
+        restored = repo.restore(edited_id, author="user:1")
+        restored_id = restored.id
+
+    procs = processors()
+    render_revision(config, sessions, restored_id, procs)
+
+    assert procs.transcriber.calls == 0  # type: ignore[attr-defined]
+    assert procs.formatter.calls == 0  # type: ignore[union-attr]
+    with sessions() as s:
+        current = SermonRepository(s).current_revision(sermon_id)
+        assert current is not None and current.id == restored_id
+        assert current.transcript_markdown == edited_transcript
+
+
 def test_render_adds_missing_cut_previews(config: GeorgConfig, engine: Engine) -> None:
     sessions = session_factory(engine)
     sermon_id, revision_id = processed(config, engine)
