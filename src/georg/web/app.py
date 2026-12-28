@@ -75,6 +75,7 @@ from georg.web.auth import (
 )
 from georg.web.forms import (
     BOUNDARY_FIELDS,
+    VIDEO_READINGS_ORIGIN,
     FormError,
     ReviewEdit,
     form_values,
@@ -1519,9 +1520,14 @@ def create_app(
         if not edit.changed:
             _flash(request, "No changes to save.")
             return _redirect(f"/sermons/{sermon_id}")
-        if edit.boundaries_changed:
+        readings_changed = VIDEO_READINGS_ORIGIN in edit.changed
+        if edit.boundaries_changed or readings_changed:
             queue.enqueue(RENDER, {"revision_id": revision_id})
-            _flash(request, f"Saved revision {number}. The audio is being re-rendered.")
+            if edit.boundaries_changed:
+                rendering = "audio and video" if readings_changed else "audio"
+            else:
+                rendering = "video"
+            _flash(request, f"Saved revision {number}. The {rendering} is being re-rendered.")
         else:
             _flash(request, f"Saved revision {number}.")
         return _redirect(f"/sermons/{sermon_id}")

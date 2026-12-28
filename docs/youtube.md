@@ -17,14 +17,18 @@ accident — and to category 27 (Education).
    the church and enable the **YouTube Data API v3**.
 2. Configure the OAuth consent screen (external is fine) and add the scopes
    `https://www.googleapis.com/auth/youtube.upload` and
-   `https://www.googleapis.com/auth/youtube.readonly`. Because the app is in testing
-   mode unless verified, add the channel's Google account as a test user. Refresh
-   tokens for unverified apps in testing mode expire after 7 days — either verify the
+   `https://www.googleapis.com/auth/youtube.readonly`; these suffice for uploading
+   videos and for Georg's connection check. If you plan to set `playlist_id`, adding
+   uploaded videos to a playlist requires the broader
+   `https://www.googleapis.com/auth/youtube` scope (or
+   `https://www.googleapis.com/auth/youtube.force-ssl`) instead. Because
+   the app is in testing mode unless verified, add the channel's Google account as a
+   test user. Refresh tokens for unverified apps in testing mode expire after 7 days — either verify the
    app or re-authorize weekly; see the quota notes below before deciding.
 3. Create an **OAuth client ID** (type *Web application* or *Desktop app*).
 4. Complete one consent flow as the channel owner, e.g. with the
    [OAuth 2.0 Playground](https://developers.google.com/oauthplayground/) (using your
-   own client id/secret in its settings) authorized for the two scopes above, and
+   own client id/secret in its settings) authorized for the scopes above, and
    exchange the resulting authorization code for tokens. Copy the **refresh token**.
 5. In Georg under **Admin → Inputs & Outputs → Add output → YouTube channel**, enter
    the client id, client secret, and refresh token. The secret fields are stored
@@ -44,11 +48,13 @@ accident — and to category 27 (Education).
 - When a sermon is re-published, Georg already holds the video id in its publication
   record (`ExternalRef`), so it **updates** the video's metadata
   (`PUT /youtube/v3/videos?part=snippet,status`) instead of uploading a duplicate.
-- If `playlist_id` is set, each uploaded video is inserted into that playlist.
-- If the sermon's metadata carries `video_chapters` (written there by the video
-  rendition engine) and `include_chapters` is on, chapter timestamps (`0:00 Reading`,
-  `12:34 Sermon`, …) are formatted into the description, which YouTube turns into
-  clickable chapters.
+- If `playlist_id` is set, each uploaded video is inserted into that playlist; this
+  API call is not covered by `youtube.upload` and needs the broader `youtube` (or
+  `youtube.force-ssl`) OAuth scope noted above.
+- If the publication metadata carries `video_chapters` (copied from the video
+  rendition artifact at publish time) and `include_chapters` is on, chapter
+  timestamps (`0:00 Reading`, `12:34 Sermon`, …) are formatted into the
+  description, which YouTube turns into clickable chapters.
 
 ## Quota notes
 

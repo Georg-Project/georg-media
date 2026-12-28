@@ -2,6 +2,8 @@
 """Discovery and processing of services recorded in the database."""
 
 import copy
+import hashlib
+import json
 import logging
 import mimetypes
 import shutil
@@ -11,9 +13,11 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.orm import Session, sessionmaker
 
-from georg.core.config import GeorgConfig, NamedModuleConfig
+from georg.core.assets import resolve_output_asset_options
+from georg.core.config import GeorgConfig, NamedModuleConfig, OutputConfig
 from georg.core.contracts import (
     DocumentInputSource,
     ExplainingMetadataGenerator,
@@ -27,6 +31,7 @@ from georg.core.types import (
     ExternalRef,
     MediaInput,
     PublicationRequest,
+    RemoteMedia,
     SermonMetadata,
     ServiceBoundaries,
     SourceItem,
@@ -49,6 +54,14 @@ from georg.jobs.queue import JobQueue
 from georg.marq.client import MarqClient
 from georg.marq.matcher import match_bulletin_project
 from georg.media import ffmpeg
+from georg.media.video import (
+    MP4_MIME,
+    VIDEO_ENGINE_VERSION,
+    VideoEncodingProfile,
+    VideoMode,
+    VideoReadingSpan,
+    render_video,
+)
 from georg.pipeline.local import (
     CUT_PREVIEWS,
     PREVIEW,
@@ -211,8 +224,18 @@ def process_service(
     if not included:
         raise ModuleError(f"service {service_id} has no included recording parts")
 
-    result, out_dir, used, bulletin = _run(
+    result, out_dir, used, bulletin, parts = _run(
         config, sessions, service_id, item, included, input_name, processors, cache
+    )
+    video_files, video_meta = _render_video_files(
+        config,
+        sessions,
+        service_id,
+        parts,
+        result.boundaries,
+        result.metadata,
+        cache,
+        source_part_refs,
     )
     with sessions.begin() as session:
         sermon_audio_id = _store_files(
@@ -223,8 +246,11 @@ def process_service(
             result,
             out_dir,
             source_part_refs,
+            transcript=True,
             bulletin=bulletin,
             refresh_bulletin=True,
+            video_files=video_files,
+            video_meta=video_meta,
         )
         _record_run(session, service_id, cache.root, used)
         sermons = SermonRepository(session)
@@ -283,6 +309,7 @@ def render_revision(
         sermons = SermonRepository(session)
         revision = sermons.revision(revision_id)
         boundaries = sermons.boundaries(revision)
+        metadata = sermons.metadata(revision)
         parent = (
             sermons.revision(revision.parent_revision_id)
             if revision.parent_revision_id is not None
@@ -309,14 +336,24 @@ def render_revision(
             and sermons.boundaries(candidate) == boundaries
             for candidate in sermons.revisions(revision.sermon_id)
         )
-        if (already_rendered or not replace_transcript) and expected <= _rendered_names(
-            session, service, boundaries, source_part_refs
-        ):
+        audio_rendered = expected <= _rendered_names(session, service, boundaries, source_part_refs)
+        video_requirements = _video_requirements(config, boundaries, metadata, source_part_refs)
+        rendered_videos = (
+            _rendered_video_cache_keys(session, service, source_part_refs)
+            if video_requirements
+            else {}
+        )
+        video_pending = any(
+            requirement.renderable
+            and requirement.cache_key not in rendered_videos.get(requirement.rendition, set())
+            for requirement in video_requirements
+        )
+        if (already_rendered or not replace_transcript) and audio_rendered and not video_pending:
             return
         item = repo.to_source_item(service)
         included = _parts_for_refs(item, source_part_refs)
         input_name = service.hints.get(INPUT_HINT)
-    result, out_dir, used, _bulletin = _run(
+    result, out_dir, used, _bulletin, parts = _run(
         config,
         sessions,
         service_id,
@@ -326,9 +363,19 @@ def render_revision(
         processors,
         cache,
         boundaries=boundaries,
-        metadata_override=sermons.metadata(revision),
+        metadata_override=metadata,
         transcribe_sermon=replace_transcript,
         format_transcript=replace_transcript,
+    )
+    video_files, video_meta = _render_video_files(
+        config,
+        sessions,
+        service_id,
+        parts,
+        result.boundaries,
+        result.metadata,
+        cache,
+        source_part_refs,
     )
     with sessions.begin() as session:
         sermon_audio_id = _store_files(
@@ -340,6 +387,8 @@ def render_revision(
             out_dir,
             source_part_refs,
             transcript=replace_transcript,
+            video_files=video_files,
+            video_meta=video_meta,
         )
         _record_run(session, service_id, cache.root, used)
         sermons = SermonRepository(session)
@@ -393,7 +442,7 @@ def _run(
     metadata_override: SermonMetadata | None = None,
     transcribe_sermon: bool = True,
     format_transcript: bool = True,
-) -> tuple[LocalRunResult, Path, set[Path], _BulletinDocument | None]:
+) -> tuple[LocalRunResult, Path, set[Path], _BulletinDocument | None, Sequence[MediaInput]]:
     if not included:
         raise ModuleError(f"service {service_id} has no included recording parts")
     work = config.data_dir / "work" / str(service_id)
@@ -447,7 +496,7 @@ def _run(
         transcribe_sermon=transcribe_sermon,
         format_transcript=format_transcript,
     )
-    return result, out_dir, run_cache.used, bulletin
+    return result, out_dir, run_cache.used, bulletin, parts
 
 
 def _project_id(project: Mapping[str, object]) -> str | None:
@@ -577,6 +626,326 @@ def _parts_for_refs(item: SourceItem, refs: Sequence[str]) -> tuple[SourcePart, 
     return tuple(by_ref[ref] for ref in refs)
 
 
+class _VideoOutputOptions(BaseModel):
+    """The rendering subset of a video output's options; publishing secrets stay unused."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    video_mode: VideoMode = "sermon_and_readings"
+    video_rendition: str = Field(default="sermon_video", min_length=1)
+    intro_path: str = ""
+    outro_path: str = ""
+    video_bitrate_kbps: int = Field(default=3300, gt=0)
+    draw_overlay_badges: bool = True
+    transition_fade_ms: int = Field(default=500, ge=0)
+
+
+@dataclass(frozen=True)
+class _VideoRequirement:
+    output_name: str
+    rendition: str
+    mode: VideoMode
+    readings: tuple[VideoReadingSpan, ...]
+    readings_payload: tuple[dict[str, object], ...]
+    intro_path: Path | None
+    outro_path: Path | None
+    intro_asset: str | None
+    outro_asset: str | None
+    profile: VideoEncodingProfile
+    cache_key: str
+
+    @property
+    def renderable(self) -> bool:
+        return self.mode == "sermon_only" or bool(self.readings)
+
+
+def _parse_video_options(
+    output: OutputConfig, options: Mapping[str, object]
+) -> _VideoOutputOptions | None:
+    if output.type != "youtube" and "video_mode" not in options:
+        return None
+    try:
+        return _VideoOutputOptions.model_validate(dict(options))
+    except ValidationError as exc:
+        raise ConfigError(f"output {output.name!r}: invalid video options: {exc}") from exc
+
+
+def _video_readings(
+    metadata: SermonMetadata, output_name: str, *, overlay_badges: bool
+) -> tuple[VideoReadingSpan, ...]:
+    raw = metadata.extra.get("video_readings") or []
+    if not isinstance(raw, list):
+        raise ModuleError(
+            f"output {output_name!r}: video_readings metadata must be a list", retryable=False
+        )
+    spans: list[VideoReadingSpan] = []
+    for item in raw:
+        try:
+            span = VideoReadingSpan.model_validate(item)
+        except ValidationError as exc:
+            raise ModuleError(
+                f"output {output_name!r}: invalid video reading span: {exc}", retryable=False
+            ) from exc
+        if overlay_badges and span.overlay_text is None:
+            span = span.model_copy(update={"overlay_text": span.label})
+        spans.append(span)
+    return tuple(sorted(spans, key=lambda span: (span.start_ms, span.end_ms, span.label)))
+
+
+def _asset_identity(
+    path: Path | None, asset_ref: str | None, output_name: str, label: str
+) -> str | None:
+    if asset_ref:
+        return asset_ref
+    if path is None:
+        return None
+    if not path.is_file():
+        raise ConfigError(f"output {output_name!r}: {label} {path} does not exist")
+    return f"sha256:{ffmpeg.sha256_file(path)}"
+
+
+def _video_cache_key(
+    *,
+    mode: VideoMode,
+    rendition: str,
+    boundaries: ServiceBoundaries,
+    source_part_refs: Sequence[str],
+    readings_payload: Sequence[Mapping[str, object]],
+    intro_identity: str | None,
+    outro_identity: str | None,
+    profile: VideoEncodingProfile,
+) -> str:
+    payload = {
+        "cache_version": 1,
+        "engine": VIDEO_ENGINE_VERSION,
+        "mode": mode,
+        "rendition": rendition,
+        "boundaries": _bounds_key(boundaries),
+        "source_parts": list(source_part_refs),
+        "readings": list(readings_payload),
+        "intro": intro_identity,
+        "outro": outro_identity,
+        "profile": profile.model_dump(mode="json"),
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _video_requirements(
+    config: GeorgConfig,
+    boundaries: ServiceBoundaries,
+    metadata: SermonMetadata,
+    source_part_refs: Sequence[str],
+) -> list[_VideoRequirement]:
+    """The video renditions configured outputs need at these boundaries and metadata."""
+    requirements: list[_VideoRequirement] = []
+    for output in config.outputs:
+        raw = dict(output.options)
+        if output.type != "youtube" and "video_mode" not in raw:
+            continue
+        try:
+            resolved = (
+                resolve_output_asset_options(raw, config.data_dir)
+                if any(key.endswith("_asset") for key in raw)
+                else raw
+            )
+        except ConfigError as exc:
+            raise ConfigError(f"output {output.name!r}: {exc}") from exc
+        options = _parse_video_options(output, resolved)
+        if options is None:
+            continue
+        readings = _video_readings(
+            metadata, output.name, overlay_badges=options.draw_overlay_badges
+        )
+        readings_payload = tuple(
+            dict(span.model_dump(mode="json", exclude_none=True)) for span in readings
+        )
+        intro_path = Path(options.intro_path) if options.intro_path else None
+        outro_path = Path(options.outro_path) if options.outro_path else None
+        intro_asset = str(raw.get("intro_asset") or "") or None
+        outro_asset = str(raw.get("outro_asset") or "") or None
+        profile = VideoEncodingProfile(
+            video_bitrate_kbps=options.video_bitrate_kbps,
+            draw_overlay_badges=options.draw_overlay_badges,
+            transition_fade_ms=options.transition_fade_ms,
+        )
+        cache_key = _video_cache_key(
+            mode=options.video_mode,
+            rendition=options.video_rendition,
+            boundaries=boundaries,
+            source_part_refs=source_part_refs,
+            readings_payload=readings_payload,
+            intro_identity=_asset_identity(intro_path, intro_asset, output.name, "intro_path"),
+            outro_identity=_asset_identity(outro_path, outro_asset, output.name, "outro_path"),
+            profile=profile,
+        )
+        requirements.append(
+            _VideoRequirement(
+                output_name=output.name,
+                rendition=options.video_rendition,
+                mode=options.video_mode,
+                readings=readings,
+                readings_payload=readings_payload,
+                intro_path=intro_path,
+                outro_path=outro_path,
+                intro_asset=intro_asset or (str(intro_path) if intro_path else None),
+                outro_asset=outro_asset or (str(outro_path) if outro_path else None),
+                profile=profile,
+                cache_key=cache_key,
+            )
+        )
+    by_rendition: dict[str, set[str]] = {}
+    outputs_by_rendition: dict[str, list[str]] = {}
+    for requirement in requirements:
+        by_rendition.setdefault(requirement.rendition, set()).add(requirement.cache_key)
+        outputs_by_rendition.setdefault(requirement.rendition, []).append(requirement.output_name)
+    conflicts = [name for name, keys in by_rendition.items() if len(keys) > 1]
+    if conflicts:
+        name = sorted(conflicts)[0]
+        outputs = ", ".join(sorted(outputs_by_rendition[name]))
+        raise ConfigError(
+            f"outputs {outputs} render the same video rendition {name!r} differently; "
+            "give them distinct video_rendition names or identical video settings"
+        )
+    return requirements
+
+
+def _rendered_video_cache_keys(
+    session: Session, service: Service, source_part_refs: Sequence[str]
+) -> dict[str, set[str]]:
+    """Video cache keys already catalogued for these recording parts, by rendition."""
+    legacy_refs = [part.ref for part in service.parts]
+    rendered: dict[str, set[str]] = {}
+    for artifact in ArtifactRepository(session).for_service(service.id):
+        if artifact.kind != "rendition":
+            continue
+        is_video = artifact.mime == MP4_MIME or artifact.meta.get("media_type") == MP4_MIME
+        key = artifact.meta.get("video_cache_key")
+        name = artifact.meta.get("name")
+        if (
+            is_video
+            and isinstance(key, str)
+            and isinstance(name, str)
+            and artifact_matches_source_parts(artifact, source_part_refs, legacy_refs)
+        ):
+            rendered.setdefault(name, set()).add(key)
+    return rendered
+
+
+def _media_source_cache_key(parts: Sequence[MediaInput]) -> str:
+    stats: list[object] = []
+    for part in parts:
+        if isinstance(part, RemoteMedia):
+            stats.extend(("remote", part.key))
+        else:
+            stat = part.stat()
+            stats.extend(("local", str(part.resolve()), stat.st_size, stat.st_mtime_ns))
+    return StageCache.key("video-source-1", *stats)
+
+
+def _render_video_files(
+    config: GeorgConfig,
+    sessions: sessionmaker[Session],
+    service_id: int,
+    parts: Sequence[MediaInput],
+    boundaries: ServiceBoundaries,
+    metadata: SermonMetadata,
+    cache: StageCache,
+    source_part_refs: Sequence[str],
+) -> tuple[dict[str, Path], dict[str, dict[str, object]]]:
+    """Render or reuse configured video renditions, returning files and artifact metadata."""
+    requirements = _video_requirements(config, boundaries, metadata, source_part_refs)
+    if not requirements:
+        return {}, {}
+    renderable: list[_VideoRequirement] = []
+    for requirement in requirements:
+        if requirement.renderable:
+            renderable.append(requirement)
+        else:
+            log.warning(
+                "service %d: output %s needs sermon_and_readings video, but no Scripture "
+                "reading spans are marked; skipping video rendition %s until review is saved",
+                service_id,
+                requirement.output_name,
+                requirement.rendition,
+            )
+    if not renderable:
+        return {}, {}
+    with sessions() as session:
+        service = ServiceRepository(session).get(service_id)
+        already = _rendered_video_cache_keys(session, service, source_part_refs)
+    media_key = _media_source_cache_key(parts)
+    files: dict[str, Path] = {}
+    metadata_by_name: dict[str, dict[str, object]] = {}
+    for requirement in renderable:
+        if requirement.rendition in files:
+            continue
+        if requirement.cache_key in already.get(requirement.rendition, set()):
+            continue
+        cache_key = StageCache.key(requirement.cache_key, media_key)
+        video_path = cache.path("video", cache_key, ".mp4")
+        sidecar = video_path.with_name(f"{video_path.name}.json")
+        cache.used.add(sidecar)
+
+        def produce(
+            req: _VideoRequirement = requirement,
+            path: Path = video_path,
+            side: Path = sidecar,
+        ) -> dict[str, object]:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            rendered = render_video(
+                parts,
+                req.mode,
+                boundaries,
+                path,
+                readings=req.readings,
+                intro=req.intro_path,
+                outro=req.outro_path,
+                profile=req.profile,
+            )
+            payload: dict[str, object] = {
+                "duration_ms": rendered.duration_ms,
+                "chapters": [
+                    {"start_ms": chapter.start_ms, "title": chapter.title}
+                    for chapter in rendered.chapters
+                ],
+            }
+            tmp = side.with_name(f".{side.name}.partial")
+            tmp.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
+            tmp.replace(side)
+            return payload
+
+        payload: dict[str, object] | None = None
+        if video_path.is_file() and sidecar.is_file():
+            try:
+                loaded = json.loads(sidecar.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                loaded = None
+            if (
+                isinstance(loaded, dict)
+                and isinstance(loaded.get("duration_ms"), int)
+                and isinstance(loaded.get("chapters"), list)
+            ):
+                payload = loaded
+        if payload is None:
+            payload = produce()
+        files[requirement.rendition] = video_path
+        metadata_by_name[requirement.rendition] = {
+            "media_type": MP4_MIME,
+            "boundaries": _bounds_key(boundaries),
+            "source_parts": list(source_part_refs),
+            "video_mode": requirement.mode,
+            "video_readings": [dict(span) for span in requirement.readings_payload],
+            "intro_asset": requirement.intro_asset,
+            "outro_asset": requirement.outro_asset,
+            "video_chapters": payload["chapters"],
+            "video_cache_key": requirement.cache_key,
+            "video_profile": requirement.profile.model_dump(mode="json"),
+            "duration_ms": payload["duration_ms"],
+        }
+    return files, metadata_by_name
+
+
 def artifact_matches_source_parts(
     artifact: Artifact, source_part_refs: Sequence[str], legacy_part_refs: Sequence[str]
 ) -> bool:
@@ -625,6 +994,8 @@ def _store_files(
     transcript: bool = True,
     bulletin: _BulletinDocument | None = None,
     refresh_bulletin: bool = False,
+    video_files: Mapping[str, Path] | None = None,
+    video_meta: Mapping[str, Mapping[str, object]] | None = None,
 ) -> int | None:
     """Store a run's files as artifacts; return the sermon audio's artifact ID."""
     if refresh_bulletin:
@@ -637,8 +1008,10 @@ def _store_files(
     spans = {spec.name: spec.span for spec in config.renditions}
     preview_spans = {name: span for span, name in CUT_PREVIEWS.items()}
     files = [(n, p) for n, p in result.files.items() if transcript or n != "transcript"]
+    files.extend((video_files or {}).items())
     if transcript:
         files.append(("report", out_dir / "report.json"))
+    video_details = video_meta or {}
     artifacts = ArtifactRepository(session)
     legacy_refs = [part.ref for part in ServiceRepository(session).get(service_id).parts]
     previews = {
@@ -661,6 +1034,14 @@ def _store_files(
             ref = ref.model_copy(update={"duration_ms": ffmpeg.probe(path).duration_ms})
             meta.update(span=preview_spans[name], preview=True)
             meta["boundaries"] = _bounds_key(result.boundaries)
+        elif name in video_details:
+            kind = "rendition"
+            details = dict(video_details[name])
+            duration_ms = details.pop("duration_ms", None)
+            ref = ref.model_copy(
+                update={"duration_ms": duration_ms if isinstance(duration_ms, int) else None}
+            )
+            meta.update(details)
         elif name == "transcript":
             kind = "transcript_formatted" if result.formatted else "transcript_raw"
         elif name == "report":
@@ -700,6 +1081,8 @@ def _rendered_names(
         str(a.meta.get("name"))
         for a in ArtifactRepository(session).for_service(service.id)
         if a.kind in ("rendition", "sermon_audio")
+        and a.mime != MP4_MIME
+        and a.meta.get("media_type") != MP4_MIME
         and a.meta.get("boundaries") == key
         and artifact_matches_source_parts(a, source_part_refs, legacy_refs)
     }
@@ -710,6 +1093,7 @@ def _renditions_for(
     service: Service,
     boundaries: ServiceBoundaries,
     source_part_refs: Sequence[str],
+    video_cache_keys: Mapping[str, Collection[str]] | None = None,
 ) -> dict[str, Artifact]:
     """The newest stored rendition of each name cut at exactly these boundaries and parts.
 
@@ -726,6 +1110,17 @@ def _renditions_for(
             and not artifact.meta.get("preview")
         ):
             name = str(artifact.meta.get("name"))
+            video_key = artifact.meta.get("video_cache_key")
+            is_video = artifact.mime == MP4_MIME or artifact.meta.get("media_type") == MP4_MIME
+            if (
+                video_cache_keys is not None
+                and is_video
+                and (
+                    not isinstance(video_key, str)
+                    or video_key not in video_cache_keys.get(name, set())
+                )
+            ):
+                continue
             if name not in found or artifact.id > found[name].id:
                 found[name] = artifact
     return found
@@ -750,19 +1145,35 @@ class _Content:
     transcript: str | None
     files: dict[str, ArtifactRef]
     bulletin: ArtifactRef | None
+    video_chapters: dict[str, list[dict[str, object]]]
 
 
 def _content(
-    session: Session, store: LocalStore, revision_id: int, *, missing_ok: bool = False
+    session: Session,
+    store: LocalStore,
+    revision_id: int,
+    config: GeorgConfig,
+    *,
+    missing_ok: bool = False,
 ) -> _Content:
     sermons = SermonRepository(session)
     revision = sermons.revision(revision_id)
     metadata = sermons.metadata(revision)
     service = ServiceRepository(session).get(sermons.get(revision.sermon_id).service_id)
+    boundaries = sermons.boundaries(revision)
+    requirements = _video_requirements(config, boundaries, metadata, revision.source_part_refs)
+    video_keys: dict[str, set[str]] = {}
+    for requirement in requirements:
+        video_keys.setdefault(requirement.rendition, set()).add(requirement.cache_key)
     renditions = _renditions_for(
-        session, service, sermons.boundaries(revision), revision.source_part_refs
+        session,
+        service,
+        boundaries,
+        revision.source_part_refs,
+        video_cache_keys=video_keys,
     )
     files = {}
+    video_chapters: dict[str, list[dict[str, object]]] = {}
     for name, artifact in renditions.items():
         try:
             path = store.path(artifact.sha256)
@@ -777,6 +1188,9 @@ def _content(
             mime=artifact.mime,
             duration_ms=artifact.duration_ms,
         )
+        chapters = artifact.meta.get("video_chapters")
+        if isinstance(chapters, list):
+            video_chapters[name] = [dict(c) for c in chapters if isinstance(c, dict)]
     bulletin_ref = None
     bulletins = ArtifactRepository(session).for_service(service.id, "bulletin_pdf")
     if bulletins:
@@ -803,6 +1217,7 @@ def _content(
         transcript=revision.transcript_markdown,
         files=files,
         bulletin=bulletin_ref,
+        video_chapters=video_chapters,
     )
 
 
@@ -829,10 +1244,19 @@ def _request(
             )
         else:
             files["bulletin_pdf"] = content.bulletin
+    chapters = next(
+        (content.video_chapters[name] for name in files if content.video_chapters.get(name)),
+        None,
+    )
+    metadata = content.metadata
+    if chapters:
+        metadata = metadata.model_copy(
+            update={"extra": {**metadata.extra, "video_chapters": chapters}}
+        )
     return PublicationRequest(
         publication_key=key,
         service_date=content.service_date,
-        metadata=content.metadata,
+        metadata=metadata,
         transcript_markdown=content.transcript if target.wants_transcript else None,
         files=files,
         existing=existing,
@@ -864,12 +1288,12 @@ def pending_request(
     revision = sermons.current_revision(sermon_id)
     if revision is None:
         return None
-    content = _content(session, store, revision.id)
+    content = _content(session, store, revision.id, config)
     if content.service_date is None:
         return None
     publication = PublicationRepository(session).find(sermon_id, target.name)
     previous = (
-        _content(session, store, publication.published_revision_id, missing_ok=True)
+        _content(session, store, publication.published_revision_id, config, missing_ok=True)
         if publication and publication.published_revision_id
         else None
     )
@@ -942,11 +1366,16 @@ def publish_sermon(
                 "reprocess the service first",
                 retryable=False,
             )
-        content = _content(session, store, revision_id)
+        content = _content(session, store, revision_id, config)
         church_id = IdentityRepository(session).church_id()
     if content.service_date is None:
         raise ModuleError(f"sermon {sermon_id} has no service date")
 
+    video_options = {
+        output.name: options
+        for output in config.outputs
+        if (options := _parse_video_options(output, output.options)) is not None
+    }
     statuses: dict[str, str] = {}
     errors: list[ModuleError] = []
     actor_detail = {"approver": approver} if approver else {}
@@ -954,9 +1383,28 @@ def publish_sermon(
         required_renditions = getattr(target, "required_renditions", target.renditions)
         missing = required_renditions - content.files.keys()
         if missing:
-            errors.append(
-                ModuleError(f"{target.name}: not rendered yet: {sorted(missing)}", retryable=True)
-            )
+            video = video_options.get(target.name)
+            if (
+                video is not None
+                and video.video_mode == "sermon_and_readings"
+                and video.video_rendition in missing
+                and not content.metadata.extra.get("video_readings")
+            ):
+                errors.append(
+                    ModuleError(
+                        f"{target.name}: video rendition {video.video_rendition!r} was not "
+                        "rendered because no Scripture reading spans are marked; open the "
+                        "review page, add the Scripture reading spans, save, wait for "
+                        "rendering to finish, and then publish to YouTube",
+                        retryable=False,
+                    )
+                )
+            else:
+                errors.append(
+                    ModuleError(
+                        f"{target.name}: not rendered yet: {sorted(missing)}", retryable=True
+                    )
+                )
             statuses[target.name] = "waiting"
             continue
         key = publication_key(church_id, sermon_id, target.name)
@@ -964,7 +1412,7 @@ def publish_sermon(
             pubs = PublicationRepository(session)
             found = pubs.find(sermon_id, target.name)
             previous = (
-                _content(session, store, found.published_revision_id, missing_ok=True)
+                _content(session, store, found.published_revision_id, config, missing_ok=True)
                 if found and found.published_revision_id
                 else None
             )

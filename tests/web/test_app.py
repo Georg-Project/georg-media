@@ -2026,6 +2026,7 @@ def test_reading_spans_save_and_round_trip(env: Env) -> None:
         {"label": "Romans 5:1-11", "start_ms": 240_000, "end_ms": 450_000},
         {"label": "Matthew 5:1-12", "start_ms": 480_500, "end_ms": 720_000},
     ]
+    assert _jobs(env, "render") == [{"revision_id": revision.id}]
 
     reloaded = env.client.get(f"/sermons/{env.sermon_id}").text
     assert "Romans 5:1-11" in reloaded
@@ -2183,6 +2184,7 @@ def test_reading_spans_keep_millisecond_precision(env: Env) -> None:
         assert revision is not None
         spans = SermonRepository(s).metadata(revision).extra["video_readings"]
     assert spans == [{"label": "Romans 5:1-11", "start_ms": 240_123, "end_ms": 450_700}]
+    assert len(_jobs(env, "render")) == 1
 
 
 def test_video_preview_shows_newest_render(env: Env, tmp_path: Path) -> None:

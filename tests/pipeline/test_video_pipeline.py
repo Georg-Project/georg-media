@@ -1,0 +1,357 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+import dataclasses
+import json
+import re
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from test_local_run import processors
+
+from georg.core.assets import store_asset
+from georg.core.config import GeorgConfig, OutputConfig
+from georg.core.errors import ModuleError
+from georg.core.types import BoundaryProposal, ExternalRef, ServiceBoundaries
+from georg.db.engine import session_factory
+from georg.db.repositories import ArtifactRepository, SermonRepository, ServiceRepository
+from georg.jobs.queue import JobQueue
+from georg.media import ffmpeg
+from georg.media.video import MP4_MIME
+from georg.modules.outputs.youtube import YouTubeOutput
+from georg.pipeline import discover, process_service, publish_sermon, render_revision
+from georg.pipeline import service as pipeline_service
+from georg.web.app import _video_files
+
+BOUNDS = ServiceBoundaries(
+    service_start_ms=0, sermon_start_ms=500, sermon_end_ms=1_500, service_end_ms=2_000
+)
+
+
+class TinyDetector:
+    version = "tiny-video-detector-1"
+
+    def detect(self, segments, duration_ms, transcript):  # type: ignore[no-untyped-def]
+        return BoundaryProposal(boundaries=BOUNDS, confidence=0.9, explanation="tiny fake")
+
+
+def make_video(path: Path, seconds: float, *, freq: int = 440) -> Path:
+    subprocess.run(
+        [
+            ffmpeg.FFMPEG,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            f"testsrc2=duration={seconds}:size=160x90:rate=10",
+            "-f",
+            "lavfi",
+            "-i",
+            f"sine=frequency={freq}:sample_rate=44100:duration={seconds}",
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            str(path),
+        ],
+        check=True,
+    )
+    return path
+
+
+def output_options(**extra: Any) -> dict[str, Any]:
+    return {
+        "client_id": "cid",
+        "client_secret": "cs",
+        "refresh_token": "rt",
+        "video_bitrate_kbps": 300,
+        "transition_fade_ms": 0,
+        **extra,
+    }
+
+
+def video_config(tmp_path: Path, options: dict[str, Any]) -> GeorgConfig:
+    folder = tmp_path / "input" / "SPX 11.01.26"
+    folder.mkdir(parents=True)
+    make_video(folder / "service.mp4", 2)
+    (folder / "notes.txt").write_text("notes", encoding="utf-8")
+    return GeorgConfig.model_validate(
+        {
+            "instance": "test",
+            "data_dir": tmp_path / "data",
+            "inputs": [
+                {
+                    "name": "videos",
+                    "type": "local_folder",
+                    "options": {
+                        "root": tmp_path / "input",
+                        "folder_pattern": "SPX *",
+                        "settle_seconds": 0,
+                    },
+                }
+            ],
+            "processors": {
+                key: {"type": "unused"}
+                for key in ("classifier", "detector", "transcriber", "formatter", "metadata")
+            },
+            "outputs": [{"name": "yt", "type": "youtube", "options": options}],
+            "review": {"require_approval": False},
+        }
+    )
+
+
+def tiny_processors():  # type: ignore[no-untyped-def]
+    return dataclasses.replace(processors(), detector=TinyDetector())
+
+
+def process_one(config: GeorgConfig, engine) -> tuple[int, int, int]:  # type: ignore[no-untyped-def]
+    sessions = session_factory(engine)
+    [service_id] = discover(config, sessions, JobQueue(engine))
+    revision_id = process_service(config, sessions, service_id, tiny_processors())
+    assert revision_id is not None
+    with sessions() as session:
+        [sermon] = SermonRepository(session).for_service(service_id)
+        return service_id, sermon.id, revision_id
+
+
+def video_artifacts(engine, service_id: int):  # type: ignore[no-untyped-def]
+    with session_factory(engine)() as session:
+        return [
+            artifact
+            for artifact in ArtifactRepository(session).for_service(service_id)
+            if artifact.meta.get("name") == "sermon_video"
+        ]
+
+
+class UploadServer:
+    def __init__(self) -> None:
+        self.initiations: list[dict[str, Any]] = []
+        self.requests: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if request.url.host == "oauth2.googleapis.com":
+            return httpx.Response(200, json={"access_token": "tok", "expires_in": 3600})
+        if request.url.path == "/upload/youtube/v3/videos" and request.method == "POST":
+            self.initiations.append(json.loads(request.content))
+            return httpx.Response(
+                200, headers={"Location": "https://upload.example.test/session/xyz"}
+            )
+        if request.url.host == "upload.example.test" and request.method == "PUT":
+            return httpx.Response(200, json={"id": "video-1"})
+        return httpx.Response(404, json={})
+
+
+def mocked_youtube(config: OutputConfig, server: UploadServer) -> YouTubeOutput:
+    client = httpx.Client(transport=httpx.MockTransport(server), timeout=5.0)
+    return YouTubeOutput(config, http_client=client, sleep=lambda _: None)
+
+
+def add_revision_with_metadata(engine, sermon_id: int, metadata) -> int:  # type: ignore[no-untyped-def]
+    with session_factory(engine).begin() as session:
+        repo = SermonRepository(session)
+        current = repo.current_revision(sermon_id)
+        assert current is not None
+        return repo.add_revision(
+            sermon_id,
+            author="user:1",
+            boundaries=repo.boundaries(current),
+            metadata=metadata,
+            transcript_markdown=current.transcript_markdown,
+            sermon_audio_artifact_id=current.sermon_audio_artifact_id,
+        ).id
+
+
+def test_audio_only_pipeline_does_no_video_work(
+    tmp_path: Path,
+    engine,
+    monkeypatch: pytest.MonkeyPatch,  # type: ignore[no-untyped-def]
+) -> None:
+    config = video_config(tmp_path, output_options())
+    config = config.model_copy(update={"outputs": ()})
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        raise AssertionError("video renderer called without a video output")
+
+    monkeypatch.setattr(pipeline_service, "render_video", forbidden)
+    sessions = session_factory(engine)
+    service_id, sermon_id, revision_id = process_one(config, engine)
+    render_revision(config, sessions, revision_id, tiny_processors())
+
+    class AudioTarget:
+        name = "audio"
+        renditions = frozenset()
+        wants_transcript = False
+
+        def find_existing(self, publication_key: str) -> ExternalRef | None:
+            return None
+
+        def publish(self, request) -> ExternalRef:  # type: ignore[no-untyped-def]
+            return ExternalRef(target=self.name, external_id="done")
+
+    assert publish_sermon(config, sessions, sermon_id, outputs=[AudioTarget()]) == {
+        "audio": "published"
+    }
+    assert video_artifacts(engine, service_id) == []
+
+
+def test_sermon_only_video_rendition_previews_and_publishes_with_chapters(
+    tmp_path: Path,
+    engine,  # type: ignore[no-untyped-def]
+) -> None:
+    config = video_config(tmp_path, output_options(video_mode="sermon_only"))
+    service_id, sermon_id, revision_id = process_one(config, engine)
+
+    [video] = video_artifacts(engine, service_id)
+    assert video.kind == "rendition"
+    assert video.mime == MP4_MIME
+    assert video.duration_ms is not None and abs(video.duration_ms - 1_000) < 300
+    assert video.meta["media_type"] == MP4_MIME
+    assert video.meta["video_mode"] == "sermon_only"
+    assert video.meta["boundaries"] == [0, 500, 1_500, 2_000]
+    assert video.meta["video_chapters"] == [{"start_ms": 0, "title": "Sermon"}]
+
+    with session_factory(engine)() as session:
+        service = ServiceRepository(session).get(service_id)
+        revision = SermonRepository(session).revision(revision_id)
+        legacy_refs = [part.ref for part in service.parts]
+        selected = _video_files(
+            ArtifactRepository(session).for_service(service_id),
+            revision.source_part_refs,
+            legacy_refs,
+        )
+        assert [item.artifact.id for item in selected] == [video.id]
+        metadata_before_publish = SermonRepository(session).metadata(revision)
+
+    server = UploadServer()
+    output = mocked_youtube(config.outputs[0], server)
+    assert publish_sermon(config, session_factory(engine), sermon_id, outputs=[output]) == {
+        "yt": "published"
+    }
+    [initiation] = server.initiations
+    description = initiation["snippet"]["description"]
+    assert "0:00 Sermon" in description
+    assert "video_chapters" not in metadata_before_publish.extra
+    with session_factory(engine)() as session:
+        stored = SermonRepository(session).metadata(SermonRepository(session).revision(revision_id))
+    assert "video_chapters" not in stored.extra
+
+
+def test_readings_video_lifecycle_caching_and_actionable_publish_error(
+    tmp_path: Path,
+    engine,
+    monkeypatch: pytest.MonkeyPatch,  # type: ignore[no-untyped-def]
+) -> None:
+    asset_root = tmp_path / "data"
+    intro_ref = store_asset(asset_root, make_video(tmp_path / "intro.mp4", 1).read_bytes(), "mp4")
+    outro_ref = store_asset(asset_root, make_video(tmp_path / "outro.mp4", 1).read_bytes(), "mp4")
+    options = output_options(
+        video_mode="sermon_and_readings", intro_asset=intro_ref, outro_asset=outro_ref
+    )
+    config = video_config(tmp_path, options)
+    sessions = session_factory(engine)
+    service_id, sermon_id, first_revision_id = process_one(config, engine)
+    assert video_artifacts(engine, service_id) == []
+    render_revision(config, sessions, first_revision_id, tiny_processors())
+    assert video_artifacts(engine, service_id) == []
+
+    class MissingVideoTarget:
+        name = "yt"
+        renditions = frozenset({"sermon_video"})
+        wants_transcript = False
+
+        def find_existing(self, publication_key: str) -> ExternalRef | None:
+            return None
+
+        def publish(self, request):  # type: ignore[no-untyped-def]
+            raise AssertionError("publish must wait for the video rendition")
+
+    with pytest.raises(ModuleError, match="add the Scripture reading spans") as excinfo:
+        publish_sermon(config, sessions, sermon_id, outputs=[MissingVideoTarget()])
+    assert not excinfo.value.retryable
+
+    real_render = pipeline_service.render_video
+    calls = 0
+
+    def counting_render(*args: Any, **kwargs: Any):  # type: ignore[no-untyped-def]
+        nonlocal calls
+        calls += 1
+        return real_render(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline_service, "render_video", counting_render)
+    with sessions() as session:
+        repo = SermonRepository(session)
+        first = repo.revision(first_revision_id)
+        metadata = repo.metadata(first)
+    reading = {"label": "Romans 5:1-11", "start_ms": 200, "end_ms": 700}
+    with_readings = metadata.model_copy(
+        update={"extra": {**metadata.extra, "video_readings": [reading]}}
+    )
+    readings_revision_id = add_revision_with_metadata(engine, sermon_id, with_readings)
+    render_revision(config, sessions, readings_revision_id, tiny_processors())
+    assert calls == 1
+
+    [video] = video_artifacts(engine, service_id)
+    assert video.mime == MP4_MIME
+    assert video.duration_ms is not None and abs(video.duration_ms - 3_500) < 500
+    assert video.meta["video_mode"] == "sermon_and_readings"
+    assert video.meta["video_readings"] == [{**reading, "overlay_text": "Romans 5:1-11"}]
+    assert video.meta["intro_asset"] == intro_ref
+    assert video.meta["outro_asset"] == outro_ref
+    assert [chapter["title"] for chapter in video.meta["video_chapters"]] == [
+        "Intro",
+        "Romans 5:1-11",
+        "Sermon",
+        "Outro",
+    ]
+
+    render_revision(config, sessions, readings_revision_id, tiny_processors())
+    assert calls == 1, "unchanged boundaries, readings, assets, and parts reuse the artifact"
+
+    changed_reading = {**reading, "end_ms": 800}
+    changed_metadata = with_readings.model_copy(
+        update={"extra": {**with_readings.extra, "video_readings": [changed_reading]}}
+    )
+    changed_id = add_revision_with_metadata(engine, sermon_id, changed_metadata)
+    render_revision(config, sessions, changed_id, tiny_processors())
+    assert calls == 2, "changed reading spans re-render"
+
+    new_intro_ref = store_asset(
+        asset_root, make_video(tmp_path / "intro-v2.mp4", 1, freq=660).read_bytes(), "mp4"
+    )
+    new_options = {**options, "intro_asset": new_intro_ref}
+    new_output = config.outputs[0].model_copy(update={"options": new_options})
+    config = config.model_copy(update={"outputs": (new_output,)})
+    intro_id = add_revision_with_metadata(engine, sermon_id, changed_metadata)
+    render_revision(config, sessions, intro_id, tiny_processors())
+    assert calls == 3, "changed intro asset re-renders"
+
+    moved = BOUNDS.model_copy(update={"sermon_end_ms": 1_400})
+    with session_factory(engine).begin() as session:
+        repo = SermonRepository(session)
+        current = repo.current_revision(sermon_id)
+        assert current is not None
+        moved_id = repo.add_revision(
+            sermon_id,
+            author="user:1",
+            boundaries=moved,
+            metadata=repo.metadata(current),
+            transcript_markdown=current.transcript_markdown,
+        ).id
+    render_revision(config, sessions, moved_id, tiny_processors())
+    assert calls == 4, "changed boundaries re-render"
+
+    server = UploadServer()
+    output = mocked_youtube(config.outputs[0], server)
+    assert publish_sermon(config, sessions, sermon_id, outputs=[output]) == {"yt": "published"}
+    [initiation] = server.initiations
+    description = initiation["snippet"]["description"]
+    assert re.search(r"(?m)^\d+:\d\d Romans 5:1-11$", description)
+    assert re.search(r"(?m)^\d+:\d\d Sermon$", description)
