@@ -649,7 +649,15 @@ def render_video(
     part_infos = [
         ffmpeg.probe_media(part, retryable=isinstance(part, RemoteMedia)) for part in parts
     ]
-    part_durations = [info.duration_ms for info in part_infos]
+    # Review/audio timelines concatenate decoded audio. When that stream ends
+    # before a longer video stream, using the container duration for multipart
+    # boundaries inserts a gap the reviewer never saw.
+    part_durations = [
+        min(info.audio_duration_ms, info.duration_ms)
+        if len(parts) > 1 and info.audio_duration_ms is not None
+        else info.duration_ms
+        for info in part_infos
+    ]
     part_audio = [info.has_audio for info in part_infos]
 
     intro_clip = None
