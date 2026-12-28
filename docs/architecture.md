@@ -405,7 +405,7 @@ backup and a refuse-on-newer-DB guard.
 | D8 | Source-media retention | Keep audio forever; keep source video N days (configurable) — video features later can re-fetch | Light |
 | D9 | Auth | **Implemented broader:** local argon2 users, UI-managed WordPress SSO, and optional OIDC sign-in, with admin/reviewer/viewer roles and break-glass recovery | No |
 | D10 | Artifact store on AWS | Local EBS + S3 backup now; S3Store in a later phase | No |
-| D11 | Multiple sermons per service | **Decided:** the detector proposes one sermon; editors may manually add independent sermons for rare multi-sermon services, with publication keys distinct by sermon id | No |
+| D11 | Multiple sermons per service | **Decided:** the detector proposes one sermon; editors may manually add independent sermons for rare multi-sermon services, with publication keys distinct by sermon id. Ownership of service-span outputs for those services remains [Q-006](open-questions.md) | No |
 | D12 | Podcast feed: keep `podcast.pl` vs Georg output module | **Implemented both paths:** legacy WordPress/`podcast.pl` compatibility remains, and `static_archive` supplies a Georg-generated feed where wanted | No |
 | D13 | Google Drive auth: service account vs user OAuth | **Decided:** both supported; St. Paul (no Workspace) signs in as its own church Google account, which also stores the archive | No |
 | D14 | Hosting: stop-when-idle EC2 vs always-on | Stop-when-idle (owner agreed in principle) | No |
