@@ -12,7 +12,7 @@ from test_local_run import processors
 
 from georg.core.assets import store_asset
 from georg.core.config import GeorgConfig, OutputConfig
-from georg.core.errors import ConfigError, ModuleError
+from georg.core.errors import ModuleError
 from georg.core.types import BoundaryProposal, ExternalRef, ServiceBoundaries
 from georg.db.engine import session_factory
 from georg.db.repositories import ArtifactRepository, SermonRepository, ServiceRepository
@@ -306,7 +306,22 @@ def test_conflicting_video_settings_do_not_block_audio_processing(tmp_path: Path
     assert video_artifacts(engine, service_id) == []
     render_revision(config, session_factory(engine), revision_id, tiny_processors())
     assert video_artifacts(engine, service_id) == []
-    with pytest.raises(ConfigError, match="same video rendition"):
+
+    class AudioTarget:
+        name = "audio"
+        renditions = frozenset({"sermon"})
+        wants_transcript = False
+
+        def find_existing(self, publication_key: str) -> ExternalRef | None:
+            return None
+
+        def publish(self, request) -> ExternalRef:  # type: ignore[no-untyped-def]
+            return ExternalRef(target=self.name, external_id="done")
+
+    assert publish_sermon(config, session_factory(engine), sermon_id, outputs=[AudioTarget()]) == {
+        "audio": "published"
+    }
+    with pytest.raises(ModuleError, match="same video rendition"):
         publish_sermon(config, session_factory(engine), sermon_id)
 
 

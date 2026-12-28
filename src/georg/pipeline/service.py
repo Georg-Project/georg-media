@@ -661,10 +661,14 @@ class _VideoRequirement:
         return self.mode == "sermon_only" or bool(self.readings)
 
 
+def _is_video_output(output: OutputConfig) -> bool:
+    return output.type == "youtube" or "video_mode" in output.options
+
+
 def _parse_video_options(
     output: OutputConfig, options: Mapping[str, object]
 ) -> _VideoOutputOptions | None:
-    if output.type != "youtube" and "video_mode" not in options:
+    if not _is_video_output(output):
         return None
     try:
         return _VideoOutputOptions.model_validate(dict(options))
@@ -1454,20 +1458,43 @@ def publish_sermon(
                 "reprocess the service first",
                 retryable=False,
             )
-        content = _content(session, store, revision_id, config)
+        video_output_names = {output.name for output in config.outputs if _is_video_output(output)}
+        video_config_error: ConfigError | None = None
+        content_config = config
+        try:
+            content = _content(session, store, revision_id, config)
+        except ConfigError as exc:
+            video_config_error = exc
+            content_config = config.model_copy(
+                update={
+                    "outputs": tuple(
+                        output for output in config.outputs if output.name not in video_output_names
+                    )
+                }
+            )
+            content = _content(session, store, revision_id, content_config)
         church_id = IdentityRepository(session).church_id()
     if content.service_date is None:
         raise ModuleError(f"sermon {sermon_id} has no service date")
 
-    video_options = {
-        output.name: options
-        for output in config.outputs
-        if (options := _parse_video_options(output, output.options)) is not None
-    }
+    video_options: dict[str, _VideoOutputOptions] = {}
+    for output in config.outputs:
+        if not _is_video_output(output):
+            continue
+        try:
+            options = _parse_video_options(output, output.options)
+        except ConfigError:
+            continue
+        if options is not None:
+            video_options[output.name] = options
     statuses: dict[str, str] = {}
     errors: list[ModuleError] = []
     actor_detail = {"approver": approver} if approver else {}
     for target in targets:
+        if target.name in video_output_names and video_config_error is not None:
+            errors.append(ModuleError(f"{target.name}: {video_config_error}", retryable=False))
+            statuses[target.name] = "failed"
+            continue
         required_renditions = getattr(target, "required_renditions", target.renditions)
         missing = required_renditions - _files_for_target(content, target).keys()
         if missing:
@@ -1500,7 +1527,13 @@ def publish_sermon(
             pubs = PublicationRepository(session)
             found = pubs.find(sermon_id, target.name)
             previous = (
-                _content(session, store, found.published_revision_id, config, missing_ok=True)
+                _content(
+                    session,
+                    store,
+                    found.published_revision_id,
+                    content_config,
+                    missing_ok=True,
+                )
                 if found and found.published_revision_id
                 else None
             )
