@@ -693,6 +693,12 @@ def render_video(
         for render in renders:
             if render.segment.reading is not None and render.segment.reading.overlay_text:
                 badge_path = Path(badge_dir) / f"badge{render.index}.txt"
+                # drawtext parses the textfile path a second time after the
+                # filtergraph layer, and no quoting survives both for an
+                # apostrophe — skip the badge rather than abort the render.
+                if not re.fullmatch(r"[\w\-./]+", str(badge_path)):
+                    logger.warning("badge path %s unsafe for drawtext; badge skipped", badge_path)
+                    continue
                 badge_path.write_text(
                     _escape_badge_text(render.segment.reading.overlay_text), encoding="utf-8"
                 )
