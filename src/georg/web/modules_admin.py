@@ -10,7 +10,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, Response
 from sqlalchemy.orm import Session, sessionmaker
 
 from georg.core.checks import CheckResult, ConnectionCheck
-from georg.core.config import GeorgConfig, OutputConfig, video_rendition_names
+from georg.core.config import GeorgConfig, OutputConfig
 from georg.core.errors import ConfigError
 from georg.core.secrets import load_secret_box
 from georg.db.module_store import (
@@ -23,7 +23,7 @@ from georg.db.repositories import AuditRepository, ModuleConfigRepository
 from georg.jobs.queue import JobQueue
 from georg.notify import redact
 from georg.pipeline.registry import build_input, build_output
-from georg.pipeline.service import REBUILD_OUTPUT
+from georg.pipeline.service import REBUILD_OUTPUT, video_rendition_names
 from georg.web.auth import CurrentUser
 from georg.web.module_forms import (
     ASSET_FIELDS,

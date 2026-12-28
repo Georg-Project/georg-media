@@ -7,7 +7,7 @@ import json
 import logging
 import mimetypes
 import shutil
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -663,6 +663,18 @@ class _VideoRequirement:
 
 def _is_video_output(output: OutputConfig) -> bool:
     return output.type == "youtube" or "video_mode" in output.options
+
+
+def video_rendition_names(outputs: Iterable[OutputConfig]) -> set[str]:
+    """Rendition names produced by the configured video outputs."""
+    names: set[str] = set()
+    for output in outputs:
+        if not _is_video_output(output):
+            continue
+        rendition = output.options.get("video_rendition", "sermon_video")
+        if isinstance(rendition, str) and rendition:
+            names.add(rendition)
+    return names
 
 
 def _parse_video_options(

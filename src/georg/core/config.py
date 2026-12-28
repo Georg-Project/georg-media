@@ -8,7 +8,6 @@ module is constructed.
 
 import os
 import tomllib
-from collections.abc import Iterable
 from datetime import date
 from pathlib import Path
 from typing import Any, Final, Literal
@@ -41,18 +40,6 @@ class NamedModuleConfig(ModuleConfig):
 class OutputConfig(NamedModuleConfig):
     renditions: tuple[str, ...] = ()
     transcript: bool = False
-
-
-def video_rendition_names(outputs: Iterable[OutputConfig]) -> set[str]:
-    """Rendition names produced by the configured video outputs."""
-    names: set[str] = set()
-    for output in outputs:
-        if output.type != "youtube" and "video_mode" not in output.options:
-            continue
-        rendition = output.options.get("video_rendition", "sermon_video")
-        if isinstance(rendition, str) and rendition:
-            names.add(rendition)
-    return names
 
 
 class RenditionSpec(_Section):
