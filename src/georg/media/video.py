@@ -22,8 +22,8 @@ from typing import Literal, Self
 
 from pydantic import ConfigDict, Field, model_validator
 
-from georg.core.types import Model, ServiceBoundaries
-from georg.media import ffmpeg
+from georg.core.types import MediaInput, Model, RemoteMedia, ServiceBoundaries
+from georg.media import ffmpeg, range_proxy
 from georg.media.ffmpeg import MediaError, probe
 
 logger = logging.getLogger(__name__)
@@ -83,6 +83,8 @@ class VideoPiece(Model):
     """A cut of one input file, in file-local milliseconds."""
 
     path: Path
+    part_index: int | None = None
+    """Index into the source-part sequence; None for intro/outro clips."""
     start_ms: int = Field(ge=0)
     end_ms: int
 
@@ -161,7 +163,7 @@ def _total_duration(part_durations_ms: Sequence[int]) -> int:
 
 
 def _split_source_range(
-    parts: Sequence[Path],
+    parts: Sequence[MediaInput],
     part_durations_ms: Sequence[int],
     start_ms: int,
     end_ms: int,
@@ -172,7 +174,8 @@ def _split_source_range(
         raise ValueError(f"range end {end_ms} ms exceeds source duration {total} ms")
     pieces: list[VideoPiece] = []
     offset = 0
-    for path, duration in zip(parts, part_durations_ms, strict=True):
+    for index, (part, duration) in enumerate(zip(parts, part_durations_ms, strict=True)):
+        path = part if isinstance(part, Path) else Path(part.name)
         part_start, part_end = offset, offset + duration
         offset = part_end
         if end_ms <= part_start or start_ms >= part_end:
@@ -182,6 +185,7 @@ def _split_source_range(
                 path=path,
                 start_ms=max(start_ms, part_start) - part_start,
                 end_ms=min(end_ms, part_end) - part_start,
+                part_index=index,
             )
         )
     if not pieces:
@@ -193,7 +197,7 @@ def plan_video_segments(
     mode: VideoMode,
     boundaries: ServiceBoundaries,
     *,
-    parts: Sequence[Path],
+    parts: Sequence[MediaInput],
     part_durations_ms: Sequence[int],
     readings: Sequence[VideoReadingSpan] = (),
     intro: VideoClip | None = None,
@@ -327,12 +331,33 @@ class _SegmentRender:
         self.silent = False
 
 
+def _piece_input_args(
+    piece: VideoPiece,
+    parts: Sequence[MediaInput],
+    remote_urls: Mapping[int, str],
+) -> list[str]:
+    """ffmpeg input arguments for one cut, streaming remote source parts if needed."""
+    source: MediaInput = piece.path
+    if piece.part_index is not None:
+        source = parts[piece.part_index]
+    url = remote_urls.get(id(source)) if isinstance(source, RemoteMedia) else None
+    return [
+        "-ss",
+        _sec(piece.start_ms),
+        "-t",
+        _sec(piece.duration_ms),
+        *ffmpeg._input_args(source, url=url),
+    ]
+
+
 def _measure_segment_loudness(
     segment: PlannedVideoSegment,
     piece_has_audio: Sequence[bool],
     *,
     target_lufs: float,
     sample_rate: int,
+    parts: Sequence[MediaInput],
+    remote_urls: Mapping[int, str],
 ) -> str | None:
     """First loudnorm pass over a segment's joined audio; None when silent/unusable."""
     inputs: list[str] = []
@@ -342,14 +367,7 @@ def _measure_segment_loudness(
     for piece, has_audio in zip(segment.pieces, piece_has_audio, strict=True):
         if not has_audio:
             continue
-        inputs += [
-            "-ss",
-            _sec(piece.start_ms),
-            "-t",
-            _sec(piece.duration_ms),
-            "-i",
-            str(piece.path),
-        ]
+        inputs += _piece_input_args(piece, parts, remote_urls)
         label = f"m{len(labels)}"
         chains.append(
             f"[{input_index}:a]"
@@ -442,6 +460,8 @@ def _build_graph(
     profile: VideoEncodingProfile,
     renders: Sequence[_SegmentRender],
     badge_files: Mapping[int, Path],
+    parts: Sequence[MediaInput],
+    remote_urls: Mapping[int, str],
 ) -> tuple[str, list[str]]:
     """Build the filter_complex graph and the input argument list for the render."""
     inputs: list[str] = []
@@ -458,14 +478,7 @@ def _build_graph(
         n = render.index
         piece_labels: list[str] = []
         for piece in seg.pieces:
-            inputs += [
-                "-ss",
-                _sec(piece.start_ms),
-                "-t",
-                _sec(piece.duration_ms),
-                "-i",
-                str(piece.path),
-            ]
+            inputs += _piece_input_args(piece, parts, remote_urls)
             v_label = f"pv{n}_{len(piece_labels)}"
             a_label = f"pa{n}_{len(piece_labels)}"
             chains.append(
@@ -619,7 +632,7 @@ class VideoRenderResult(Model):
 
 
 def render_video(
-    parts: Sequence[Path],
+    parts: Sequence[MediaInput],
     mode: VideoMode,
     boundaries: ServiceBoundaries,
     output_path: Path,
@@ -633,8 +646,19 @@ def render_video(
     profile = profile or VideoEncodingProfile()
     if not parts:
         raise MediaError("no source parts")
-    part_infos = [probe(part) for part in parts]
-    part_durations = [info.duration_ms for info in part_infos]
+    part_infos = [
+        ffmpeg.probe_media(part, retryable=isinstance(part, RemoteMedia)) for part in parts
+    ]
+    # Review/audio timelines concatenate decoded audio. Compressed-audio packet
+    # durations track that decoded length more closely than container metadata:
+    # AAC streams commonly decode slightly beyond their advertised duration,
+    # while a video stream can also continue after the audio has ended.
+    part_durations = [
+        ffmpeg.packet_audio_duration_media(part)
+        if len(parts) > 1 and info.has_audio
+        else info.duration_ms
+        for part, info in zip(parts, part_infos, strict=True)
+    ]
     part_audio = [info.has_audio for info in part_infos]
 
     intro_clip = None
@@ -664,47 +688,50 @@ def render_video(
         outro=outro_clip,
     )
 
-    renders: list[_SegmentRender] = []
-    for index, segment in enumerate(plan.segments):
-        render = _SegmentRender(segment, index)
-        for piece in segment.pieces:
-            if segment.kind == "intro":
-                render.piece_has_audio.append(intro_audio)
-            elif segment.kind == "outro":
-                render.piece_has_audio.append(outro_audio)
-            else:
-                try:
-                    part_index = list(parts).index(piece.path)
-                    render.piece_has_audio.append(part_audio[part_index])
-                except ValueError:
+    with range_proxy.serve_all(list(parts)) as remote_urls:
+        renders: list[_SegmentRender] = []
+        for index, segment in enumerate(plan.segments):
+            render = _SegmentRender(segment, index)
+            for piece in segment.pieces:
+                if segment.kind == "intro":
+                    render.piece_has_audio.append(intro_audio)
+                elif segment.kind == "outro":
+                    render.piece_has_audio.append(outro_audio)
+                elif piece.part_index is not None:
+                    render.piece_has_audio.append(part_audio[piece.part_index])
+                else:
                     render.piece_has_audio.append(True)
-        if profile.target_lufs is not None:
-            render.loudness_apply = _measure_segment_loudness(
-                segment,
-                render.piece_has_audio,
-                target_lufs=profile.target_lufs,
-                sample_rate=profile.audio_sample_rate,
-            )
-        renders.append(render)
-
-    tmp = ffmpeg._tmp(output_path)
-    with tempfile.TemporaryDirectory(prefix="georg-badges-") as badge_dir:
-        badge_files: dict[int, Path] = {}
-        for render in renders:
-            if render.segment.reading is not None and render.segment.reading.overlay_text:
-                badge_path = Path(badge_dir) / f"badge{render.index}.txt"
-                # drawtext parses the textfile path a second time after the
-                # filtergraph layer, and no quoting survives both for an
-                # apostrophe — skip the badge rather than abort the render.
-                if not re.fullmatch(r"[\w\-./]+", str(badge_path)):
-                    logger.warning("badge path %s unsafe for drawtext; badge skipped", badge_path)
-                    continue
-                badge_path.write_text(
-                    _escape_badge_text(render.segment.reading.overlay_text), encoding="utf-8"
+            if profile.target_lufs is not None:
+                render.loudness_apply = _measure_segment_loudness(
+                    segment,
+                    render.piece_has_audio,
+                    target_lufs=profile.target_lufs,
+                    sample_rate=profile.audio_sample_rate,
+                    parts=parts,
+                    remote_urls=remote_urls,
                 )
-                badge_files[render.index] = badge_path
-        graph, inputs = _build_graph(plan, profile, renders, badge_files)
-        _render_once(inputs, graph, profile, tmp)
+            renders.append(render)
+
+        tmp = ffmpeg._tmp(output_path)
+        with tempfile.TemporaryDirectory(prefix="georg-badges-") as badge_dir:
+            badge_files: dict[int, Path] = {}
+            for render in renders:
+                if render.segment.reading is not None and render.segment.reading.overlay_text:
+                    badge_path = Path(badge_dir) / f"badge{render.index}.txt"
+                    # drawtext parses the textfile path a second time after the
+                    # filtergraph layer, and no quoting survives both for an
+                    # apostrophe — skip the badge rather than abort the render.
+                    if not re.fullmatch(r"[\w\-./]+", str(badge_path)):
+                        logger.warning(
+                            "badge path %s unsafe for drawtext; badge skipped", badge_path
+                        )
+                        continue
+                    badge_path.write_text(
+                        _escape_badge_text(render.segment.reading.overlay_text), encoding="utf-8"
+                    )
+                    badge_files[render.index] = badge_path
+            graph, inputs = _build_graph(plan, profile, renders, badge_files, parts, remote_urls)
+            _render_once(inputs, graph, profile, tmp)
     tmp.replace(output_path)
 
     info = probe(output_path)

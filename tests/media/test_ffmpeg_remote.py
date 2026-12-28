@@ -19,9 +19,10 @@ from pathlib import Path
 import httpx
 import pytest
 
-from georg.core.types import RemoteMedia
+from georg.core.types import RemoteMedia, ServiceBoundaries
 from georg.media import MediaError, MediaInfo, extract_audio, ffmpeg, probe, probe_media
 from georg.media.range_proxy import serve_remote
+from georg.media.video import VideoEncodingProfile, render_video
 
 pytestmark = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")
 
@@ -237,6 +238,43 @@ def test_extract_streams_remote_part(server: _Server, tmp_path: Path) -> None:
     assert abs(info.duration_ms - SECONDS * 1000) < 500
     assert server.requests
     assert all(r.headers.get("Authorization") == f"Bearer {server.token}" for r in server.requests)
+
+
+def test_packet_audio_duration_streams_remote_part(server: _Server) -> None:
+    duration = ffmpeg.packet_audio_duration_media(remote(server))
+    assert abs(duration - SECONDS * 1000) < 100
+    assert server.requests
+    assert all(
+        request.headers.get("Authorization") == f"Bearer {server.token}"
+        for request in server.requests
+    )
+
+
+def test_render_video_streams_remote_part(server: _Server, tmp_path: Path) -> None:
+    output = tmp_path / "sermon.mp4"
+    result = render_video(
+        [remote(server)],
+        "sermon_only",
+        ServiceBoundaries(
+            service_start_ms=0, sermon_start_ms=1_000, sermon_end_ms=2_000, service_end_ms=3_000
+        ),
+        output,
+        profile=VideoEncodingProfile(
+            width=64,
+            height=64,
+            fps=10,
+            video_bitrate_kbps=100,
+            transition_fade_ms=0,
+        ),
+    )
+    assert output.is_file()
+    assert abs(result.duration_ms - 1_000) < 300
+    assert [chapter.title for chapter in result.chapters] == ["Sermon"]
+    assert server.requests
+    assert all(
+        request.headers.get("Authorization") == f"Bearer {server.token}"
+        for request in server.requests
+    )
 
 
 def test_probe_remote_reads_streams(server: _Server) -> None:

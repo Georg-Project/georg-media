@@ -167,22 +167,22 @@ def probe(path: Path) -> MediaInfo:
     return _probe_data(_run(_probe_args(path)), path)
 
 
-def packet_audio_duration_ms(path: Path) -> int:
-    """Sum audio packet durations when container metadata is missing or unreliable."""
-    out = _run(
-        [
-            FFPROBE,
-            "-v",
-            "error",
-            "-select_streams",
-            "a:0",
-            "-show_entries",
-            "packet=duration_time",
-            "-print_format",
-            "json",
-            str(path),
-        ]
-    )
+def _packet_probe_args(target: str) -> list[str]:
+    return [
+        FFPROBE,
+        "-v",
+        "error",
+        "-select_streams",
+        "a:0",
+        "-show_entries",
+        "packet=duration_time",
+        "-print_format",
+        "json",
+        target,
+    ]
+
+
+def _packet_audio_duration(out: str, name: object) -> int:
     data = json.loads(out)
     total = sum(
         float(packet["duration_time"])
@@ -190,8 +190,26 @@ def packet_audio_duration_ms(path: Path) -> int:
         if isinstance(packet, dict) and packet.get("duration_time") is not None
     )
     if total <= 0:
-        raise MediaError(f"{path}: audio packet duration unknown")
+        raise MediaError(f"{name}: audio packet duration unknown")
     return round(total * 1000)
+
+
+def packet_audio_duration_ms(path: Path) -> int:
+    """Sum audio packet durations when container metadata is missing or unreliable."""
+    return _packet_audio_duration(_run(_packet_probe_args(str(path))), path)
+
+
+def packet_audio_duration_media(part: MediaInput) -> int:
+    """Sum audio packet durations for a local or streamable remote input."""
+    if isinstance(part, RemoteMedia):
+        with range_proxy.serve_remote(part) as url:
+            out = _run(
+                _packet_probe_args(url),
+                retryable=True,
+                remote=part,
+            )
+        return _packet_audio_duration(out, part.name)
+    return packet_audio_duration_ms(part)
 
 
 def probe_media(

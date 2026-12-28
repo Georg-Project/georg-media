@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from georg.core.types import ServiceBoundaries
+from georg.media import video as video_module
 from georg.media.video import (
     VideoChapter,
     VideoClip,
@@ -255,6 +256,61 @@ def test_render_multipart_cut_spanning_boundary(tmp_path: Path) -> None:
     out = tmp_path / "out.mp4"
     result = render_video([part1, part2], "sermon_only", b, out, profile=profile())
     assert abs(result.duration_ms - 3000) < 300
+
+
+def test_render_multipart_uses_audio_stream_timeline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    part1 = tmp_path / "mismatch.mp4"
+    subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-y",
+         "-f", "lavfi", "-i", "testsrc2=duration=2:size=320x180:rate=15",
+         "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(part1)],
+        check=True,
+    )  # fmt: skip
+    part2 = make_video(tmp_path / "part2.mp4", 1.5, freq=550)
+    real_plan = video_module.plan_video_segments
+    plans = []
+
+    def capture_plan(*args, **kwargs):  # type: ignore[no-untyped-def]
+        plan = real_plan(*args, **kwargs)
+        plans.append(plan)
+        return plan
+
+    monkeypatch.setattr(video_module, "plan_video_segments", capture_plan)
+    b = ServiceBoundaries(
+        service_start_ms=0, sermon_start_ms=900, sermon_end_ms=1600, service_end_ms=2500
+    )
+    render_video(
+        [part1, part2],
+        "sermon_only",
+        b,
+        tmp_path / "out.mp4",
+        profile=profile(),
+    )
+    [plan] = plans
+    assert [piece.duration_ms for piece in plan.segments[0].pieces] == [123, 577]
+
+
+def test_render_multipart_accepts_cut_in_aac_decoder_tail(tmp_path: Path) -> None:
+    part1 = make_video(tmp_path / "tail1.mp4", 1, freq=440)
+    part2 = make_video(tmp_path / "tail2.mp4", 1, freq=550)
+    b = ServiceBoundaries(
+        service_start_ms=0, sermon_start_ms=100, sermon_end_ms=2040, service_end_ms=2040
+    )
+    prof = VideoEncodingProfile(
+        width=320,
+        height=180,
+        fps=15,
+        video_bitrate_kbps=300,
+        audio_bitrate_kbps=64,
+        target_lufs=None,
+        transition_fade_ms=0,
+        edge_fade_ms=0,
+    )
+    result = render_video([part1, part2], "sermon_only", b, tmp_path / "out.mp4", profile=prof)
+    assert result.duration_ms > 1_800
 
 
 def test_render_audioless_intro_gets_silence(tmp_path: Path) -> None:
