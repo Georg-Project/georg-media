@@ -1982,3 +1982,170 @@ def test_publish_error_redirect_keeps_publish_status_anchor(env: Env) -> None:
     )
     assert response.status_code == 303
     assert response.headers["location"] == f"/sermons/{env.sermon_id}#publish-status"
+
+
+VIDEO_OUTPUTS = {
+    "outputs": [{"name": "yt", "type": "youtube", "options": {"video_mode": "sermon_and_readings"}}]
+}
+
+
+def test_review_hides_reading_spans_and_video_by_default(env: Env) -> None:
+    _login(env)
+    html = env.client.get(f"/sermons/{env.sermon_id}").text
+    assert "Scripture reading spans" not in html
+    assert "Rendered video" not in html
+    assert "<video" not in html
+
+
+@pytest.mark.parametrize("env", [VIDEO_OUTPUTS], indirect=True)
+def test_reading_spans_save_and_round_trip(env: Env) -> None:
+    _login(env)
+    html = env.client.get(f"/sermons/{env.sermon_id}").text
+    assert "Scripture reading spans" in html
+    assert "+ Add reading" in html
+
+    form = _form(
+        env,
+        reading_0_label="Romans 5:1-11",
+        reading_0_start="0:04:00",
+        reading_0_end="0:07:30",
+        reading_1_label="Matthew 5:1-12",
+        reading_1_start="0:08:00.5",
+        reading_1_end="0:12:00",
+    )
+    response = env.client.post(
+        f"/sermons/{env.sermon_id}/revisions", data=form, follow_redirects=False
+    )
+    assert response.status_code == 303
+
+    with session_factory(env.engine)() as s:
+        revision = SermonRepository(s).current_revision(env.sermon_id)
+        assert revision is not None
+        spans = SermonRepository(s).metadata(revision).extra["video_readings"]
+    assert spans == [
+        {"label": "Romans 5:1-11", "start_ms": 240_000, "end_ms": 450_000},
+        {"label": "Matthew 5:1-12", "start_ms": 480_500, "end_ms": 720_000},
+    ]
+
+    reloaded = env.client.get(f"/sermons/{env.sermon_id}").text
+    assert "Romans 5:1-11" in reloaded
+    assert 'value="0:04:00.0"' in reloaded
+    assert 'value="0:12:00.0"' in reloaded
+
+
+@pytest.mark.parametrize("env", [VIDEO_OUTPUTS], indirect=True)
+def test_reading_spans_validation_errors(env: Env) -> None:
+    _login(env)
+    form = _form(
+        env,
+        reading_0_label="Romans 5:1-11",
+        reading_0_start="0:10:00",
+        reading_0_end="0:05:00",
+    )
+    response = env.client.post(f"/sermons/{env.sermon_id}/revisions", data=form)
+    assert response.status_code == 400
+    assert "the end must be after the start" in response.text
+    assert 'value="Romans 5:1-11"' in response.text
+
+    form = _form(env, reading_0_start="0:01:00", reading_0_end="0:02:00")
+    response = env.client.post(f"/sermons/{env.sermon_id}/revisions", data=form)
+    assert response.status_code == 400
+    assert "the label or Scripture reference is required" in response.text
+
+    form = _form(env, reading_0_label="bad time", reading_0_start="soon", reading_0_end="0:02:00")
+    response = env.client.post(f"/sermons/{env.sermon_id}/revisions", data=form)
+    assert response.status_code == 400
+    assert "is not a time like" in response.text
+
+    with session_factory(env.engine)() as s:
+        assert len(SermonRepository(s).revisions(env.sermon_id)) == 1
+
+
+@pytest.mark.parametrize("env", [VIDEO_OUTPUTS], indirect=True)
+def test_blank_reading_rows_are_skipped(env: Env) -> None:
+    _login(env)
+    form = _form(env, reading_0_label="", reading_0_start="", reading_0_end="")
+    response = env.client.post(
+        f"/sermons/{env.sermon_id}/revisions", data=form, follow_redirects=False
+    )
+    assert response.status_code == 303
+    with session_factory(env.engine)() as s:
+        assert len(SermonRepository(s).revisions(env.sermon_id)) == 1
+
+
+def test_reading_spans_shown_when_saved_without_video_output(env: Env) -> None:
+    with session_factory(env.engine).begin() as s:
+        sermons = SermonRepository(s)
+        current = sermons.current_revision(env.sermon_id)
+        assert current is not None
+        metadata = sermons.metadata(current).model_copy(
+            update={
+                "extra": {
+                    "video_readings": [
+                        {"label": "John 1:1-14", "start_ms": 60_000, "end_ms": 180_000}
+                    ]
+                }
+            }
+        )
+        sermons.add_revision(
+            env.sermon_id,
+            author="system",
+            boundaries=BOUNDS,
+            metadata=metadata,
+            transcript_markdown=current.transcript_markdown,
+        )
+    _login(env)
+    html = env.client.get(f"/sermons/{env.sermon_id}").text
+    assert "Scripture reading spans" in html
+    assert "John 1:1-14" in html
+
+
+@pytest.mark.parametrize("env", [VIDEO_OUTPUTS], indirect=True)
+def test_reading_spans_removed_by_clearing_rows(env: Env) -> None:
+    _login(env)
+    form = _form(
+        env,
+        reading_0_label="Romans 5:1-11",
+        reading_0_start="0:04:00",
+        reading_0_end="0:07:30",
+    )
+    assert (
+        env.client.post(
+            f"/sermons/{env.sermon_id}/revisions", data=form, follow_redirects=False
+        ).status_code
+        == 303
+    )
+    form = _form(env, reading_0_label="", reading_0_start="", reading_0_end="")
+    assert (
+        env.client.post(
+            f"/sermons/{env.sermon_id}/revisions", data=form, follow_redirects=False
+        ).status_code
+        == 303
+    )
+    with session_factory(env.engine)() as s:
+        revision = SermonRepository(s).current_revision(env.sermon_id)
+        assert revision is not None
+        assert "video_readings" not in SermonRepository(s).metadata(revision).extra
+
+
+def test_video_rendition_preview(env: Env, tmp_path: Path) -> None:
+    _login(env)
+    html = env.client.get(f"/sermons/{env.sermon_id}").text
+    assert "<video" not in html
+
+    store = LocalStore.for_data_dir(tmp_path / "data")
+    clip = tmp_path / "sermon.mp4"
+    clip.write_bytes(b"\x00" * 64)
+    video_ref = store.put(clip, mime="video/mp4")
+    with session_factory(env.engine).begin() as s:
+        ArtifactRepository(s).add(
+            env.service_id,
+            "rendition",
+            video_ref,
+            storage_key=video_ref.sha256,
+            meta={"name": "video_hq", "media_type": "video/mp4"},
+        )
+    html = env.client.get(f"/sermons/{env.sermon_id}").text
+    assert "<video controls" in html
+    assert "Rendered video" in html
+    assert "video_hq" in html

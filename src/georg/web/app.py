@@ -81,6 +81,7 @@ from georg.web.forms import (
     format_hms,
     format_tenths,
     parse_edit,
+    reading_rows_for_display,
     title_repeats_occasion,
 )
 from georg.web.oidc_auth import (
@@ -1364,12 +1365,21 @@ def create_app(
         latest_process = service_process_jobs[-1] if service_process_jobs else None
         preview = _preview(artifacts, revision_part_refs, legacy_part_refs)
         cut_previews = _cut_previews(artifacts, boundaries, revision_part_refs, legacy_part_refs)
+        videos = _video_files(artifacts, revision_part_refs, legacy_part_refs)
         seek = preview or next(
             (a for a in [*cut_previews, *audio] if a.name in ("service_preview", SEEK_RENDITION)),
             None,
         )
         if service.purged_at is not None:
-            audio, preview, cut_previews, seek = [], None, [], None
+            audio, preview, cut_previews, seek, videos = [], None, [], None, []
+
+        metadata_extra = sermons.metadata(revision).extra
+        reading_rows = _reading_rows(metadata_extra)
+        readings_output_enabled = any(
+            isinstance(output.options, dict)
+            and output.options.get("video_mode") == "sermon_and_readings"
+            for output in config.outputs
+        )
 
         local_zone = _configured_zone(config.timezone)
 
@@ -1389,6 +1399,9 @@ def create_app(
             "audio": audio,
             "preview": preview,
             "cut_previews": cut_previews,
+            "videos": videos,
+            "reading_rows": reading_rows,
+            "show_readings": readings_output_enabled or bool(reading_rows),
             "hidden": set(config.review.hidden_fields),
             "preachers": (
                 PreacherChoices([], [])
@@ -1497,6 +1510,9 @@ def create_app(
             with readers() as session:
                 context = review_context(session, sermon_id)
             context["values"] = {**context["values"], **form}
+            if any(key.startswith("reading_") for key in form):
+                context["reading_rows"] = reading_rows_for_display(form)
+                context["show_readings"] = True
             context["errors"] = errors
             return render(request, "review.html", context, user=user, status_code=400)
         if not edit.changed:
@@ -2169,6 +2185,48 @@ def _output_states(
         else:
             states.append(OutputState(name, "", "Not finished", pub))
     return states
+
+
+def _video_files(
+    artifacts: Any,
+    source_part_refs: Sequence[str],
+    legacy_part_refs: Sequence[str],
+) -> list[AudioFile]:
+    """Rendered video renditions (MP4) for these parts, newest first per name."""
+    chosen: dict[str, AudioFile] = {}
+    for a in artifacts:
+        is_video = (
+            a.mime == "video/mp4"
+            or a.meta.get("media_type") == "video/mp4"
+            or str(a.storage_key).endswith(".mp4")
+        )
+        if not is_video or not artifact_matches_source_parts(a, source_part_refs, legacy_part_refs):
+            continue
+        name = str(a.meta.get("name") or a.kind)
+        if name not in chosen:
+            chosen[name] = AudioFile(a, name, None, True)
+    return sorted(chosen.values(), key=lambda f: f.name)
+
+
+def _reading_rows(metadata_extra: dict[str, Any]) -> list[dict[str, object]]:
+    """Saved video reading spans as form rows with H:MM:SS.s timestamps."""
+    rows = []
+    for index, span in enumerate(metadata_extra.get("video_readings") or []):
+        if not isinstance(span, dict):
+            continue
+        try:
+            start_ms, end_ms = int(span["start_ms"]), int(span["end_ms"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        rows.append(
+            {
+                "index": index,
+                "label": str(span.get("label") or ""),
+                "start": format_tenths(start_ms),
+                "end": format_tenths(end_ms),
+            }
+        )
+    return rows
 
 
 def _preview(

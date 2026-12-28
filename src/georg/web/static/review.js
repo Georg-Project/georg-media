@@ -179,6 +179,61 @@
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", preacherPicker);
   else preacherPicker();
+  // Scripture reading spans: rows are indexed reading_<n>_* inputs. "+ Add reading"
+  // clones the trailing blank row with the next free index; "Remove" drops a row.
+  // Without JS the server-rendered blank row still allows adding one reading, and
+  // clearing a row's fields removes it on save.
+  function readingRows() {
+    var add = document.getElementById("reading-add");
+    var list = document.getElementById("reading-rows");
+    if (!add || !list) return;
+    function nextIndex() {
+      var highest = -1;
+      list.querySelectorAll("input[name^='reading_']").forEach(function (input) {
+        var m = /^reading_(\d+)_/.exec(input.name);
+        if (m) highest = Math.max(highest, parseInt(m[1], 10));
+      });
+      return highest + 1;
+    }
+    function renumber(row, index) {
+      row.querySelectorAll("input").forEach(function (input) {
+        input.name = input.name.replace(/^reading_\d+_/, "reading_" + index + "_");
+        input.id = input.id.replace(/^reading_\d+_/, "reading_" + index + "_");
+      });
+      row.querySelectorAll("button.play-from").forEach(function (button) {
+        button.dataset.field = "reading_" + index + "_start";
+      });
+    }
+    function ping() {
+      var form = document.getElementById("review-form");
+      if (form) form.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    add.addEventListener("click", function () {
+      var blank = list.querySelector("[data-blank]");
+      var clone = (blank || list.lastElementChild).cloneNode(true);
+      clone.removeAttribute("data-blank");
+      clone.querySelectorAll("input").forEach(function (input) { input.value = ""; });
+      renumber(clone, nextIndex());
+      list.appendChild(clone);
+      ping();
+    });
+    list.addEventListener("click", function (event) {
+      var button = event.target.closest("button.reading-remove");
+      if (!button) return;
+      var row = button.closest("[data-reading-row]");
+      if (!row) return;
+      // Clearing (rather than deleting) the row keeps the inputs in the form, so the
+      // unsaved-changes tracking notices the edit; blank rows are skipped on save.
+      row.querySelectorAll("input").forEach(function (input) {
+        input.value = "";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      row.hidden = true;
+      ping();
+    });
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", readingRows);
+  else readingRows();
   // Media events don't bubble, so capture: one player at a time, including htmx-inserted ones.
   document.addEventListener("play", function (event) {
     document.querySelectorAll("audio, video").forEach(function (media) {

@@ -102,7 +102,21 @@ ASSET_FIELDS: Final[dict[str, tuple[AssetFieldSpec, ...]]] = {
             ".png,image/png,.ico,image/x-icon",
             "PNG or ICO, at most 64 KiB. When cleared, the logo is used instead.",
         ),
-    )
+    ),
+    "youtube": (
+        AssetFieldSpec(
+            "intro",
+            "Intro video (optional)",
+            ".mp4,video/mp4,.mov,video/quicktime",
+            "MP4 or QuickTime, at most 200 MiB. Prepended to every published video.",
+        ),
+        AssetFieldSpec(
+            "outro",
+            "Outro video (optional)",
+            ".mp4,video/mp4,.mov,video/quicktime",
+            "MP4 or QuickTime, at most 200 MiB. Appended to every published video.",
+        ),
+    ),
 }
 
 READ_ONLY_FIELDS: Final[dict[str, frozenset[str]]] = {
@@ -635,9 +649,15 @@ def apply_asset_uploads(
         store_asset,
         validate_favicon,
         validate_logo,
+        validate_video,
     )
 
-    validators = {"logo": validate_logo, "favicon": validate_favicon}
+    validators = {
+        "logo": validate_logo,
+        "favicon": validate_favicon,
+        "intro": validate_video,
+        "outro": validate_video,
+    }
     for spec in ASSET_FIELDS.get(module_type, ()):
         key = f"{spec.name}_asset"
         if form.get(f"clear_asset_{spec.name}"):
