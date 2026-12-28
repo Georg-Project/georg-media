@@ -754,6 +754,12 @@ def _video_requirements(
         options = _parse_video_options(output, resolved)
         if options is None:
             continue
+        audio_renditions = {spec.name for spec in config.renditions}
+        if options.video_rendition in audio_renditions:
+            raise ConfigError(
+                f"output {output.name!r}: video rendition {options.video_rendition!r} collides "
+                "with an audio rendition; choose a distinct video_rendition name"
+            )
         readings = _video_readings(
             metadata, output.name, overlay_badges=options.draw_overlay_badges
         )

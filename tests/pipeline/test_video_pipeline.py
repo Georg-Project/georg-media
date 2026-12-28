@@ -12,8 +12,8 @@ from test_local_run import processors
 
 from georg.core.assets import store_asset
 from georg.core.config import GeorgConfig, OutputConfig
-from georg.core.errors import ModuleError
-from georg.core.types import BoundaryProposal, ExternalRef, ServiceBoundaries
+from georg.core.errors import ConfigError, ModuleError
+from georg.core.types import BoundaryProposal, ExternalRef, SermonMetadata, ServiceBoundaries
 from georg.db.engine import session_factory
 from georg.db.repositories import ArtifactRepository, SermonRepository, ServiceRepository
 from georg.jobs.queue import JobQueue
@@ -167,6 +167,14 @@ def add_revision_with_metadata(engine, sermon_id: int, metadata) -> int:  # type
             transcript_markdown=current.transcript_markdown,
             sermon_audio_artifact_id=current.sermon_audio_artifact_id,
         ).id
+
+
+def test_video_rendition_name_cannot_collide_with_audio(tmp_path: Path) -> None:
+    config = video_config(
+        tmp_path, output_options(video_mode="sermon_only", video_rendition="sermon")
+    )
+    with pytest.raises(ConfigError, match="collides with an audio rendition"):
+        pipeline_service._video_requirements(config, BOUNDS, SermonMetadata(), ["part"])
 
 
 def test_audio_only_pipeline_does_no_video_work(
