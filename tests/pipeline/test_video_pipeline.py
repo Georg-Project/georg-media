@@ -234,6 +234,7 @@ def test_video_audio_name_collision_publishes_each_media_type(tmp_path: Path, en
     }
     [audio_request] = audio.requests
     assert audio_request.files["sermon"].mime == "audio/mpeg"
+    assert "video_chapters" not in audio_request.metadata.extra
     assert server.initiations, "the same rendition name still reaches YouTube as video"
 
 

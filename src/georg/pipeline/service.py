@@ -1328,7 +1328,11 @@ def _request(
         else:
             files["bulletin_pdf"] = content.bulletin
     chapters = next(
-        (content.video_chapters[name] for name in files if content.video_chapters.get(name)),
+        (
+            content.video_chapters[name]
+            for name, artifact in files.items()
+            if artifact.mime == MP4_MIME and content.video_chapters.get(name)
+        ),
         None,
     )
     metadata = content.metadata
