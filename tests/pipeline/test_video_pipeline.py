@@ -23,7 +23,7 @@ from georg.modules.outputs.youtube import YouTubeOutput
 from georg.pipeline import discover, process_service, publish_sermon, render_revision
 from georg.pipeline import service as pipeline_service
 from georg.storage.local import LocalStore
-from georg.web.app import _video_files
+from georg.web.app import _audio_files, _video_files
 
 BOUNDS = ServiceBoundaries(
     service_start_ms=0, sermon_start_ms=500, sermon_end_ms=1_500, service_end_ms=2_000
@@ -226,6 +226,14 @@ def test_video_audio_name_collision_publishes_each_media_type(tmp_path: Path, en
         content = pipeline_service._content(
             session, LocalStore.for_data_dir(config.data_dir), revision_id, config
         )
+        artifacts = ArtifactRepository(session).for_service(_service_id)
+        revision = SermonRepository(session).revision(revision_id)
+        review_audio = _audio_files(
+            artifacts, BOUNDS, None, revision.source_part_refs, revision.source_part_refs
+        )
+    assert next(file for file in review_audio if file.name == "sermon").artifact.mime == (
+        "audio/mpeg"
+    )
     assert pipeline_service._files_for_target(content, audio)["sermon"].mime == "audio/mpeg"
     assert pipeline_service._files_for_target(content, youtube)["sermon"].mime == MP4_MIME
     assert publish_sermon(config, session_factory(engine), sermon_id, outputs=[audio, youtube]) == {

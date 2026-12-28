@@ -2107,6 +2107,14 @@ def _load_report(store: LocalStore, artifacts: Any) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+def _is_video_artifact(artifact: Any) -> bool:
+    return (
+        artifact.mime == "video/mp4"
+        or artifact.meta.get("media_type") == "video/mp4"
+        or str(artifact.storage_key).endswith(".mp4")
+    )
+
+
 def _audio_files(
     artifacts: Any,
     boundaries: ServiceBoundaries,
@@ -2128,6 +2136,7 @@ def _audio_files(
     for a in artifacts:
         if (
             a.kind not in AUDIO_KINDS
+            or _is_video_artifact(a)
             or a.meta.get("name") == PREVIEW_RENDITION
             or not artifact_matches_source_parts(a, source_part_refs, legacy_part_refs)
         ):
@@ -2202,11 +2211,7 @@ def _video_files(
     """Rendered video renditions (MP4) for these parts, newest first per name."""
     chosen: dict[str, AudioFile] = {}
     for a in artifacts:
-        is_video = (
-            a.mime == "video/mp4"
-            or a.meta.get("media_type") == "video/mp4"
-            or str(a.storage_key).endswith(".mp4")
-        )
+        is_video = _is_video_artifact(a)
         if not is_video or not artifact_matches_source_parts(a, source_part_refs, legacy_part_refs):
             continue
         name = str(a.meta.get("name") or a.kind)
