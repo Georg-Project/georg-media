@@ -116,6 +116,15 @@ IMPORT_LEGACY = "import_legacy_sermons"
 publication states for verified legacy sermons and triggers one archive rebuild."""
 
 
+@dataclass(frozen=True)
+class _BulletinDocument:
+    """A service's selected bulletin PDF before it is copied into the artifact store."""
+
+    path: Path
+    name: str
+    source: str
+
+
 def discover(
     config: GeorgConfig,
     sessions: sessionmaker[Session],
@@ -201,12 +210,20 @@ def process_service(
     if not included:
         raise ModuleError(f"service {service_id} has no included recording parts")
 
-    result, out_dir, used = _run(
+    result, out_dir, used, bulletin = _run(
         config, sessions, service_id, item, included, input_name, processors, cache
     )
     with sessions.begin() as session:
         sermon_audio_id = _store_files(
-            session, store, config, service_id, result, out_dir, source_part_refs
+            session,
+            store,
+            config,
+            service_id,
+            result,
+            out_dir,
+            source_part_refs,
+            bulletin=bulletin,
+            refresh_bulletin=True,
         )
         _record_run(session, service_id, cache.root, used)
         sermons = SermonRepository(session)
@@ -277,7 +294,7 @@ def render_revision(
         item = repo.to_source_item(service)
         included = _parts_for_refs(item, source_part_refs)
         input_name = service.hints.get(INPUT_HINT)
-    result, out_dir, used = _run(
+    result, out_dir, used, _bulletin = _run(
         config,
         sessions,
         service_id,
@@ -354,7 +371,7 @@ def _run(
     metadata_override: SermonMetadata | None = None,
     transcribe_sermon: bool = True,
     format_transcript: bool = True,
-) -> tuple[LocalRunResult, Path, set[Path]]:
+) -> tuple[LocalRunResult, Path, set[Path], _BulletinDocument | None]:
     if not included:
         raise ModuleError(f"service {service_id} has no included recording parts")
     work = config.data_dir / "work" / str(service_id)
@@ -369,19 +386,29 @@ def _run(
     out_dir = work / "out"
     shutil.rmtree(out_dir, ignore_errors=True)
     document_texts: Mapping[str, str] = {}
+    document_paths: dict[str, Path] = {}
+    bulletin: _BulletinDocument | None = None
     generator = processors.metadata
-    if (
-        metadata_override is None
-        and isinstance(generator, ExplainingMetadataGenerator)
-        and generator.uses_documents
-    ):
-        document_texts = _document_texts(source, item, cache.root / "documents")
+    uses_documents = isinstance(generator, ExplainingMetadataGenerator) and generator.uses_documents
     if metadata_override is None:
-        bulletin = _fetch_marq_bulletin(sessions, item, work / "documents")
-        if bulletin is not None:
-            text = extract_text(bulletin, bulletin.name)
-            if text:
-                document_texts = {**document_texts, bulletin.name: text}
+        document_paths = _document_paths(
+            source, item, cache.root / "documents", pdf_only=not uses_documents
+        )
+        marq_bulletin = _fetch_marq_bulletin(sessions, item, work / "documents")
+        if marq_bulletin is not None:
+            bulletin = _BulletinDocument(marq_bulletin, marq_bulletin.name, "marq")
+        else:
+            bulletin = _companion_bulletin(document_paths)
+    if metadata_override is None and uses_documents:
+        document_texts = {
+            name: text
+            for name, path in document_paths.items()
+            if (text := extract_text(path, name))
+        }
+    if bulletin is not None and bulletin.source == "marq":
+        text = extract_text(bulletin.path, bulletin.name)
+        if text:
+            document_texts = {**document_texts, bulletin.name: text}
     run_cache = copy.copy(cache)
     run_cache.used = set()
     result = run_local(
@@ -398,7 +425,7 @@ def _run(
         transcribe_sermon=transcribe_sermon,
         format_transcript=format_transcript,
     )
-    return result, out_dir, run_cache.used
+    return result, out_dir, run_cache.used, bulletin
 
 
 def _project_id(project: Mapping[str, object]) -> str | None:
@@ -414,12 +441,7 @@ def _project_id(project: Mapping[str, object]) -> str | None:
 def _fetch_marq_bulletin(
     sessions: sessionmaker[Session], item: SourceItem, dest_dir: Path
 ) -> Path | None:
-    """Best-effort Marq bulletin export; every failure only logs a warning.
-
-    The PDF is left in the service work directory even though it cannot currently
-    be catalogued as a `bulletin_pdf` artifact: artifact kinds are fixed by the
-    existing database CHECK constraint and this integration is schema-change-free.
-    """
+    """Best-effort Marq bulletin export; every failure only logs a warning."""
     if item.service_date is None:
         return None
     try:
@@ -481,8 +503,10 @@ def _fetch_marq_bulletin(
         return None
 
 
-def _document_texts(source: InputSource, item: SourceItem, dest_dir: Path) -> dict[str, str]:
-    """Text of the item's readable companion documents; problems are only logged."""
+def _document_paths(
+    source: InputSource, item: SourceItem, dest_dir: Path, *, pdf_only: bool = False
+) -> dict[str, Path]:
+    """Local copies of the item's readable companion documents; problems are only logged."""
     names = item.hints.get("documents") or []
     if not isinstance(source, DocumentInputSource):
         if names:
@@ -490,9 +514,11 @@ def _document_texts(source: InputSource, item: SourceItem, dest_dir: Path) -> di
                 "input %s cannot fetch documents", getattr(source, "name", type(source).__name__)
             )
         return {}
-    texts: dict[str, str] = {}
+    paths: dict[str, Path] = {}
     for name in names if isinstance(names, list | tuple) else []:
         if not isinstance(name, str):
+            continue
+        if pdf_only and not name.lower().endswith(".pdf"):
             continue
         if not is_supported(name):
             log.info("skipping document %r: only .docx, .pdf, and .txt are read", name)
@@ -505,10 +531,16 @@ def _document_texts(source: InputSource, item: SourceItem, dest_dir: Path) -> di
         if path is None:
             log.warning("document %r is no longer in the service folder", name)
             continue
-        text = extract_text(path, name)
-        if text:
-            texts[name] = text
-    return texts
+        paths[name] = path
+    return paths
+
+
+def _companion_bulletin(document_paths: Mapping[str, Path]) -> _BulletinDocument | None:
+    """The first companion PDF, treated as the service bulletin when Marq has none."""
+    for name in sorted(document_paths):
+        if name.lower().endswith(".pdf"):
+            return _BulletinDocument(document_paths[name], name, "companion_document")
+    return None
 
 
 def _bounds_key(b: ServiceBoundaries) -> list[int]:
@@ -537,6 +569,28 @@ def artifact_matches_source_parts(
     return isinstance(stored, list) and stored == list(source_part_refs)
 
 
+def _catalog_bulletin(
+    session: Session, store: LocalStore, service_id: int, bulletin: _BulletinDocument
+) -> Artifact | None:
+    """Copy a bulletin PDF into the artifact store and catalogue it once per digest."""
+    artifacts = ArtifactRepository(session)
+    try:
+        ref = store.put(bulletin.path, mime="application/pdf")
+    except OSError as exc:
+        log.warning("service %d: bulletin PDF %r unavailable: %s", service_id, bulletin.name, exc)
+        return None
+    existing = artifacts.for_service(service_id, "bulletin_pdf")
+    if existing and existing[-1].sha256 == ref.sha256:
+        return existing[-1]
+    return artifacts.add(
+        service_id,
+        "bulletin_pdf",
+        ref,
+        storage_key=ref.sha256,
+        meta={"name": bulletin.name, "source": bulletin.source},
+    )
+
+
 def _store_files(
     session: Session,
     store: LocalStore,
@@ -547,8 +601,17 @@ def _store_files(
     source_part_refs: Sequence[str],
     *,
     transcript: bool = True,
+    bulletin: _BulletinDocument | None = None,
+    refresh_bulletin: bool = False,
 ) -> int | None:
     """Store a run's files as artifacts; return the sermon audio's artifact ID."""
+    if refresh_bulletin:
+        if bulletin is not None:
+            _catalog_bulletin(session, store, service_id, bulletin)
+        else:
+            artifacts = ArtifactRepository(session)
+            for artifact in artifacts.for_service(service_id, "bulletin_pdf"):
+                session.delete(artifact)
     spans = {spec.name: spec.span for spec in config.renditions}
     preview_spans = {name: span for span, name in CUT_PREVIEWS.items()}
     files = [(n, p) for n, p in result.files.items() if transcript or n != "transcript"]
@@ -657,13 +720,14 @@ def publication_key(church_id: str, sermon_id: int, target_name: str) -> str:
 
 @dataclass(frozen=True)
 class _Content:
-    """What a revision publishes: metadata, date, transcript and stored renditions."""
+    """What a revision publishes: metadata, date, transcript and stored files."""
 
     metadata: SermonMetadata
     service_id: int
     service_date: date | None
     transcript: str | None
     files: dict[str, ArtifactRef]
+    bulletin: ArtifactRef | None
 
 
 def _content(
@@ -691,12 +755,32 @@ def _content(
             mime=artifact.mime,
             duration_ms=artifact.duration_ms,
         )
+    bulletin_ref = None
+    bulletins = ArtifactRepository(session).for_service(service.id, "bulletin_pdf")
+    if bulletins:
+        artifact = bulletins[-1]
+        try:
+            path = store.path(artifact.sha256)
+        except ArtifactNotFoundError:
+            log.warning(
+                "service %d: catalogued bulletin PDF %s is missing; publishing without it",
+                service.id,
+                artifact.sha256,
+            )
+        else:
+            bulletin_ref = ArtifactRef(
+                path=path,
+                sha256=artifact.sha256,
+                size=artifact.size,
+                mime=artifact.mime,
+            )
     return _Content(
         metadata=metadata,
         service_id=service.id,
         service_date=metadata.service_date or service.service_date,
         transcript=revision.transcript_markdown,
         files=files,
+        bulletin=bulletin_ref,
     )
 
 
@@ -712,12 +796,23 @@ def _request(
     overwrite: Collection[str] = (),
 ) -> PublicationRequest:
     assert content.service_date is not None
+    files = {n: content.files[n] for n in target.renditions if n in content.files}
+    if content.bulletin is not None:
+        if "bulletin_pdf" in files:
+            log.warning(
+                "service %d: rendition name 'bulletin_pdf' collides with the bulletin artifact; "
+                "output %s receives the rendition",
+                content.service_id,
+                target.name,
+            )
+        else:
+            files["bulletin_pdf"] = content.bulletin
     return PublicationRequest(
         publication_key=key,
         service_date=content.service_date,
         metadata=content.metadata,
         transcript_markdown=content.transcript if target.wants_transcript else None,
-        files={n: content.files[n] for n in target.renditions if n in content.files},
+        files=files,
         existing=existing,
         approver=approver,
         previous=None

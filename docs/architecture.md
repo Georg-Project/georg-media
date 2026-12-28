@@ -170,7 +170,8 @@ artifacts        id, service_id, kind, storage_key, sha256, size, mime,
                  produced_by_run_id, meta_json, created_at
                  kinds: source_media, service_audio, analysis_audio, segments,
                         boundary_proposal, sermon_audio, transcript_raw,
-                        transcript_formatted, metadata_proposal
+                        transcript_formatted, metadata_proposal, rendition,
+                        bulletin_pdf
 
 stage_runs       id, service_id, stage, module, module_version, params_json,
                  input_artifact_ids, cache_key, status [queued|running|succeeded|failed|cancelled],

@@ -3832,7 +3832,10 @@ def test_bulletin_pdf_enabled_publishes_and_renders(tmp_path: Path) -> None:
 
 def test_bulletin_pdf_enabled_without_artifact(tmp_path: Path) -> None:
     store = FakeS3()
-    publish_with_bulletin_options(store, tmp_path, with_artifact=False, include_bulletin_pdf=True)
+    output = publish_with_bulletin_options(
+        store, tmp_path, with_artifact=False, include_bulletin_pdf=True
+    )
+    assert output.publication_is_current("georg:test:service-1:archive")
     assert not any(key.startswith("assets/bulletins/") for key in store.objects)
     html = next(
         store.objects[key].decode()
