@@ -322,3 +322,103 @@ def test_render_hard_cuts_without_fades(tmp_path: Path) -> None:
     out = tmp_path / "out.mp4"
     result = render_video([src], "sermon_only", boundaries(), out, profile=prof)
     assert abs(result.duration_ms - 2500) < 200
+
+
+def test_render_badge_with_apostrophe_percent_colon(tmp_path: Path) -> None:
+    if not (_drawtext_available() and _serif_font()):
+        pytest.skip("drawtext or serif font unavailable")
+    src = make_video(tmp_path / "src.mp4", 6)
+    readings = [
+        VideoReadingSpan(
+            label="r",
+            start_ms=200,
+            end_ms=1200,
+            overlay_text="St. Peter's 100% certain: Acts 2:14",
+        )
+    ]
+    out = tmp_path / "out.mp4"
+    render_video(
+        [src], "sermon_and_readings", boundaries(), out, readings=readings, profile=profile()
+    )
+    assert_valid_mp4(out, width=320, height=180, fps=15)
+
+
+def test_render_preserves_av_sync_offset(tmp_path: Path) -> None:
+    src = tmp_path / "offset.mp4"
+    subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-y",
+         "-f", "lavfi", "-i", "testsrc2=duration=2:size=320x180:rate=15",
+         "-itsoffset", "0.4", "-f", "lavfi", "-i", "sine=frequency=440:duration=1.6",
+         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(src)],
+        check=True,
+    )  # fmt: skip
+    b = ServiceBoundaries(
+        service_start_ms=0, sermon_start_ms=100, sermon_end_ms=1800, service_end_ms=2000
+    )
+    prof = VideoEncodingProfile(
+        width=320,
+        height=180,
+        fps=15,
+        video_bitrate_kbps=300,
+        audio_bitrate_kbps=64,
+        target_lufs=None,
+        transition_fade_ms=0,
+        edge_fade_ms=0,
+    )
+    out = tmp_path / "out.mp4"
+    render_video([src], "sermon_only", b, out, profile=prof)
+    data = ffprobe_streams(out)
+    starts = {s["codec_type"]: float(s["start_time"]) for s in data["streams"]}
+    # input audio trails video by ~376 ms; the cut starts at 100 ms, so the
+    # output audio must trail by ~276 ms, never collapse to zero.
+    assert starts["audio"] - starts["video"] > 0.15
+
+
+def test_render_letterboxes_non_square_pixels(tmp_path: Path) -> None:
+    src = tmp_path / "nonsq.mp4"
+    subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-y",
+         "-f", "lavfi", "-i", "testsrc2=duration=1:size=320x180:rate=15",
+         "-vf", "setsar=2/1",
+         "-c:v", "libx264", "-pix_fmt", "yuv420p", str(src)],
+        check=True,
+    )  # fmt: skip
+    b = ServiceBoundaries(
+        service_start_ms=0, sermon_start_ms=0, sermon_end_ms=900, service_end_ms=1000
+    )
+    prof = VideoEncodingProfile(
+        width=320,
+        height=180,
+        fps=15,
+        video_bitrate_kbps=300,
+        audio_bitrate_kbps=64,
+        target_lufs=None,
+        transition_fade_ms=0,
+        edge_fade_ms=0,
+    )
+    out = tmp_path / "out.mp4"
+    render_video([src], "sermon_only", b, out, profile=prof)
+    frame = subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-i", str(out),
+         "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+        capture_output=True, check=True,
+    ).stdout  # fmt: skip
+    rows = [frame[y * 320 : (y + 1) * 320] for y in range(180)]
+    # sar 2:1 makes the display aspect 32:9: letterboxed with black bars.
+    assert max(rows[5]) < 30, "top bar should be black"
+    assert max(rows[174]) < 30, "bottom bar should be black"
+    assert max(rows[90]) > 100, "picture should fill the middle row"
+
+
+def test_chapters_frame_aligned(tmp_path: Path) -> None:
+    src = make_video(tmp_path / "src.mp4", 6)
+    intro = make_video(tmp_path / "intro.mp4", 1)
+    out = tmp_path / "out.mp4"
+    result = render_video([src], "sermon_only", boundaries(), out, intro=intro, profile=profile())
+    # every chapter position must be a whole number of output frames
+    for chapter in result.chapters:
+        assert (
+            chapter.start_ms * 15 % 1000 == 0
+            or abs(chapter.start_ms * 15 / 1000 - round(chapter.start_ms * 15 / 1000)) < 0.01
+        )
+    assert result.chapters[0].start_ms == 0

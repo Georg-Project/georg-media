@@ -14,7 +14,8 @@ import json
 import logging
 import re
 import subprocess
-from collections.abc import Sequence
+import tempfile
+from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal, Self
@@ -134,6 +135,25 @@ def format_youtube_chapters(chapters: Sequence[VideoChapter]) -> str:
         stamp = f"{hours}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes}:{seconds:02d}"
         lines.append(f"{stamp} {chapter.title}")
     return "\n".join(lines)
+
+
+def _frame_aligned_chapters(
+    plan: VideoRenderPlan, profile: VideoEncodingProfile
+) -> tuple[VideoChapter, ...]:
+    """Chapter positions snapped to whole output frames.
+
+    ffmpeg quantizes each segment to whole frames at the output fps, so planned
+    millisecond positions drift by up to a frame per segment. Rounding each
+    segment's duration to frame granularity before accumulating keeps chapters
+    within sub-frame accuracy of the real concatenated timeline.
+    """
+    chapters: list[VideoChapter] = []
+    position_ms = 0
+    for segment in plan.segments:
+        chapters.append(VideoChapter(start_ms=position_ms, title=segment.chapter_title))
+        frames = round(segment.duration_ms * profile.fps / 1000)
+        position_ms += round(frames * 1000 / profile.fps)
+    return tuple(chapters)
 
 
 def _total_duration(part_durations_ms: Sequence[int]) -> int:
@@ -279,12 +299,14 @@ def _serif_font() -> str | None:
     return None
 
 
-def _escape_drawtext(text: str) -> str:
-    """Escape text for a drawtext `text` option inside a filter_complex graph."""
-    out = text.replace("\\", "\\\\").replace("'", "\\'")
-    for char in (":", "%", ",", ";", "[", "]"):
-        out = out.replace(char, f"\\{char}")
-    return out
+def _escape_badge_text(text: str) -> str:
+    """Escape badge text for drawtext expansion when read from a textfile.
+
+    Reading the text from a file removes every filtergraph-layer escaping concern
+    (apostrophes, colons, commas); only drawtext's own `%` expansion and the
+    backslash that escapes it need attention.
+    """
+    return text.replace("\\", "\\\\").replace("%", "\\%")
 
 
 def _escape_filtergraph_path(path: str) -> str:
@@ -330,7 +352,7 @@ def _measure_segment_loudness(
         ]
         label = f"m{len(labels)}"
         chains.append(
-            f"[{input_index}:a]asetpts=PTS-STARTPTS,"
+            f"[{input_index}:a]"
             f"aresample={sample_rate},aformat=sample_fmts=fltp:channel_layouts=stereo[{label}]"
         )
         labels.append(f"[{label}]")
@@ -419,6 +441,7 @@ def _build_graph(
     plan: VideoRenderPlan,
     profile: VideoEncodingProfile,
     renders: Sequence[_SegmentRender],
+    badge_files: Mapping[int, Path],
 ) -> tuple[str, list[str]]:
     """Build the filter_complex graph and the input argument list for the render."""
     inputs: list[str] = []
@@ -446,7 +469,8 @@ def _build_graph(
             v_label = f"pv{n}_{len(piece_labels)}"
             a_label = f"pa{n}_{len(piece_labels)}"
             chains.append(
-                f"[{input_index}:v]setpts=PTS-STARTPTS,"
+                f"[{input_index}:v]"
+                f"scale=trunc(iw*sar/2)*2:trunc(ih/2)*2,setsar=1,"
                 f"scale={profile.width}:{profile.height}:force_original_aspect_ratio=decrease,"
                 f"pad={profile.width}:{profile.height}:(ow-iw)/2:(oh-ih)/2,"
                 f"setsar=1,fps={profile.fps},format=yuv420p[{v_label}]"
@@ -454,7 +478,7 @@ def _build_graph(
             has_audio = render.piece_has_audio[len(piece_labels)]
             if has_audio:
                 chains.append(
-                    f"[{input_index}:a]asetpts=PTS-STARTPTS,"
+                    f"[{input_index}:a]"
                     f"aresample={profile.audio_sample_rate},"
                     f"aformat=sample_fmts=fltp:channel_layouts=stereo[{a_label}]"
                 )
@@ -495,13 +519,15 @@ def _build_graph(
             a_filters.append(f"afade=t=out:st={out[0]:.3f}:d={out[1]:.3f}")
 
         if badge_ok and seg.reading is not None and seg.reading.overlay_text and font is not None:
-            text = _escape_drawtext(seg.reading.overlay_text)
-            fontfile = _escape_filtergraph_path(font)
-            size = max(profile.height // 24, 12)
-            v_filters.append(
-                f"drawtext=fontfile='{fontfile}':text='{text}':fontsize={size}"
-                f":fontcolor=white:x=16:y=16:box=1:boxcolor=black@0.65:boxborderw=10"
-            )
+            textfile = badge_files.get(n)
+            if textfile is not None:
+                fontfile = _escape_filtergraph_path(font)
+                size = max(profile.height // 24, 12)
+                escaped = _escape_filtergraph_path(str(textfile))
+                v_filters.append(
+                    f"drawtext=fontfile='{fontfile}':textfile='{escaped}':fontsize={size}"
+                    f":fontcolor=white:x=16:y=16:box=1:boxcolor=black@0.65:boxborderw=10"
+                )
 
         v_chain = ",".join(v_filters) if v_filters else "copy"
         a_chain = ",".join(a_filters) if a_filters else "acopy"
@@ -539,6 +565,47 @@ def _probe_video_stream(path: Path) -> tuple[int, int, int]:
     except ValueError:
         fps = 0
     return int(stream["width"]), int(stream["height"]), fps
+
+
+def _render_once(
+    inputs: Sequence[str], graph: str, profile: VideoEncodingProfile, dest: Path
+) -> None:
+    ffmpeg._ffmpeg(
+        *inputs,
+        "-filter_complex",
+        graph,
+        "-map",
+        "[vout]",
+        "-map",
+        "[aout]",
+        "-c:v",
+        "libx264",
+        "-preset",
+        profile.preset,
+        "-b:v",
+        f"{profile.video_bitrate_kbps}k",
+        "-maxrate",
+        f"{profile.video_bitrate_kbps}k",
+        "-bufsize",
+        f"{profile.video_bitrate_kbps * 2}k",
+        "-pix_fmt",
+        "yuv420p",
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
+        "-colorspace",
+        "bt709",
+        "-c:a",
+        "aac",
+        "-b:a",
+        f"{profile.audio_bitrate_kbps}k",
+        "-ar",
+        str(profile.audio_sample_rate),
+        "-movflags",
+        "+faststart",
+        str(dest),
+    )
 
 
 class VideoRenderResult(Model):
@@ -620,44 +687,18 @@ def render_video(
             )
         renders.append(render)
 
-    graph, inputs = _build_graph(plan, profile, renders)
     tmp = ffmpeg._tmp(output_path)
-    ffmpeg._ffmpeg(
-        *inputs,
-        "-filter_complex",
-        graph,
-        "-map",
-        "[vout]",
-        "-map",
-        "[aout]",
-        "-c:v",
-        "libx264",
-        "-preset",
-        profile.preset,
-        "-b:v",
-        f"{profile.video_bitrate_kbps}k",
-        "-maxrate",
-        f"{profile.video_bitrate_kbps}k",
-        "-bufsize",
-        f"{profile.video_bitrate_kbps * 2}k",
-        "-pix_fmt",
-        "yuv420p",
-        "-color_primaries",
-        "bt709",
-        "-color_trc",
-        "bt709",
-        "-colorspace",
-        "bt709",
-        "-c:a",
-        "aac",
-        "-b:a",
-        f"{profile.audio_bitrate_kbps}k",
-        "-ar",
-        str(profile.audio_sample_rate),
-        "-movflags",
-        "+faststart",
-        str(tmp),
-    )
+    with tempfile.TemporaryDirectory(prefix="georg-badges-") as badge_dir:
+        badge_files: dict[int, Path] = {}
+        for render in renders:
+            if render.segment.reading is not None and render.segment.reading.overlay_text:
+                badge_path = Path(badge_dir) / f"badge{render.index}.txt"
+                badge_path.write_text(
+                    _escape_badge_text(render.segment.reading.overlay_text), encoding="utf-8"
+                )
+                badge_files[render.index] = badge_path
+        graph, inputs = _build_graph(plan, profile, renders, badge_files)
+        _render_once(inputs, graph, profile, tmp)
     tmp.replace(output_path)
 
     info = probe(output_path)
@@ -666,7 +707,7 @@ def render_video(
         output_path=output_path,
         duration_ms=info.duration_ms,
         size_bytes=output_path.stat().st_size,
-        chapters=plan.chapters,
+        chapters=_frame_aligned_chapters(plan, profile),
         width=width,
         height=height,
         fps=fps,
