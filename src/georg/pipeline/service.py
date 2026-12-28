@@ -337,7 +337,9 @@ def render_revision(
             for candidate in sermons.revisions(revision.sermon_id)
         )
         audio_rendered = expected <= _rendered_names(session, service, boundaries, source_part_refs)
-        video_requirements = _video_requirements(config, boundaries, metadata, source_part_refs)
+        video_requirements = _video_requirements_for_render(
+            config, boundaries, metadata, source_part_refs
+        )
         rendered_videos = (
             _rendered_video_cache_keys(session, service, source_part_refs)
             if video_requirements
@@ -816,6 +818,20 @@ def _video_requirements(
     return requirements
 
 
+def _video_requirements_for_render(
+    config: GeorgConfig,
+    boundaries: ServiceBoundaries,
+    metadata: SermonMetadata,
+    source_part_refs: Sequence[str],
+) -> tuple[_VideoRequirement, ...]:
+    """Video requirements for a processing pass, without blocking audio on bad settings."""
+    try:
+        return tuple(_video_requirements(config, boundaries, metadata, source_part_refs))
+    except ConfigError as exc:
+        log.warning("skipping video renditions: %s", exc)
+        return ()
+
+
 def _rendered_video_cache_keys(
     session: Session, service: Service, source_part_refs: Sequence[str]
 ) -> dict[str, dict[str, set[str]]]:
@@ -874,7 +890,9 @@ def _render_video_files(
     source_part_refs: Sequence[str],
 ) -> tuple[dict[str, Path], dict[str, dict[str, object]]]:
     """Render or reuse configured video renditions, returning files and artifact metadata."""
-    requirements = _video_requirements(config, boundaries, metadata, source_part_refs)
+    requirements = list(
+        _video_requirements_for_render(config, boundaries, metadata, source_part_refs)
+    )
     if not requirements:
         return {}, {}
     renderable: list[_VideoRequirement] = []

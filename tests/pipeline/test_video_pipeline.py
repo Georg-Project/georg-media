@@ -246,6 +246,26 @@ def test_audio_only_source_is_processed_without_a_video_render(tmp_path: Path, e
     assert video_artifacts(engine, service_id) == []
 
 
+def test_conflicting_video_settings_do_not_block_audio_processing(tmp_path: Path, engine) -> None:  # type: ignore[no-untyped-def]
+    config = video_config(tmp_path, output_options(video_mode="sermon_only"))
+    first = config.outputs[0]
+    second = first.model_copy(
+        update={
+            "name": "yt2",
+            "options": {**first.options, "video_bitrate_kbps": 2_000},
+        }
+    )
+    config = config.model_copy(update={"outputs": (first, second)})
+
+    service_id, sermon_id, revision_id = process_one(config, engine)
+    assert revision_id is not None
+    assert video_artifacts(engine, service_id) == []
+    render_revision(config, session_factory(engine), revision_id, tiny_processors())
+    assert video_artifacts(engine, service_id) == []
+    with pytest.raises(ConfigError, match="same video rendition"):
+        publish_sermon(config, session_factory(engine), sermon_id)
+
+
 def test_sermon_only_video_rendition_previews_and_publishes_with_chapters(
     tmp_path: Path,
     engine,
