@@ -248,12 +248,39 @@ def test_audio_only_source_is_processed_without_a_video_render(tmp_path: Path, e
 
 def test_sermon_only_video_rendition_previews_and_publishes_with_chapters(
     tmp_path: Path,
-    engine,  # type: ignore[no-untyped-def]
+    engine,
+    monkeypatch: pytest.MonkeyPatch,  # type: ignore[no-untyped-def]
 ) -> None:
     config = video_config(tmp_path, output_options(video_mode="sermon_only"))
-    service_id, sermon_id, revision_id = process_one(config, engine)
+    real_render = pipeline_service.render_video
+    calls = 0
 
-    [video] = video_artifacts(engine, service_id)
+    def counting_render(*args: Any, **kwargs: Any):  # type: ignore[no-untyped-def]
+        nonlocal calls
+        calls += 1
+        return real_render(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline_service, "render_video", counting_render)
+    service_id, sermon_id, revision_id = process_one(config, engine)
+    assert calls == 1
+    [first_video] = video_artifacts(engine, service_id)
+
+    source = tmp_path / "input" / "SPX 11.01.26" / "service.mp4"
+    make_video(source, 2, freq=550)
+    reprocessed_id = process_service(
+        config, session_factory(engine), service_id, tiny_processors(), reprocess=True
+    )
+    assert reprocessed_id is not None
+    revision_id = reprocessed_id
+    assert calls == 2, "replacing the recording in place re-renders the video"
+    videos = video_artifacts(engine, service_id)
+    assert len(videos) == 2
+    assert videos[0].sha256 != videos[1].sha256
+    assert videos[0].meta["video_cache_key"] == videos[1].meta["video_cache_key"]
+    assert videos[0].meta["video_media_key"] != videos[1].meta["video_media_key"]
+    video = videos[-1]
+    assert first_video.id != video.id
+
     assert video.kind == "rendition"
     assert video.mime == MP4_MIME
     assert video.duration_ms is not None and abs(video.duration_ms - 1_000) < 300

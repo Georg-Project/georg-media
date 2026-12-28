@@ -345,7 +345,7 @@ def render_revision(
         )
         video_pending = any(
             requirement.renderable
-            and requirement.cache_key not in rendered_videos.get(requirement.rendition, set())
+            and requirement.cache_key not in rendered_videos.get(requirement.rendition, {})
             for requirement in video_requirements
         )
         if (already_rendered or not replace_transcript) and audio_rendered and not video_pending:
@@ -818,23 +818,25 @@ def _video_requirements(
 
 def _rendered_video_cache_keys(
     session: Session, service: Service, source_part_refs: Sequence[str]
-) -> dict[str, set[str]]:
-    """Video cache keys already catalogued for these recording parts, by rendition."""
+) -> dict[str, dict[str, set[str]]]:
+    """Catalogued video media fingerprints, by rendition and settings cache key."""
     legacy_refs = [part.ref for part in service.parts]
-    rendered: dict[str, set[str]] = {}
+    rendered: dict[str, dict[str, set[str]]] = {}
     for artifact in ArtifactRepository(session).for_service(service.id):
         if artifact.kind != "rendition":
             continue
         is_video = artifact.mime == MP4_MIME or artifact.meta.get("media_type") == MP4_MIME
         key = artifact.meta.get("video_cache_key")
+        media_key = artifact.meta.get("video_media_key")
         name = artifact.meta.get("name")
         if (
             is_video
             and isinstance(key, str)
+            and isinstance(media_key, str)
             and isinstance(name, str)
             and artifact_matches_source_parts(artifact, source_part_refs, legacy_refs)
         ):
-            rendered.setdefault(name, set()).add(key)
+            rendered.setdefault(name, {}).setdefault(key, set()).add(media_key)
     return rendered
 
 
@@ -904,7 +906,7 @@ def _render_video_files(
     for requirement in renderable:
         if requirement.rendition in files:
             continue
-        if requirement.cache_key in already.get(requirement.rendition, set()):
+        if media_key in already.get(requirement.rendition, {}).get(requirement.cache_key, set()):
             continue
         cache_key = StageCache.key(requirement.cache_key, media_key)
         video_path = cache.path("video", cache_key, ".mp4")
@@ -964,6 +966,7 @@ def _render_video_files(
             "outro_asset": requirement.outro_asset,
             "video_chapters": payload["chapters"],
             "video_cache_key": requirement.cache_key,
+            "video_media_key": media_key,
             "video_profile": requirement.profile.model_dump(mode="json"),
             "duration_ms": payload["duration_ms"],
         }
