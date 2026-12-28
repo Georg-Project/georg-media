@@ -65,7 +65,7 @@ Key structural rules:
 | `llm` | Thin provider-neutral chat/completion client used by formatter + metadata modules | — |
 | `modules/inputs/*` | shipped: `google_drive`, `local_folder`, `s3`; possible later `upload`, `youtube` | — |
 | `modules/processors/*` | `classify` (audio state segmentation), `detect` (sermon boundaries), `transcribe`, `format`, `metadata` | — |
-| `modules/outputs/*` | shipped: `wordpress`, `static_archive`, `sftp`, `google_drive_upload` | — |
+| `modules/outputs/*` | shipped: `wordpress`, `static_archive`, `sftp`, `google_drive_upload`, `youtube` ([docs/youtube.md](youtube.md)) | — |
 | `web` | FastAPI app: server-rendered Jinja2 + htmx pages, JSON API, auth, audio streaming | Run long work inline (enqueues jobs) |
 | `cli` | `georg serve`, `georg worker`, `georg ingest <file/url>`, `georg run-stage`, `georg check-config`, `georg user add`, `georg db upgrade` | — |
 

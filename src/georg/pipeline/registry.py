@@ -63,6 +63,7 @@ OUTPUT_TYPES: dict[str, str] = {
     "sftp": "georg.modules.outputs.sftp:SftpOutput",
     "static_archive": "georg.modules.outputs.static_archive:StaticArchiveOutput",
     "wordpress": "georg.modules.outputs.wordpress:WordPressOutput",
+    "youtube": "georg.modules.outputs.youtube:YouTubeOutput",
 }
 """Output classes are constructed with their whole `OutputConfig`."""
 

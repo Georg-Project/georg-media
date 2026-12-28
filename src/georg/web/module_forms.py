@@ -47,6 +47,7 @@ OUTPUT_TYPE_LABELS: Final[dict[str, str]] = {
     "sftp": "SFTP (e.g. phone line)",
     "google_drive_upload": "Google Drive archive",
     "static_archive": "Static sermon archive (S3-compatible)",
+    "youtube": "YouTube channel (BYO)",
 }
 
 UI_CREATABLE_INPUT_TYPES: Final[tuple[str, ...]] = ("google_drive", "s3")
@@ -55,12 +56,14 @@ UI_CREATABLE_OUTPUT_TYPES: Final[tuple[str, ...]] = (
     "sftp",
     "google_drive_upload",
     "static_archive",
+    "youtube",
 )
 
 # Server-populated runtime fields: never accepted from browser forms. The database
 # stores logical `asset:<sha256>:<ext>` references (`logo_asset`); core resolves them
 # into these path options when constructing the output (ADR 0006 §7).
 HIDDEN_FIELDS: Final[dict[str, frozenset[str]]] = {
+    "youtube": frozenset({"intro_path", "outro_path"}),
     "static_archive": frozenset(
         {
             "logo_path",
@@ -145,6 +148,10 @@ def options_model_for(module_type: str) -> type[BaseModel] | None:
         from georg.modules.outputs.static_archive.options import StaticArchiveOptions
 
         return StaticArchiveOptions
+    if module_type == "youtube":
+        from georg.modules.outputs.youtube import YouTubeOptions
+
+        return YouTubeOptions
     return None
 
 
