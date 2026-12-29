@@ -878,11 +878,6 @@ class StaticArchiveOutput:
                 }
 
         video: dict[str, Any] | None = None
-        prior_video = (prior or {}).get("video")
-        if isinstance(prior_video, dict) and prior_video:
-            # Preserved while the option is disabled or a later audio-only source has no
-            # video rendition, so re-enabling video restores the asset without re-upload.
-            video = dict(prior_video)
         if self.options.include_sermon_video:
             video_artifact = request.files.get(self.options.video_rendition)
             if video_artifact is not None:

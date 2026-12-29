@@ -335,6 +335,19 @@ def test_sermon_video_publish_latest_tracking_and_idempotent_upload(tmp_path: Pa
     assert store.puts.count(video_key) == 1
 
 
+def test_republish_without_video_replaces_stale_video_state(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store, include_sermon_video=True)
+    output.publish(with_archive_video(make_request(tmp_path), tmp_path))
+    output.publish(make_request(tmp_path))
+
+    state_key = next(key for key in store.objects if key.startswith("_meta/publications/"))
+    state = json.loads(store.objects[state_key])
+    assert "video" not in state
+    assert "<video" not in store.objects[state["canonical_path"] + "index.html"].decode()
+    assert json.loads(store.objects["latest.json"])["sermon"]["video_url"] is None
+
+
 def test_archive_video_dimensions_must_be_even() -> None:
     from pydantic import ValidationError
 
