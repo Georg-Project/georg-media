@@ -1,3 +1,4 @@
+<div id="website-updates"{% if oob %} hx-swap-oob="true"{% endif %}>
 {% for w in website_updates or [] %}
 <details class="website-update" id="website-update-{{ w.name }}" {% if w.conflict %}open{% endif %}>
   <summary>Update website…{% if website_updates|length > 1 %} ({{ w.name }}){% endif %}</summary>
@@ -37,3 +38,4 @@
   {% endif %}
 </details>
 {% endfor %}
+</div>

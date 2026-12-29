@@ -2267,3 +2267,169 @@ def test_static_archive_video_enabled_shows_reading_spans(env: Env) -> None:
     _login(env)
     html = env.client.get(f"/sermons/{env.sermon_id}").text
     assert "Scripture reading spans" in html
+
+
+def test_htmx_save_returns_partial_without_reload(env: Env) -> None:
+    _login(env)
+    response = env.client.post(
+        f"/sermons/{env.sermon_id}/revisions",
+        data=_form(env, title="All Saints"),
+        headers={"HX-Request": "true"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 200
+    assert "<html" not in response.text
+    assert "seek-audio" not in response.text
+    assert "Saved revision 2." in response.text
+    assert 'id="review-feedback"' in response.text
+    assert 'id="publish-status"' in response.text
+    assert 'name="revision_id" value="2"' in response.text
+    assert 'id="revision-history"' in response.text
+    assert "revision 2 by" in response.text
+    assert 'name="base_revision_id" value="2"' in response.text
+    with session_factory(env.engine)() as s:
+        sermons = SermonRepository(s)
+        revision = sermons.current_revision(env.sermon_id)
+        assert revision is not None
+        assert revision.number == 2
+        assert sermons.metadata(revision).title == "All Saints"
+
+
+def test_htmx_save_no_changes_and_invalid_boundaries(env: Env) -> None:
+    _login(env)
+    unchanged = env.client.post(
+        f"/sermons/{env.sermon_id}/revisions",
+        data=_form(env),
+        headers={"HX-Request": "true"},
+        follow_redirects=False,
+    )
+    assert unchanged.status_code == 200
+    assert "No changes to save." in unchanged.text
+
+    invalid = env.client.post(
+        f"/sermons/{env.sermon_id}/revisions",
+        data=_form(env, sermon_end="0:10:00"),
+        headers={"HX-Request": "true"},
+        follow_redirects=False,
+    )
+    assert invalid.status_code == 200
+    assert "Times must be in order" in invalid.text
+    assert "<html" not in invalid.text
+    # errors refresh nothing but the feedback: swapping in fresh revision state while
+    # the editor's fields still show the old revision would let a retry approve or
+    # overwrite content the reviewer never saw
+    assert 'id="publish-status"' not in invalid.text
+    assert "base_revision_id" not in invalid.text
+    with session_factory(env.engine)() as s:
+        assert len(SermonRepository(s).revisions(env.sermon_id)) == 1
+    assert env.queue.list() == []
+
+
+def test_htmx_approve_returns_updated_publish_status(env: Env) -> None:
+    _login(env)
+    token = _csrf(env.client, f"/sermons/{env.sermon_id}")
+    response = env.client.post(
+        f"/sermons/{env.sermon_id}/approve",
+        data={"csrf_token": token, "revision_id": str(env.revision_id), "note": ""},
+        headers={"HX-Request": "true"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 200
+    assert "<html" not in response.text
+    assert "seek-audio" not in response.text
+    assert "Approved revision 1." in response.text
+    assert 'id="publish-status"' in response.text
+    assert "Revision 1 is approved" in response.text
+    assert 'hx-get="/sermons/1/publish-status" hx-trigger="every 3s"' in response.text
+    with session_factory(env.engine)() as s:
+        approval = SermonRepository(s).current_approval(env.sermon_id)
+        assert approval is not None
+    assert _jobs(env, "publish") == [
+        {"sermon_id": env.sermon_id, "revision_id": env.revision_id, "approver": "rev"}
+    ]
+
+
+def test_htmx_publish_enqueues_and_polls(env: Env) -> None:
+    _login(env)
+    _approve(env)
+    token = _csrf(env.client, f"/sermons/{env.sermon_id}")
+    response = env.client.post(
+        f"/sermons/{env.sermon_id}/publish",
+        data={"csrf_token": token},
+        headers={"HX-Request": "true"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 200
+    assert "<html" not in response.text
+    assert "Publish queued." in response.text
+    assert 'hx-get="/sermons/1/publish-status" hx-trigger="every 3s"' in response.text
+    assert _jobs(env, "publish") == [
+        {"sermon_id": env.sermon_id, "revision_id": env.revision_id, "approver": "rev"}
+    ]
+
+
+def test_htmx_publish_without_approval_is_refused_inline(env: Env) -> None:
+    _login(env)
+    token = _csrf(env.client, f"/sermons/{env.sermon_id}")
+    response = env.client.post(
+        f"/sermons/{env.sermon_id}/publish",
+        data={"csrf_token": token},
+        headers={"HX-Request": "true"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 200
+    assert "Approve the current revision before publishing." in response.text
+    assert 'id="publish-status"' not in response.text
+    assert env.queue.list() == []
+
+
+def test_htmx_stale_approve_does_not_refresh_the_revision_target(env: Env) -> None:
+    _login(env)
+    env.client.post(f"/sermons/{env.sermon_id}/revisions", data=_form(env, title="Newer"))
+    token = _csrf(env.client, f"/sermons/{env.sermon_id}")
+    response = env.client.post(
+        f"/sermons/{env.sermon_id}/approve",
+        data={"csrf_token": token, "revision_id": str(env.revision_id)},
+        headers={"HX-Request": "true"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 200
+    assert "A newer revision exists" in response.text
+    assert 'id="publish-status"' not in response.text
+    assert 'name="revision_id"' not in response.text
+    assert env.queue.list() == []
+
+
+def test_non_htmx_posts_still_redirect(env: Env) -> None:
+    _login(env)
+    save = env.client.post(
+        f"/sermons/{env.sermon_id}/revisions",
+        data=_form(env, title="All Saints"),
+        follow_redirects=False,
+    )
+    assert save.status_code == 303
+
+    invalid = env.client.post(
+        f"/sermons/{env.sermon_id}/revisions",
+        data=_form(env, sermon_end="0:10:00"),
+        follow_redirects=False,
+    )
+    assert invalid.status_code == 400
+
+    with session_factory(env.engine).begin() as s:
+        revision = SermonRepository(s).current_revision(env.sermon_id)
+        assert revision is not None
+        revision_id = revision.id
+    token = _csrf(env.client, f"/sermons/{env.sermon_id}")
+    approve = env.client.post(
+        f"/sermons/{env.sermon_id}/approve",
+        data={"csrf_token": token, "revision_id": str(revision_id)},
+        follow_redirects=False,
+    )
+    assert approve.status_code == 303
+    publish = env.client.post(
+        f"/sermons/{env.sermon_id}/publish",
+        data={"csrf_token": token},
+        follow_redirects=False,
+    )
+    assert publish.status_code == 303

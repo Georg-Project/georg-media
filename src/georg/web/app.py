@@ -182,6 +182,10 @@ def _flash(request: Request, message: str, level: str = "info") -> None:
     request.session.setdefault(SESSION_FLASH, []).append([level, message])
 
 
+def _htmx(request: Request) -> bool:
+    return request.headers.get("hx-request") == "true"
+
+
 def _redirect(path: str) -> RedirectResponse:
     return RedirectResponse(path, status_code=303)
 
@@ -1451,6 +1455,7 @@ def create_app(
             "format_file_modified": format_file_modified,
             "current_source_part_refs": ServiceRepository.included_part_refs(service),
             "errors": [],
+            "feedback": [],
             "polled": False,
             "title_repeats_occasion": title_repeats_occasion,
         }
@@ -1479,6 +1484,34 @@ def create_app(
         context = {**review_context(session, sermon_id), "polled": True}
         return render(request, "_reprocess_status.html", context, user=user)
 
+    def review_update(
+        request: Request,
+        sermon_id: int,
+        user: CurrentUser,
+        feedback: list[list[str]],
+        *,
+        saved: bool = False,
+        refresh: bool = False,
+    ) -> HTMLResponse:
+        """The HTMX in-place answer to a save/approve/publish POST: the feedback region
+        as the swap target, with out-of-band refreshes of everything the action changed.
+        Errors and no-ops refresh nothing beyond the feedback: swapping in fresh revision
+        state while the editor's fields still show the old revision would let a retry
+        approve or overwrite content the reviewer never saw."""
+        if not refresh:
+            return render(
+                request,
+                "_review_feedback.html",
+                {"feedback": feedback, "feedback_saved": saved},
+                user=user,
+            )
+        with readers() as session:
+            context = review_context(session, sermon_id)
+            context["website_updates"] = website_updates(session, sermon_id)
+        context["feedback"] = feedback
+        context["feedback_saved"] = saved
+        return render(request, "_review_update.html", context, user=user)
+
     @app.post("/sermons/{sermon_id}/revisions", response_class=HTMLResponse)
     async def save(request: Request, sermon_id: int, user: Editor) -> Response:
         form = {k: v for k, v in (await request.form()).items() if isinstance(v, str)}
@@ -1487,6 +1520,7 @@ def create_app(
     def _save(
         request: Request, sermon_id: int, user: CurrentUser, form: dict[str, str]
     ) -> Response:
+        htmx = _htmx(request)
         with sessions.begin() as session:
             sermons = SermonRepository(session)
             current = sermons.current_revision(sermon_id)
@@ -1513,6 +1547,8 @@ def create_app(
                 revision = _add_user_revision(sermons, sermon_id, current, edit, user)
                 number, revision_id = revision.number, revision.id
         if errors:
+            if htmx:
+                return review_update(request, sermon_id, user, [["error", e] for e in errors])
             with readers() as session:
                 context = review_context(session, sermon_id)
             context["values"] = {**context["values"], **form}
@@ -1522,6 +1558,8 @@ def create_app(
             context["errors"] = errors
             return render(request, "review.html", context, user=user, status_code=400)
         if not edit.changed:
+            if htmx:
+                return review_update(request, sermon_id, user, [["info", "No changes to save."]])
             _flash(request, "No changes to save.")
             return _redirect(f"/sermons/{sermon_id}")
         readings_changed = VIDEO_READINGS_ORIGIN in edit.changed
@@ -1531,9 +1569,14 @@ def create_app(
                 rendering = "audio and video" if readings_changed else "audio"
             else:
                 rendering = "video"
-            _flash(request, f"Saved revision {number}. The {rendering} is being re-rendered.")
+            message = f"Saved revision {number}. The {rendering} is being re-rendered."
         else:
-            _flash(request, f"Saved revision {number}.")
+            message = f"Saved revision {number}."
+        if htmx:
+            return review_update(
+                request, sermon_id, user, [["info", message]], saved=True, refresh=True
+            )
+        _flash(request, message)
         return _redirect(f"/sermons/{sermon_id}")
 
     @app.post("/sermons/{sermon_id}/revisions/{revision_id}/restore")
@@ -1568,10 +1611,13 @@ def create_app(
         revision_id: Annotated[int, Form()],
         note: Annotated[str, Form()] = "",
     ) -> Response:
+        htmx = _htmx(request)
         try:
             with sessions.begin() as session:
                 blocked = paused_notice(session)
                 if blocked is not None:
+                    if htmx:
+                        return review_update(request, sermon_id, user, [["error", blocked]])
                     _flash(request, blocked, "error")
                     return _redirect(f"/sermons/{sermon_id}#publish-status")
                 sermons = SermonRepository(session)
@@ -1596,11 +1642,17 @@ def create_app(
                     session, sermon_id, approver=user.actor_name, revision_id=revision_id
                 )
         except NotCurrentRevisionError:
-            _flash(request, "A newer revision exists; review it before approving.", "error")
+            message = "A newer revision exists; review it before approving."
+            if htmx:
+                return review_update(request, sermon_id, user, [["error", message]])
+            _flash(request, message, "error")
             return _redirect(f"/sermons/{sermon_id}#publish-status")
         if payload:
             queue.enqueue(PUBLISH, payload)
-        _flash(request, f"Approved revision {number}.")
+        message = f"Approved revision {number}."
+        if htmx:
+            return review_update(request, sermon_id, user, [["info", message]], refresh=True)
+        _flash(request, message)
         return _redirect(f"/sermons/{sermon_id}#publish-status")
 
     @app.post("/sermons/{sermon_id}/reprocess")
@@ -1679,15 +1731,21 @@ def create_app(
     ) -> Response:
         """Publish again, or (with `website`) update a website that already holds the
         sermon, skipping or overwriting `fields` edited there if the reviewer decided so."""
+        htmx = _htmx(request)
+
+        def refused(message: str) -> Response:
+            if htmx:
+                return review_update(request, sermon_id, user, [["error", message]])
+            _flash(request, message, "error")
+            return _redirect(f"/sermons/{sermon_id}#publish-status")
+
         payload: dict[str, Any] | None
         if (blocked := paused_notice(session)) is not None:
-            _flash(request, blocked, "error")
-            return _redirect(f"/sermons/{sermon_id}#publish-status")
+            return refused(blocked)
         sermons = SermonRepository(session)
         current = sermons.current_revision(sermon_id)
         if current is None or not sermons.is_approved(sermon_id):
-            _flash(request, "Approve the current revision before publishing.", "error")
-            return _redirect(f"/sermons/{sermon_id}#publish-status")
+            return refused("Approve the current revision before publishing.")
         if not website:
             payload = publish_payload(
                 session, sermon_id, approver=user.actor_name, revision_id=current.id
@@ -1695,8 +1753,7 @@ def create_app(
         elif website not in {o.name for o in config.outputs if o.type == "wordpress"}:
             raise NotFoundError(f"no website output {website!r}")
         elif decision == "overwrite" and confirm != "yes":
-            _flash(request, "Confirm that the website's edits may be overwritten.", "error")
-            return _redirect(f"/sermons/{sermon_id}#publish-status")
+            return refused("Confirm that the website's edits may be overwritten.")
         else:
             payload = {
                 "sermon_id": sermon_id,
@@ -1708,6 +1765,10 @@ def create_app(
                 payload[decision] = sorted(set(fields))
         if payload:
             queue.enqueue(PUBLISH, payload)
+        if htmx:
+            return review_update(
+                request, sermon_id, user, [["info", "Publish queued."]], refresh=True
+            )
         return _redirect(f"/sermons/{sermon_id}#publish-status")
 
     # --- artifacts --------------------------------------------------------------------

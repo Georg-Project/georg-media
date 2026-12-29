@@ -4,7 +4,7 @@
 <h1>{{ values.title or service.title or service.source_ref }}</h1>
 <p class="meta">
   Service {{ service.service_date or "date unknown" }} · <span class="badge">{{ status }}</span> ·
-  revision {{ revision.number }} by {{ author_name(revision.author) }}
+  <span id="revision-meta">revision {{ revision.number }} by {{ author_name(revision.author) }}</span>
 </p>
 {% if service_sermons|length > 1 %}
 <nav class="meta" aria-label="Sermons in this service">
@@ -139,9 +139,10 @@
 </section>
 {% endif %}
 
-<form method="post" action="/sermons/{{ sermon.id }}/revisions" class="stack" id="review-form">
+<form method="post" action="/sermons/{{ sermon.id }}/revisions" class="stack" id="review-form"
+  hx-post="/sermons/{{ sermon.id }}/revisions" hx-target="#review-feedback" hx-swap="outerHTML show:none">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-  <input type="hidden" name="base_revision_id" value="{{ revision.id }}">
+  <input type="hidden" id="base-revision-id" name="base_revision_id" value="{{ revision.id }}">
   <fieldset>
     <legend>Boundaries (H:MM:SS on the recording)</legend>
     <div class="boundaries">
@@ -247,6 +248,7 @@
   <p class="flash warning" id="unsaved-note" role="status" hidden>
     You have unsaved changes. Save or revert your changes first, then approve and publish.
   </p>
+  {% include "_review_feedback.html" %}
   {% include "_publish_status.html" %}
   {% include "_website_update.html" %}
 </section>
@@ -278,34 +280,6 @@
 
 <section aria-labelledby="history-h">
   <h2 id="history-h">Revision history</h2>
-  <div class="scroll">
-  <table>
-    <thead><tr><th scope="col">#</th><th scope="col">Author</th><th scope="col">Saved</th><th scope="col">Boundaries</th><th scope="col">Edited fields</th><th scope="col"></th></tr></thead>
-    <tbody>
-    {% for r in revisions %}
-      <tr>
-        <td>{{ r.number }}{% if r.id == revision.id %} (current){% endif %}{% if r.id in approved_ids %} ✓ approved{% endif %}</td>
-        <td>{{ author_name(r.author) }}</td>
-        <td>{{ r.created_at.strftime("%Y-%m-%d %H:%M") }} UTC</td>
-        <td class="nowrap">{{ r.service_start_ms|hms }} · {{ r.sermon_start_ms|hms }} · {{ r.sermon_end_ms|hms }} · {{ r.service_end_ms|hms }}</td>
-        <td>{{ r.field_origins | dictsort | selectattr(1, "equalto", "user") | map(attribute=0) | join(", ") }}</td>
-        <td>
-          {% if r.id != revision.id and user.can_edit %}
-            {% if r.source_part_refs == current_source_part_refs %}
-            <form method="post" action="/sermons/{{ sermon.id }}/revisions/{{ r.id }}/restore">
-              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-              <button type="submit" class="small">Restore</button>
-            </form>
-            {% else %}
-            <button type="button" class="small" disabled>Restore</button>
-            <div class="hint">Made from different recording parts. Include the same parts and reprocess, or restore a newer revision.</div>
-            {% endif %}
-          {% endif %}
-        </td>
-      </tr>
-    {% endfor %}
-    </tbody>
-  </table>
-  </div>
+  {% include "_revision_history.html" %}
 </section>
 {% endblock %}

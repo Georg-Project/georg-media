@@ -1,4 +1,4 @@
-<div id="render-status">
+<div id="render-status"{% if oob %} hx-swap-oob="true"{% endif %}>
 {% if rendering %}
   <p class="flash info" role="status" hx-get="/sermons/{{ sermon.id }}/render-status" hx-trigger="every 5s" hx-target="#render-status" hx-swap="outerHTML">
     The audio is being re-rendered for the new boundaries. This message updates when it is done.

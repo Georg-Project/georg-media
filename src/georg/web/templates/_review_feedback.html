@@ -1,0 +1,4 @@
+<div id="review-feedback" aria-live="polite"{% if feedback_saved %} data-revision-saved{% endif %}>
+  {% for level, message in feedback %}<p class="flash {{ level }}" role="{{ 'alert' if level == 'error' else 'status' }}">{{ message }}</p>
+  {% endfor %}
+</div>
