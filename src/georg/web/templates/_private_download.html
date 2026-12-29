@@ -23,22 +23,34 @@
       {% if share.created_by %}· created by {{ share.created_by }}{% endif %}
     </p>
     <div class="pair">
+      {% if private_share_available %}
       <form method="post" action="/sermons/{{ sermon.id }}/private-download"
         hx-post="/sermons/{{ sermon.id }}/private-download"
-        hx-target="#private-service-download" hx-swap="outerHTML">
+        hx-target="#private-service-download" hx-swap="outerHTML"
+        hx-confirm="Create a replacement private download link?">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="profile" value="{{ share.profile or 'compact' }}">
-        <button type="submit" class="small" hx-confirm="Create a replacement private download link?">Replace link</button>
+        <button type="submit" class="small">Replace link</button>
       </form>
+      {% endif %}
       <form method="post" action="/sermons/{{ sermon.id }}/private-download/revoke"
         hx-post="/sermons/{{ sermon.id }}/private-download/revoke"
-        hx-target="#private-service-download" hx-swap="outerHTML">
+        hx-target="#private-service-download" hx-swap="outerHTML"
+        hx-confirm="Revoke this private download link?">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <button type="submit" class="small" hx-confirm="Revoke this private download link?">Revoke link</button>
+        <button type="submit" class="small">Revoke link</button>
       </form>
     </div>
+    {% if not private_share_available %}
+      {% if service.purged_at %}
+      <p class="hint">The original recording files were removed by retention cleanup, so this link cannot be replaced. You can still copy or revoke it.</p>
+      {% else %}
+      <p class="hint">Replacement is unavailable until an enabled static archive output and video recording parts are available.</p>
+      {% endif %}
+    {% endif %}
   {% elif share and share.status == "failed" %}
     <p class="flash error" role="alert">The private download link could not be created: {{ share.error or "unknown error" }}</p>
+    {% if private_share_available %}
     <form method="post" action="/sermons/{{ sermon.id }}/private-download"
       hx-post="/sermons/{{ sermon.id }}/private-download"
       hx-target="#private-service-download" hx-swap="outerHTML" class="stack narrow">
@@ -46,10 +58,14 @@
       <input type="hidden" name="profile" value="{{ share.profile or 'compact' }}">
       <button type="submit" class="small">Try again</button>
     </form>
+    {% else %}
+    <p class="hint">Retry is unavailable because the original recording or archive output is not currently available.</p>
+    {% endif %}
   {% elif busy %}
     <p class="hint" role="status">Creating the private download link. This can take several minutes for a long service.</p>
   {% elif share and share.status == "pending" %}
     <p class="flash error" role="alert">Creating the private download link was interrupted before it finished.</p>
+    {% if private_share_available %}
     <form method="post" action="/sermons/{{ sermon.id }}/private-download"
       hx-post="/sermons/{{ sermon.id }}/private-download"
       hx-target="#private-service-download" hx-swap="outerHTML" class="stack narrow">
@@ -57,6 +73,9 @@
       <input type="hidden" name="profile" value="{{ share.profile or 'compact' }}">
       <button type="submit" class="small">Try again</button>
     </form>
+    {% else %}
+    <p class="hint">Retry is unavailable because the original recording or archive output is not currently available.</p>
+    {% endif %}
   {% else %}
     <p class="hint">
       Creates an unguessable, unlisted full-service video link for private sharing —
@@ -80,9 +99,10 @@
     <p class="hint">The previous private link may still be active.</p>
     <form method="post" action="/sermons/{{ sermon.id }}/private-download/revoke"
       hx-post="/sermons/{{ sermon.id }}/private-download/revoke"
-      hx-target="#private-service-download" hx-swap="outerHTML">
+      hx-target="#private-service-download" hx-swap="outerHTML"
+      hx-confirm="Revoke the previous private download link?">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <button type="submit" class="small" hx-confirm="Revoke the previous private download link?">Revoke previous link</button>
+      <button type="submit" class="small">Revoke previous link</button>
     </form>
   {% endif %}
 </details>

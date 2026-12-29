@@ -135,6 +135,11 @@ routine convergence never delete `share/` objects. Creating a replacement link d
 the previous object after the new upload, and **Revoke link** deletes the object and
 clears the review-page state immediately.
 
+The control appears only for recordings whose included parts may contain video; an
+audio-only service has no service MP4 to share. If retention cleanup later removes the
+original recording, an existing link can still be copied or revoked but cannot be
+replaced.
+
 Use these links only for private circumstances such as funerals, baptisms, shut-ins,
 or special services. Send the URL directly to the intended people rather than posting
 it anywhere public.
