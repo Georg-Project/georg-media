@@ -478,3 +478,147 @@ def test_chapters_frame_aligned(tmp_path: Path) -> None:
             or abs(chapter.start_ms * 15 / 1000 - round(chapter.start_ms * 15 / 1000)) < 0.01
         )
     assert result.chapters[0].start_ms == 0
+
+
+# --- service-span trim tests (ADR 0011 section 2) ---------------------------
+
+from georg.media.video import trim_service_video  # noqa: E402
+
+
+def make_tone_video(
+    path: Path,
+    seconds: float,
+    *,
+    tone_start: float = 0.0,
+    size: str = "320x180",
+    rate: int = 30,
+    gop: int = 60,
+    extra: list[str] | None = None,
+) -> Path:
+    """Video whose audio is silent before `tone_start` and a 440 Hz tone after."""
+    subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-y",
+         "-f", "lavfi", "-i", f"testsrc2=duration={seconds}:size={size}:rate={rate}",
+         "-f", "lavfi", "-i",
+         f"aevalsrc=if(gt(t\\,{tone_start})\\,sin(440*2*PI*t)\\,0):s=44100:d={seconds}",
+         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", str(gop),
+         "-c:a", "aac", *(extra or []), str(path)],
+        check=True,
+    )  # fmt: skip
+    return path
+
+
+def voiced_ms(path: Path) -> int:
+    """Milliseconds of non-silent audio in `path`, measured on decoded PCM."""
+    raw = subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-i", str(path),
+         "-vn", "-f", "s16le", "-acodec", "pcm_s16le", "-ac", "1", "-ar", "8000", "-"],
+        capture_output=True, check=True,
+    ).stdout  # fmt: skip
+    import struct
+
+    samples = struct.unpack(f"<{len(raw) // 2}h", raw)
+    window = 80  # 10 ms at 8 kHz
+    voiced = 0
+    for i in range(0, len(samples) - window, window):
+        if max(abs(s) for s in samples[i : i + window]) > 500:
+            voiced += 1
+    return voiced * 10
+
+
+def test_trim_lossless_fast_path(tmp_path: Path) -> None:
+    src = make_tone_video(tmp_path / "src.mp4", 6, tone_start=3.0)
+    out = tmp_path / "out.mp4"
+    result = trim_service_video([src], 3000, 5000, out, profile="compact")
+    assert result.used_stream_copy is True
+    assert result.profile == "compact"
+    data = ffprobe_streams(out)
+    video = next(s for s in data["streams"] if s["codec_type"] == "video")
+    assert video["codec_name"] == "h264"
+    raw = out.read_bytes()
+    assert 0 < raw.find(b"moov") < raw.find(b"mdat"), "faststart: moov must precede mdat"
+    # keyframe snap-back may extend the head but never clip the requested span
+    assert result.duration_ms >= 2000 - 100
+    # the tone runs the full span: clipping at service_start would shorten it
+    assert voiced_ms(out) >= 1800
+
+
+def test_trim_reencode_oversized_resolution(tmp_path: Path) -> None:
+    src = make_tone_video(tmp_path / "big.mp4", 6, tone_start=1.0, size="1920x1080")
+    out = tmp_path / "out.mp4"
+    result = trim_service_video([src], 1000, 4000, out, profile="compact")
+    assert result.used_stream_copy is False
+    assert_valid_mp4(out, width=1280, height=720, fps=30)
+    assert abs(result.duration_ms - 3000) < 300
+
+
+def test_trim_reencode_high_bitrate(tmp_path: Path) -> None:
+    src = tmp_path / "hot.mp4"
+    subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-y",
+         "-f", "lavfi", "-i", "testsrc2=duration=4:size=320x180:rate=30",
+         "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=4",
+         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-b:v", "8000k", "-minrate", "8000k",
+         "-maxrate", "8000k", "-bufsize", "4000k",
+         "-c:a", "aac", str(src)],
+        check=True,
+    )  # fmt: skip
+    out = tmp_path / "out.mp4"
+    result = trim_service_video([src], 1000, 3000, out, profile="compact")
+    assert result.used_stream_copy is False
+    assert_valid_mp4(out, width=1280, height=720, fps=30)
+
+
+def test_trim_multipart_span_reencodes_and_concatenates(tmp_path: Path) -> None:
+    part1 = make_tone_video(tmp_path / "p1.mp4", 4, tone_start=0.0)
+    part2 = make_tone_video(tmp_path / "p2.mp4", 4, tone_start=0.0)
+    out = tmp_path / "out.mp4"
+    result = trim_service_video([part1, part2], 3000, 6000, out, profile="compact")
+    assert result.used_stream_copy is False
+    assert abs(result.duration_ms - 3000) < 400
+    data = ffprobe_streams(out)
+    video = next(s for s in data["streams"] if s["codec_type"] == "video")
+    assert video["width"] == 1280 and video["height"] == 720
+    # tone is continuous across the splice at the part boundary
+    assert voiced_ms(out) >= 2600
+
+
+def test_trim_multipart_within_one_part_uses_copy(tmp_path: Path) -> None:
+    part1 = make_tone_video(tmp_path / "p1.mp4", 4)
+    part2 = make_tone_video(tmp_path / "p2.mp4", 4)
+    out = tmp_path / "out.mp4"
+    result = trim_service_video([part1, part2], 500, 2000, out, profile="compact")
+    assert result.used_stream_copy is True
+    assert result.duration_ms >= 1500 - 100
+
+
+def test_trim_rejects_inverted_bounds(tmp_path: Path) -> None:
+    src = make_tone_video(tmp_path / "src.mp4", 4)
+    with pytest.raises(ValueError, match="greater than"):
+        trim_service_video([src], 3000, 3000, tmp_path / "out.mp4")
+    with pytest.raises(ValueError, match="greater than"):
+        trim_service_video([src], 3000, 1000, tmp_path / "out.mp4")
+
+
+def test_trim_rejects_out_of_range(tmp_path: Path) -> None:
+    src = make_tone_video(tmp_path / "src.mp4", 4)
+    with pytest.raises(ValueError, match="exceeds source duration"):
+        trim_service_video([src], 1000, 9000, tmp_path / "out.mp4")
+
+
+def test_trim_rejects_audio_only_input(tmp_path: Path) -> None:
+    src = tmp_path / "audio.m4a"
+    subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-y",
+         "-f", "lavfi", "-i", "sine=frequency=440:duration=3",
+         "-c:a", "aac", str(src)],
+        check=True,
+    )  # fmt: skip
+    with pytest.raises(ValueError, match="no video stream"):
+        trim_service_video([src], 500, 2000, tmp_path / "out.mp4")
+
+
+def test_trim_rejects_unknown_profile(tmp_path: Path) -> None:
+    src = make_tone_video(tmp_path / "src.mp4", 4)
+    with pytest.raises(ValueError, match="unknown service archive profile"):
+        trim_service_video([src], 500, 2000, tmp_path / "out.mp4", profile="ultra")
