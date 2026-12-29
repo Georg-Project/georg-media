@@ -63,6 +63,14 @@
       update();
     });
     document.body.addEventListener("htmx:afterSwap", function () {
+      // A saved revision makes the submitted values the new baseline: adopt them as
+      // each field's defaultValue so the form reads clean without a reload.
+      var saved = document.querySelector("#review-feedback[data-revision-saved]");
+      if (saved) {
+        saved.removeAttribute("data-revision-saved");
+        editableFields(form).forEach(function (el) { el.defaultValue = el.value; });
+        form.querySelectorAll("[data-reading-row]").forEach(function (row) { row.hidden = false; });
+      }
       update();
       var finished = document.querySelector("[data-reprocess-finished]");
       if (!finished) return;

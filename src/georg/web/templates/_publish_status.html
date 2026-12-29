@@ -1,9 +1,10 @@
-<div id="publish-status" aria-live="polite"
+<div id="publish-status" aria-live="polite"{% if oob %} hx-swap-oob="true"{% endif %}
   {% if publishing %}hx-get="/sermons/{{ sermon.id }}/publish-status" hx-trigger="every 3s" hx-swap="outerHTML"{% endif %}>
   {% if approval %}
   <p>Revision {{ revision.number }} is approved{% if approval.note %} ({{ approval.note }}){% endif %}.</p>
   {% if user and user.can_edit and not purged %}
-  <form method="post" action="/sermons/{{ sermon.id }}/publish">
+  <form method="post" action="/sermons/{{ sermon.id }}/publish"
+    hx-post="/sermons/{{ sermon.id }}/publish" hx-target="#review-feedback" hx-swap="outerHTML show:none">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <button type="submit" data-needs-saved {% if publishing %}disabled data-busy{% endif %}>{{ "Publishing…" if publishing else "Publish again" }}</button>
   </form>
@@ -15,7 +16,8 @@
   {%- else %}Approving will also update on the website{% if website_updates|length > 1 %} ({{ w.name }}){% endif %}: {% for f, label in w.fields %}{{ label|capitalize }}{{ ", " if not loop.last }}{% endfor %}.
   {%- if w.conflict %} Not sent while edited there: {% for f, label in w.conflict %}{{ label|capitalize }}{{ ", " if not loop.last }}{% endfor %}.{% endif %}{% endif %}</p>
   {% endfor %}
-  <form method="post" action="/sermons/{{ sermon.id }}/approve" class="stack narrow">
+  <form method="post" action="/sermons/{{ sermon.id }}/approve" class="stack narrow"
+    hx-post="/sermons/{{ sermon.id }}/approve" hx-target="#review-feedback" hx-swap="outerHTML show:none">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="revision_id" value="{{ revision.id }}">
     <label>Note (optional) <input name="note"></label>

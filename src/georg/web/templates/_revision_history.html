@@ -1,0 +1,31 @@
+<div id="revision-history"{% if oob %} hx-swap-oob="true"{% endif %}>
+  <div class="scroll">
+  <table>
+    <thead><tr><th scope="col">#</th><th scope="col">Author</th><th scope="col">Saved</th><th scope="col">Boundaries</th><th scope="col">Edited fields</th><th scope="col"></th></tr></thead>
+    <tbody>
+    {% for r in revisions %}
+      <tr>
+        <td>{{ r.number }}{% if r.id == revision.id %} (current){% endif %}{% if r.id in approved_ids %} ✓ approved{% endif %}</td>
+        <td>{{ author_name(r.author) }}</td>
+        <td>{{ r.created_at.strftime("%Y-%m-%d %H:%M") }} UTC</td>
+        <td class="nowrap">{{ r.service_start_ms|hms }} · {{ r.sermon_start_ms|hms }} · {{ r.sermon_end_ms|hms }} · {{ r.service_end_ms|hms }}</td>
+        <td>{{ r.field_origins | dictsort | selectattr(1, "equalto", "user") | map(attribute=0) | join(", ") }}</td>
+        <td>
+          {% if r.id != revision.id and user.can_edit %}
+            {% if r.source_part_refs == current_source_part_refs %}
+            <form method="post" action="/sermons/{{ sermon.id }}/revisions/{{ r.id }}/restore">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit" class="small">Restore</button>
+            </form>
+            {% else %}
+            <button type="button" class="small" disabled>Restore</button>
+            <div class="hint">Made from different recording parts. Include the same parts and reprocess, or restore a newer revision.</div>
+            {% endif %}
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</div>

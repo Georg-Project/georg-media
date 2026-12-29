@@ -1,0 +1,8 @@
+{% set oob = True %}
+{% include "_review_feedback.html" %}
+{% include "_render_status.html" %}
+{% include "_publish_status.html" %}
+{% include "_website_update.html" %}
+{% include "_revision_history.html" %}
+<span id="revision-meta" hx-swap-oob="true">revision {{ revision.number }} by {{ author_name(revision.author) }}</span>
+<input type="hidden" id="base-revision-id" name="base_revision_id" value="{{ revision.id }}" hx-swap-oob="true">
