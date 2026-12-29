@@ -359,7 +359,8 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
         ' data-georg-source="archive"';
     }
     var play = doc.audio_url ?
-      '<button type="button" class="play-button" data-audio-src="' + escapeHtml(doc.audio_url) + '"' +
+      '<button type="button" class="play-button" data-audio-src="' +
+      escapeHtml(doc.audio_url) + '"' +
       tracking + ' aria-label="Play ' + escapeHtml(title) + '">Play</button>' :
       '<span class="play-button-spacer" aria-hidden="true"></span>';
     var teaser = doc.teaser ? '<p class="teaser">' + escapeHtml(doc.teaser) + '</p>' : "";
