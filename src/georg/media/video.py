@@ -711,12 +711,6 @@ def render_video(
             name = part.name if isinstance(part, RemoteMedia) else str(part)
             if not info.has_video:
                 raise MissingSourceVideoError(f"{name}: no video stream in selected source range")
-            if info.has_audio and abs(info.audio_start_ms - info.video_start_ms) > round(
-                1000 / profile.fps
-            ):
-                raise ffmpeg.AudioTimelineDurationUnknownError(
-                    f"{name}: audio and video stream start times do not align"
-                )
 
     with range_proxy.serve_all(list(parts)) as remote_urls:
         renders: list[_SegmentRender] = []

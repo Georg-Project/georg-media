@@ -251,11 +251,10 @@ keeps its audio-only presentation. A multipart recording mixing video and audio-
 parts skips the video rendition when such a part is used in the selected video clips,
 rather than failing sermon processing or inventing placeholder video; audio-only parts
 outside those clips do not prevent video rendering. If a reliable decoded-audio
-timeline cannot be established for a multipart recording, or a selected part's audio
-and video stream start times differ by more than one output frame, the video rendition
-is also skipped rather than risking an inaccurate cut. In these cases the audio
-rendition and review revision are still produced. Video metadata already recorded in
-an archive state
+timeline cannot be established for a multipart recording, the video rendition is also
+skipped rather than risking an inaccurate cut. In these cases the audio rendition and
+review revision are still produced. Video
+metadata already recorded in an archive state
 is retained across rebuilds. A republish without a replacement video artifact clears the
 video reference so an audio-only replacement recording cannot inherit stale video, while
 disabling the option hides video links and players.

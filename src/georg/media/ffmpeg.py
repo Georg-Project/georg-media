@@ -56,8 +56,6 @@ class MediaInfo:
     has_video: bool
     sample_rate: int | None
     channels: int | None
-    audio_start_ms: int = 0
-    video_start_ms: int = 0
 
 
 def _run(
@@ -282,26 +280,13 @@ def probe_media(
     return probe(part)
 
 
-def _stream_start_ms(stream: object) -> int:
-    if not isinstance(stream, dict):
-        return 0
-    try:
-        return round(float(stream.get("start_time", 0)) * 1000)
-    except (TypeError, ValueError):
-        return 0
-
-
 def _probe_data(out: str, path: Path) -> MediaInfo:
     data = json.loads(out)
     streams = data.get("streams", [])
     audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
-    video = next(
-        (
-            s
-            for s in streams
-            if s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic")
-        ),
-        None,
+    has_video = any(
+        s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic")
+        for s in streams
     )
     duration = data.get("format", {}).get("duration")
     if duration is None:
@@ -309,11 +294,9 @@ def _probe_data(out: str, path: Path) -> MediaInfo:
     return MediaInfo(
         duration_ms=round(float(duration) * 1000),
         has_audio=audio is not None,
-        has_video=video is not None,
+        has_video=has_video,
         sample_rate=int(audio["sample_rate"]) if audio and "sample_rate" in audio else None,
         channels=int(audio["channels"]) if audio and "channels" in audio else None,
-        audio_start_ms=_stream_start_ms(audio),
-        video_start_ms=_stream_start_ms(video),
     )
 
 
