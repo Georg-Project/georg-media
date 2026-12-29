@@ -945,7 +945,16 @@ def _render_video_files(
             service_id,
         )
         return {}, {}
-    part_durations_ms = timeline_part_durations_ms(parts, part_info)
+    try:
+        part_durations_ms = timeline_part_durations_ms(parts, part_info)
+    except ffmpeg.AudioPacketDurationUnknownError as exc:
+        log.warning(
+            "service %d: cannot establish a reliable multipart video timeline; "
+            "skipping video renditions: %s",
+            service_id,
+            exc,
+        )
+        return {}, {}
     used_part_indexes: set[int] = set()
     for requirement in renderable:
         plan = plan_video_segments(

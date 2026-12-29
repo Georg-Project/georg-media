@@ -45,6 +45,10 @@ class MediaError(ModuleError):
     """ffmpeg or ffprobe failed, or produced output that does not check out."""
 
 
+class AudioPacketDurationUnknownError(MediaError):
+    """Packet metadata cannot establish a reliable decoded-audio timeline."""
+
+
 @dataclass(frozen=True)
 class MediaInfo:
     duration_ms: int
@@ -175,7 +179,7 @@ def _packet_probe_args(target: str) -> list[str]:
         "-select_streams",
         "a:0",
         "-show_entries",
-        "packet=duration_time:format=duration",
+        "packet=duration_time",
         "-print_format",
         "json",
         target,
@@ -184,25 +188,18 @@ def _packet_probe_args(target: str) -> list[str]:
 
 def _packet_audio_duration(out: str, name: object) -> int:
     data = json.loads(out)
-    packets = [packet for packet in data.get("packets", []) if isinstance(packet, dict)]
     total = sum(
         float(packet["duration_time"])
-        for packet in packets
-        if packet.get("duration_time") is not None
+        for packet in data.get("packets", [])
+        if isinstance(packet, dict) and packet.get("duration_time") is not None
     )
-    missing_packet_duration = any(packet.get("duration_time") is None for packet in packets)
-    if missing_packet_duration or total <= 0:
-        try:
-            total = float(data.get("format", {}).get("duration"))
-        except (TypeError, ValueError):
-            total = 0
     if total <= 0:
-        raise MediaError(f"{name}: audio packet duration unknown")
+        raise AudioPacketDurationUnknownError(f"{name}: audio packet duration unknown")
     return round(total * 1000)
 
 
 def packet_audio_duration_ms(path: Path) -> int:
-    """Return decoded-audio duration from packets, falling back to container duration."""
+    """Sum audio packet durations when container metadata is missing or unreliable."""
     return _packet_audio_duration(_run(_packet_probe_args(str(path))), path)
 
 
