@@ -60,6 +60,7 @@ from georg.media.video import (
     VideoEncodingProfile,
     VideoMode,
     VideoReadingSpan,
+    plan_video_segments,
     render_video,
 )
 from georg.pipeline.local import (
@@ -936,16 +937,32 @@ def _render_video_files(
             )
     if not renderable:
         return {}, {}
-    part_video = [_probe_input_part(part, cache).has_video for part in parts]
-    if not any(part_video):
+    part_info = [_probe_input_part(part, cache) for part in parts]
+    if not any(info.has_video for info in part_info):
         log.warning(
             "service %d: source recording has no video streams; skipping video renditions",
             service_id,
         )
         return {}, {}
-    if not all(part_video):
+    part_durations_ms = [info.duration_ms for info in part_info]
+    used_part_indexes: set[int] = set()
+    for requirement in renderable:
+        plan = plan_video_segments(
+            requirement.mode,
+            boundaries,
+            parts=parts,
+            part_durations_ms=part_durations_ms,
+            readings=requirement.readings,
+        )
+        used_part_indexes.update(
+            piece.part_index
+            for segment in plan.segments
+            for piece in segment.pieces
+            if piece.part_index is not None
+        )
+    if not all(part_info[index].has_video for index in used_part_indexes):
         log.warning(
-            "service %d: not every source recording part has a video stream; "
+            "service %d: a source recording part used in video has no video stream; "
             "skipping video renditions",
             service_id,
         )
