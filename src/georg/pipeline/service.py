@@ -638,8 +638,8 @@ class _VideoOutputOptions(BaseModel):
     intro_path: str = ""
     outro_path: str = ""
     video_bitrate_kbps: int = Field(default=3300, gt=0)
-    video_width: int = Field(default=1920, gt=0)
-    video_height: int = Field(default=1080, gt=0)
+    video_width: int = Field(default=1920, gt=0, multiple_of=2)
+    video_height: int = Field(default=1080, gt=0, multiple_of=2)
     draw_overlay_badges: bool = True
     transition_fade_ms: int = Field(default=500, ge=0)
 

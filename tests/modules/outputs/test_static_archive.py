@@ -335,6 +335,22 @@ def test_sermon_video_publish_latest_tracking_and_idempotent_upload(tmp_path: Pa
     assert store.puts.count(video_key) == 1
 
 
+def test_archive_video_dimensions_must_be_even() -> None:
+    from pydantic import ValidationError
+
+    base = {
+        "bucket": "archive",
+        "base_url": "https://sermons.example.org",
+        "church_name": "Example Church",
+        "archive_title": "Example Church Sermons",
+        "accent": "#354f8c",
+    }
+    with pytest.raises(ValidationError, match="multiple of 2"):
+        StaticArchiveOptions.model_validate({**base, "video_width": 1279})
+    with pytest.raises(ValidationError, match="multiple of 2"):
+        StaticArchiveOptions.model_validate({**base, "video_height": 721})
+
+
 def test_phone_renditions_can_combine_with_sermon_video() -> None:
     store = FakeS3()
     config = OutputConfig(

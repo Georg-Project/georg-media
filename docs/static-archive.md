@@ -222,8 +222,9 @@ When enabled for a recording with a video stream, Georg renders the archive's
 `720p30` (`1280×720` at 30 fps), H.264 at about `1000` kbps (`1.0 Mbps`), and `128k` AAC.
 The MP4 uses `-movflags +faststart`, so browsers and ordinary HTTP/CDN serving can
 begin playback before the whole file downloads. Advanced settings can choose
-`sermon_only` or `sermon_and_readings`, bounded width, height, bitrate, badge, fade,
-and optional managed intro/outro video assets. `full_service` video is intentionally
+`sermon_only` or `sermon_and_readings`, bounded even-numbered width and height (required
+by the 4:2:0 H.264 output), bitrate, badge, fade, and optional managed intro/outro video
+assets. `full_service` video is intentionally
 unavailable. The `archive_video` default is deliberately different from YouTube's
 `sermon_video` rendition, so both outputs can publish at once — for example YouTube
 1080p and archive 720p — without renditions colliding.

@@ -113,8 +113,8 @@ class StaticArchiveOptions(BaseModel):
         le=6000,
         description="Permanent archive video bitrate in kbps (DEC-005 v4 default: about 1.0 Mbps).",
     )
-    video_width: int = Field(default=1280, ge=320, le=1920)
-    video_height: int = Field(default=720, ge=240, le=1080)
+    video_width: int = Field(default=1280, ge=320, le=1920, multiple_of=2)
+    video_height: int = Field(default=720, ge=240, le=1080, multiple_of=2)
     intro_asset: str | None = Field(
         default=None,
         description="Optional managed intro video asset prepended to published archive video.",

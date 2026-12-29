@@ -13,7 +13,7 @@ from test_local_run import processors
 
 from georg.core.assets import store_asset
 from georg.core.config import GeorgConfig, OutputConfig
-from georg.core.errors import ModuleError
+from georg.core.errors import ConfigError, ModuleError
 from georg.core.types import BoundaryProposal, ExternalRef, SermonMetadata, ServiceBoundaries
 from georg.db.engine import session_factory
 from georg.db.repositories import ArtifactRepository, SermonRepository, ServiceRepository
@@ -655,3 +655,16 @@ def test_youtube_and_static_archive_video_outputs_coexist_without_collision(
     assert by_output["archive"].profile.video_bitrate_kbps == 300
     assert by_output["archive"].profile.audio_bitrate_kbps == 128
     assert by_output["archive"].cache_key != by_output["yt"].cache_key
+
+
+
+def test_odd_archive_video_dimensions_are_config_errors() -> None:
+    output = OutputConfig(
+        name="archive",
+        type="static_archive",
+        options=static_archive_output_options(
+            include_sermon_video=True, video_width=1279, video_height=720
+        ),
+    )
+    with pytest.raises(ConfigError, match="invalid video options"):
+        pipeline_service._parse_video_options(output, output.options)
