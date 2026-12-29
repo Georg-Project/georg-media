@@ -7,7 +7,7 @@ import json
 import logging
 import mimetypes
 import shutil
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -665,6 +665,18 @@ def _is_video_output(output: OutputConfig) -> bool:
     return output.type == "youtube" or "video_mode" in output.options
 
 
+def video_rendition_names(outputs: Iterable[OutputConfig]) -> set[str]:
+    """Rendition names produced by the configured video outputs."""
+    names: set[str] = set()
+    for output in outputs:
+        if not _is_video_output(output):
+            continue
+        rendition = output.options.get("video_rendition", "sermon_video")
+        if isinstance(rendition, str) and rendition:
+            names.add(rendition)
+    return names
+
+
 def _parse_video_options(
     output: OutputConfig, options: Mapping[str, object]
 ) -> _VideoOutputOptions | None:
@@ -1204,6 +1216,7 @@ class _Content:
     service_date: date | None
     transcript: str | None
     files: dict[str, ArtifactRef]
+    audio_rendition_names: frozenset[str]
     video_files: dict[str, ArtifactRef]
     video_output_renditions: dict[str, str]
     bulletin: ArtifactRef | None
@@ -1287,6 +1300,7 @@ def _content(
         service_date=metadata.service_date or service.service_date,
         transcript=revision.transcript_markdown,
         files=files,
+        audio_rendition_names=frozenset(spec.name for spec in config.renditions),
         video_files=video_files,
         video_output_renditions={
             requirement.output_name: requirement.rendition for requirement in requirements
@@ -1306,6 +1320,8 @@ def _files_for_target(content: _Content, target: OutputTarget) -> dict[str, Arti
                 files[name] = content.video_files[name]
         elif name in content.files:
             files[name] = content.files[name]
+        elif name in content.video_files and name not in content.audio_rendition_names:
+            files[name] = content.video_files[name]
     return files
 
 

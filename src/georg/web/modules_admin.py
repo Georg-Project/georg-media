@@ -23,7 +23,7 @@ from georg.db.repositories import AuditRepository, ModuleConfigRepository
 from georg.jobs.queue import JobQueue
 from georg.notify import redact
 from georg.pipeline.registry import build_input, build_output
-from georg.pipeline.service import REBUILD_OUTPUT
+from georg.pipeline.service import REBUILD_OUTPUT, video_rendition_names
 from georg.web.auth import CurrentUser
 from georg.web.module_forms import (
     ASSET_FIELDS,
@@ -211,18 +211,23 @@ def register_module_routes(
         renditions: tuple[str, ...],
         transcript: bool,
     ) -> str | None:
-        known_renditions = {r.name for r in config.renditions}
+        audio_renditions = {r.name for r in config.renditions}
         for r in renditions:
-            if not r or r not in known_renditions:
+            if not r or r not in audio_renditions:
                 return f"Unknown rendition {r!r}."
+        # Video rendition names are output-specific, so media-agnostic file drops
+        # select them by option rather than through the static MP3 rendition list.
+        option_renditions = set(audio_renditions)
+        if module_type in {"sftp", "google_drive_upload"}:
+            option_renditions |= video_rendition_names(config.outputs)
         if "rendition" in options:
             opt_r = options.get("rendition")
-            if not isinstance(opt_r, str) or not opt_r or opt_r not in known_renditions:
+            if not isinstance(opt_r, str) or not opt_r or opt_r not in option_renditions:
                 return f"Unknown rendition {opt_r!r}."
         for phone_field in ("phone_sermon_rendition", "phone_service_rendition"):
             phone_rendition = options.get(phone_field)
             if phone_rendition is not None and (
-                not isinstance(phone_rendition, str) or phone_rendition not in known_renditions
+                not isinstance(phone_rendition, str) or phone_rendition not in audio_renditions
             ):
                 return f"Unknown rendition {phone_rendition!r}."
         # Valid 32-byte base64url placeholder so key-length validators pass for stored/env refs.

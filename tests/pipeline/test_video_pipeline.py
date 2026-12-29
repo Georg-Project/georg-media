@@ -182,6 +182,22 @@ def mocked_youtube(config: OutputConfig, server: UploadServer) -> YouTubeOutput:
     return YouTubeOutput(config, http_client=client, sleep=lambda _: None)
 
 
+class FileDropTarget:
+    name = "archive"
+    wants_transcript = False
+
+    def __init__(self, rendition: str) -> None:
+        self.renditions = frozenset({rendition})
+        self.requests = []
+
+    def find_existing(self, publication_key: str) -> ExternalRef | None:
+        return None
+
+    def publish(self, request) -> ExternalRef:  # type: ignore[no-untyped-def]
+        self.requests.append(request)
+        return ExternalRef(target=self.name, external_id="done")
+
+
 def add_revision_with_metadata(engine, sermon_id: int, metadata) -> int:  # type: ignore[no-untyped-def]
     with session_factory(engine).begin() as session:
         repo = SermonRepository(session)
@@ -238,6 +254,8 @@ def test_video_audio_name_collision_publishes_each_media_type(tmp_path: Path, en
     assert pipeline_service._files_for_target(content, youtube)["sermon"].mime == MP4_MIME
     without_video = dataclasses.replace(content, video_files={})
     assert "sermon" not in pipeline_service._files_for_target(without_video, youtube)
+    without_audio = dataclasses.replace(content, files={})
+    assert "sermon" not in pipeline_service._files_for_target(without_audio, audio)
     assert publish_sermon(config, session_factory(engine), sermon_id, outputs=[audio, youtube]) == {
         "wordpress": "published",
         "yt": "published",
@@ -382,9 +400,12 @@ def test_sermon_only_video_rendition_previews_and_publishes_with_chapters(
 
     server = UploadServer()
     output = mocked_youtube(config.outputs[0], server)
-    assert publish_sermon(config, session_factory(engine), sermon_id, outputs=[output]) == {
-        "yt": "published"
-    }
+    archive = FileDropTarget("sermon_video")
+    assert publish_sermon(
+        config, session_factory(engine), sermon_id, outputs=[output, archive]
+    ) == {"yt": "published", "archive": "published"}
+    [archive_request] = archive.requests
+    assert archive_request.files["sermon_video"].mime == MP4_MIME
     [initiation] = server.initiations
     description = initiation["snippet"]["description"]
     assert "0:00 Sermon" in description
