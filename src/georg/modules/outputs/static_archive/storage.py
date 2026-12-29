@@ -8,6 +8,7 @@ production defaults; boto3 is already a runtime dependency of Georg for the S3 i
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
@@ -34,6 +35,18 @@ class ObjectStore(Protocol):
         cache_control: str,
     ) -> None:
         """Atomically write one object."""
+        ...
+
+    def put_file(
+        self,
+        key: str,
+        path: Path,
+        *,
+        content_type: str,
+        cache_control: str,
+        content_disposition: str | None = None,
+    ) -> None:
+        """Stream one local file into an object without loading it into memory."""
         ...
 
     def get(self, key: str) -> bytes | None:
@@ -120,6 +133,24 @@ class ScopedObjectStore:
         self._check_mutation(key, "put")
         self._store.put(key, data, content_type=content_type, cache_control=cache_control)
 
+    def put_file(
+        self,
+        key: str,
+        path: Path,
+        *,
+        content_type: str,
+        cache_control: str,
+        content_disposition: str | None = None,
+    ) -> None:
+        self._check_mutation(key, "put_file")
+        self._store.put_file(
+            key,
+            path,
+            content_type=content_type,
+            cache_control=cache_control,
+            content_disposition=content_disposition,
+        )
+
     def get(self, key: str) -> bytes | None:
         return self._store.get(key)
 
@@ -159,6 +190,35 @@ class Boto3ObjectStore:
             ContentType=content_type,
             CacheControl=cache_control,
             Metadata={"sha256": hashlib.sha256(data).hexdigest()},
+        )
+
+    def put_file(
+        self,
+        key: str,
+        path: Path,
+        *,
+        content_type: str,
+        cache_control: str,
+        content_disposition: str | None = None,
+    ) -> None:
+        import hashlib
+
+        digest = hashlib.sha256()
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        extra_args: dict[str, str | dict[str, str]] = {
+            "ContentType": content_type,
+            "CacheControl": cache_control,
+            "Metadata": {"sha256": digest.hexdigest()},
+        }
+        if content_disposition is not None:
+            extra_args["ContentDisposition"] = content_disposition
+        self._client.upload_file(
+            str(path),
+            self._bucket,
+            key,
+            ExtraArgs=extra_args,
         )
 
     def get(self, key: str) -> bytes | None:

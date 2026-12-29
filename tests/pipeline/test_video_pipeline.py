@@ -3,6 +3,7 @@ import dataclasses
 import json
 import re
 import subprocess
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +14,7 @@ from test_local_run import processors
 from georg.core.assets import store_asset
 from georg.core.config import GeorgConfig, OutputConfig
 from georg.core.errors import ModuleError
-from georg.core.types import BoundaryProposal, ExternalRef, ServiceBoundaries
+from georg.core.types import BoundaryProposal, ExternalRef, SermonMetadata, ServiceBoundaries
 from georg.db.engine import session_factory
 from georg.db.repositories import ArtifactRepository, SermonRepository, ServiceRepository
 from georg.jobs.queue import JobQueue
@@ -526,3 +527,131 @@ def test_readings_video_lifecycle_caching_and_actionable_publish_error(
     description = initiation["snippet"]["description"]
     assert re.search(r"(?m)^\d+:\d\d Romans 5:1-11$", description)
     assert re.search(r"(?m)^\d+:\d\d Sermon$", description)
+
+
+def static_archive_output_options(**extra: Any) -> dict[str, Any]:
+    return {
+        "bucket": "sermons-bucket",
+        "region": "us-east-2",
+        "base_url": "https://sermons.example.org",
+        "video_bitrate_kbps": 300,
+        "transition_fade_ms": 0,
+        **extra,
+    }
+
+
+def archive_video_artifacts(engine, service_id: int):  # type: ignore[no-untyped-def]
+    with session_factory(engine)() as session:
+        return [
+            artifact
+            for artifact in ArtifactRepository(session).for_service(service_id)
+            if artifact.meta.get("name") == "archive_video"
+        ]
+
+
+def static_archive_video_config(tmp_path: Path, **extra: Any) -> GeorgConfig:
+    base = video_config(tmp_path, output_options(video_mode="sermon_only"))
+    static_archive = OutputConfig(
+        name="archive",
+        type="static_archive",
+        options=static_archive_output_options(**extra),
+    )
+    return base.model_copy(update={"outputs": (static_archive,)})
+
+
+def test_static_archive_default_does_no_video_work(
+    tmp_path: Path,
+    engine,
+    monkeypatch: pytest.MonkeyPatch,  # type: ignore[no-untyped-def]
+) -> None:
+    config = static_archive_video_config(tmp_path)
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        raise AssertionError("static archive video renderer called while disabled")
+
+    monkeypatch.setattr(pipeline_service, "render_video", forbidden)
+    service_id, _sermon_id, revision_id = process_one(config, engine)
+    assert revision_id is not None
+    assert archive_video_artifacts(engine, service_id) == []
+
+
+def test_static_archive_video_renders_dec005_archive_profile(tmp_path: Path, engine) -> None:  # type: ignore[no-untyped-def]
+    config = static_archive_video_config(tmp_path, include_sermon_video=True)
+    service_id, sermon_id, revision_id = process_one(config, engine)
+    assert revision_id is not None
+    [video] = archive_video_artifacts(engine, service_id)
+    path = LocalStore.for_data_dir(config.data_dir).path(video.sha256)
+
+    probe = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-print_format",
+            "json",
+            "-show_entries",
+            "stream=codec_type,codec_name,width,height,avg_frame_rate",
+            str(path),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    streams = json.loads(probe)["streams"]
+    video_stream = next(stream for stream in streams if stream["codec_type"] == "video")
+    audio_stream = next(stream for stream in streams if stream["codec_type"] == "audio")
+    assert video_stream["codec_name"] == "h264"
+    assert (video_stream["width"], video_stream["height"]) == (1280, 720)
+    assert video_stream["avg_frame_rate"] == "30/1"
+    assert audio_stream["codec_name"] == "aac"
+    data = path.read_bytes()
+    assert data.find(b"moov") < data.find(b"mdat"), "archive MP4 must use faststart ordering"
+    assert video.meta["video_mode"] == "sermon_only"
+
+    target = FileDropTarget("archive_video")
+    assert publish_sermon(config, session_factory(engine), sermon_id, outputs=[target]) == {
+        "archive": "published"
+    }
+    assert target.requests[0].files["archive_video"].mime == MP4_MIME
+    assert target.requests[0].files["archive_video"].sha256 == video.sha256
+
+
+def test_static_archive_video_audio_only_source_skips_video_gracefully(
+    tmp_path: Path, engine
+) -> None:  # type: ignore[no-untyped-def]
+    config = static_archive_video_config(tmp_path, include_sermon_video=True)
+    source = tmp_path / "input" / "SPX 11.01.26" / "service.mp4"
+    source.unlink()
+    make_audio(source.with_suffix(".mp3"), 2)
+    service_id, _sermon_id, revision_id = process_one(config, engine)
+    assert revision_id is not None
+    assert archive_video_artifacts(engine, service_id) == []
+
+
+def test_youtube_and_static_archive_video_outputs_coexist_without_collision(
+    tmp_path: Path,
+) -> None:
+    base = video_config(tmp_path, output_options(video_mode="sermon_only"))
+    archive = OutputConfig(
+        name="archive",
+        type="static_archive",
+        options=static_archive_output_options(include_sermon_video=True, video_mode="sermon_only"),
+    )
+    config = base.model_copy(update={"outputs": (base.outputs[0], archive)})
+    requirements = pipeline_service._video_requirements(
+        config,
+        BOUNDS,
+        metadata=SermonMetadata(title="Sermon", service_date=date(2026, 11, 1)),
+        source_part_refs=[],
+    )
+    by_output = {requirement.output_name: requirement for requirement in requirements}
+    assert set(by_output) == {"yt", "archive"}
+    assert by_output["yt"].rendition == "sermon_video"
+    assert by_output["yt"].profile.width == 1920
+    assert by_output["yt"].profile.height == 1080
+    assert by_output["archive"].rendition == "archive_video"
+    assert (by_output["archive"].profile.width, by_output["archive"].profile.height) == (1280, 720)
+    assert by_output["archive"].profile.fps == 30
+    assert by_output["archive"].profile.video_bitrate_kbps == 300
+    assert by_output["archive"].profile.audio_bitrate_kbps == 128
+    assert by_output["archive"].cache_key != by_output["yt"].cache_key

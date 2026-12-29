@@ -2209,3 +2209,40 @@ def test_video_preview_shows_newest_render(env: Env, tmp_path: Path) -> None:
     assert match is not None
     response = env.client.get(f"/artifacts/{match.group(1)}")
     assert response.content == b"new render!"
+
+
+ARCHIVE_READINGS_DISABLED = {
+    "outputs": [
+        {
+            "name": "archive",
+            "type": "static_archive",
+            "options": {"video_mode": "sermon_and_readings"},
+        }
+    ]
+}
+ARCHIVE_READINGS_ENABLED = {
+    "outputs": [
+        {
+            "name": "archive",
+            "type": "static_archive",
+            "options": {
+                "include_sermon_video": True,
+                "video_mode": "sermon_and_readings",
+            },
+        }
+    ]
+}
+
+
+@pytest.mark.parametrize("env", [ARCHIVE_READINGS_DISABLED], indirect=True)
+def test_static_archive_video_disabled_hides_reading_spans(env: Env) -> None:
+    _login(env)
+    html = env.client.get(f"/sermons/{env.sermon_id}").text
+    assert "Scripture reading spans" not in html
+
+
+@pytest.mark.parametrize("env", [ARCHIVE_READINGS_ENABLED], indirect=True)
+def test_static_archive_video_enabled_shows_reading_spans(env: Env) -> None:
+    _login(env)
+    html = env.client.get(f"/sermons/{env.sermon_id}").text
+    assert "Scripture reading spans" in html

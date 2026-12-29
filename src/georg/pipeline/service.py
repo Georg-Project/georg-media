@@ -638,6 +638,8 @@ class _VideoOutputOptions(BaseModel):
     intro_path: str = ""
     outro_path: str = ""
     video_bitrate_kbps: int = Field(default=3300, gt=0)
+    video_width: int = Field(default=1920, gt=0)
+    video_height: int = Field(default=1080, gt=0)
     draw_overlay_badges: bool = True
     transition_fade_ms: int = Field(default=500, ge=0)
 
@@ -662,6 +664,8 @@ class _VideoRequirement:
 
 
 def _is_video_output(output: OutputConfig) -> bool:
+    if output.type == "static_archive":
+        return output.options.get("include_sermon_video") is True
     return output.type == "youtube" or "video_mode" in output.options
 
 
@@ -682,8 +686,16 @@ def _parse_video_options(
 ) -> _VideoOutputOptions | None:
     if not _is_video_output(output):
         return None
+    values = dict(options)
+    if output.type == "static_archive":
+        values.setdefault("video_mode", "sermon_only")
+        values.setdefault("video_rendition", "archive_video")
+        values.setdefault("video_bitrate_kbps", 1000)
+        values.setdefault("video_width", 1280)
+        values.setdefault("video_height", 720)
+        values.setdefault("transition_fade_ms", 1000)
     try:
-        return _VideoOutputOptions.model_validate(dict(options))
+        return _VideoOutputOptions.model_validate(values)
     except ValidationError as exc:
         raise ConfigError(f"output {output.name!r}: invalid video options: {exc}") from exc
 
@@ -759,7 +771,7 @@ def _video_requirements(
     requirements: list[_VideoRequirement] = []
     for output in config.outputs:
         raw = dict(output.options)
-        if output.type != "youtube" and "video_mode" not in raw:
+        if not _is_video_output(output):
             continue
         try:
             resolved = (
@@ -783,7 +795,11 @@ def _video_requirements(
         intro_asset = str(raw.get("intro_asset") or "") or None
         outro_asset = str(raw.get("outro_asset") or "") or None
         profile = VideoEncodingProfile(
+            width=options.video_width,
+            height=options.video_height,
+            fps=30,
             video_bitrate_kbps=options.video_bitrate_kbps,
+            audio_bitrate_kbps=128,
             draw_overlay_badges=options.draw_overlay_badges,
             transition_fade_ms=options.transition_fade_ms,
         )

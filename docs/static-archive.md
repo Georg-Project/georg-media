@@ -160,7 +160,7 @@ content-addressed as `assets/media/<sha256>.pcm`, and served as `application/oct
 The manifest then includes optional nullable `sermon_pcm_url` and `service_pcm_url` fields
 for tracks with PCM objects while retaining schema version 1; Lambda deployments and older consumers can ignore them.
 The output records separate fingerprints of its source-rendition selection, PCM generation,
-and bulletin-publication options in the core publication states it writes. When one differs, core publishing re-enters
+bulletin-publication options, and sermon-video options in the core publication states it writes. When one differs, core publishing re-enters
 the output's normal idempotent publish path instead of skipping solely because the same revision
 was previously published; unchanged options still skip normally. Archive rebuild may advance the
 PCM fingerprint only after actually reconciling archived media, so source-selection changes still
@@ -210,6 +210,45 @@ and republishes that carry no replacement artifact. Changing the option is part 
 the output's publication fingerprint: rebuilds can show or hide an already recorded
 bulletin, and publication re-entry after enabling the option can upload a catalogued
 artifact that was not previously published.
+
+## Permanent sermon video
+
+The advanced **Include sermon video** option is disabled by default. A disabled
+archive performs no video rendering, uploads no video object, renders no `<video>`
+element, and remains an audio-first archive.
+
+When enabled for a recording with a video stream, Georg renders the archive's
+`archive_video` rendition according to the DEC-005 v4 permanent-archive profile:
+`720p30` (`1280×720` at 30 fps), H.264 at about `1000` kbps (`1.0 Mbps`), and `128k` AAC.
+The MP4 uses `-movflags +faststart`, so browsers and ordinary HTTP/CDN serving can
+begin playback before the whole file downloads. Advanced settings can choose
+`sermon_only` or `sermon_and_readings`, bounded width, height, bitrate, badge, fade,
+and optional managed intro/outro video assets. `full_service` video is intentionally
+unavailable. The `archive_video` default is deliberately different from YouTube's
+`sermon_video` rendition, so both outputs can publish at once — for example YouTube
+1080p and archive 720p — without renditions colliding.
+
+The output hashes the rendered MP4 while streaming it from disk and uploads it
+content-addressed as `assets/video/<sha256>.mp4` with `Content-Type: video/mp4` and
+`Cache-Control: public, max-age=31536000, immutable`. It never buffers the whole MP4
+in memory, and an unchanged SHA-256 key is not uploaded again. At the DEC-005 v4
+bitrate, one hour of archive video is roughly 450 MB before container overhead and
+therefore remains below Cloudflare's `<512 MB` Smart Tiered Cache object-size ceiling;
+churches should not raise duration or bitrate beyond that boundary without checking
+their CDN's object limits. Publication state records the video key, SHA-256, size,
+and MIME type. The sermon page shows a responsive `<video controls preload="metadata"
+playsinline>` player above the existing audio player; audio listeners keep the same
+MP3 player. `latest.json` carries nullable `video_url` plus a `video` metadata object,
+and the lightweight embed shows a **Watch video** link to the sermon page rather than
+embedding a heavyweight player. Georg's existing archive activity tracker recognizes
+the same `data-georg-*` attributes on the video element, so plays and milestones are
+recorded consistently with audio.
+
+Audio-only source recordings still publish normally: video rendering is skipped
+when the source has no video stream, no video object is uploaded, and the sermon page
+keeps its audio-only presentation. Video metadata already recorded in an older state
+is retained across rebuilds or republishes without a replacement video artifact, while
+disabling the option hides video links and players.
 
 ## Test connection
 
