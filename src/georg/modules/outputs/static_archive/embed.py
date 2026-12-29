@@ -147,10 +147,16 @@ _ACTIVITY_JS_TEMPLATE = r"""/* Georg static archive privacy-first playback activ
           window.plausible(eventName, { props: payload });
         }
       } else if (CONFIG.provider === "beacon") {
+        /* Privacy: never send query strings or fragments — archive search pages
+           encode the visitor's search terms in them. */
+        var page = null;
+        if (window.location) {
+          page = window.location.origin + window.location.pathname;
+        }
         var body = JSON.stringify({
           event: eventName,
           properties: payload,
-          page: window.location ? window.location.href : null
+          page: page
         });
         var blob = new Blob([body], { type: "application/json" });
         var sent = false;
