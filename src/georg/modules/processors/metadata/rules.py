@@ -167,7 +167,7 @@ def _title_occasion(occasion: str | None) -> str | None:
 def normalized_title_key(text: str) -> str:
     """Case-, punctuation- and whitespace-insensitive key: "All Saints' Day" and
     "all saints day" compare equal."""
-    folded = re.sub(r"['’]", "", text.casefold())
+    folded = re.sub(r"['\u2019]", "", text.casefold())
     return " ".join(re.sub(r"[\W_]", " ", folded).split())
 
 
