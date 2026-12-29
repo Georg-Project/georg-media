@@ -436,7 +436,7 @@ def test_run_local_passes_document_texts_and_reports_origins(
                        documents=[name],
                        document_texts={name: "All Saints\nNovember 1, 2026"})  # fmt: skip
     assert result.metadata.occasion == "All Saints"
-    origins = {"occasion": f"rules-3/document text: {name}"}
+    origins = {"occasion": f"rules-4/document text: {name}"}
     assert result.metadata_origins == origins
     assert json.loads((out / "report.json").read_text())["metadata_origins"] == origins
 

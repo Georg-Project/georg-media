@@ -22,6 +22,7 @@ from georg.modules.processors.metadata import (
     DocumentHint,
     RulesMetadataGenerator,
     parse_document_name,
+    title_repeats_occasion,
 )
 from georg.modules.processors.metadata.calendar import load_calendar
 
@@ -143,11 +144,7 @@ def test_invalid_service_time_rejected(value: str) -> None:
 
 
 def test_title_template_with_occasion() -> None:
-    gen = RulesMetadataGenerator(
-        {"title": "Sermon for {occasion}", "preachers": {"eric": "Pastor Eric"}}
-    )
     doc = "2026-11-01_All_Saints__Day_-_DS1-Eric.docx"
-    assert gen.generate(ctx(date(2026, 11, 1), [doc])).title == "Sermon for All Saints' Day"
     gen = RulesMetadataGenerator({"title": "{date}: {occasion} ({preacher})"})
     assert gen.generate(ctx(date(2026, 11, 1), [doc])).title == (
         "2026-11-01: All Saints' Day (Eric)"
@@ -155,18 +152,71 @@ def test_title_template_with_occasion() -> None:
 
 
 @pytest.mark.parametrize(
+    "template",
+    ["Sermon for {occasion}", "Sermon on {occasion}", "{occasion} Sermon", "{occasion}"],
+)
+def test_boilerplate_title_template_blanked(template: str) -> None:
+    gen = RulesMetadataGenerator({"title": template})
+    doc = "2026-11-01_All_Saints__Day_-_DS1-Eric.docx"
+    meta = gen.generate(ctx(date(2026, 11, 1), [doc]))
+    assert meta.title is None
+    assert meta.occasion == "All Saints' Day"
+
+
+@pytest.mark.parametrize(
+    ("title", "occasion", "expected"),
+    [
+        ("All Saints' Day", "All Saints' Day", True),
+        ("all saints day", "All Saints' Day", True),
+        ("  ALL   SAINTS  DAY ", "All Saints' Day", True),
+        ("Sermon for All Saints' Day", "All Saints' Day", True),
+        ("Sermon for New Years Day", "New Year's Day", True),
+        ("sermon on all saints day", "All Saints' Day", True),
+        ("All Saints' Day Sermon", "All Saints' Day", True),
+        ("Comfort, Comfort My People", "Third Sunday in Advent", False),
+        ("Sermon for All Saints' Day, Part 2", "All Saints' Day", False),
+        (None, "All Saints' Day", False),
+        ("All Saints' Day", None, False),
+    ],
+)
+def test_title_repeats_occasion(title: str | None, occasion: str | None, expected: bool) -> None:
+    assert title_repeats_occasion(title, occasion) is expected
+
+
+def test_repetitive_title_from_defaults_blanked() -> None:
+    source = ctx(date(2026, 11, 1), ["2026-11-01_All_Saints__Day_-_DS1-Eric.docx"]).source
+    defaults = SermonMetadata(title="All Saints' Day")
+    meta = RulesMetadataGenerator().generate(
+        MetadataContext(source=source, transcript=None, defaults=defaults)
+    )
+    assert meta.title is None
+    assert meta.occasion == "All Saints' Day"
+
+
+def test_distinct_title_preserved() -> None:
+    source = ctx(date(2026, 12, 13), ["2026-12-13_Third_Sunday_in_Advent.docx"]).source
+    defaults = SermonMetadata(title="Comfort, Comfort My People")
+    meta = RulesMetadataGenerator().generate(
+        MetadataContext(source=source, transcript=None, defaults=defaults)
+    )
+    assert meta.title == "Comfort, Comfort My People"
+    assert meta.occasion == "Third Sunday in Advent"
+
+
+@pytest.mark.parametrize(
     ("doc", "occasion", "title"),
     [
-        ("2026-05-31_The_Holy_Trinity.docx", "The Holy Trinity", "Sermon for the Holy Trinity"),
+        ("2026-05-31_The_Holy_Trinity.docx", "The Holy Trinity",
+         "Meditation for the Holy Trinity"),
         ("2026-05-24_The_Day_of_Pentecost_-_DS1.docx", "The Day of Pentecost",
-         "Sermon for the Day of Pentecost"),
+         "Meditation for the Day of Pentecost"),
         ("2026-09-20_Fifteenth_Sunday_after_Trinity.docx", "Fifteenth Sunday after Trinity",
-         "Sermon for Fifteenth Sunday after Trinity"),
-        ("2026-05-14_Theophany.docx", "Theophany", "Sermon for Theophany"),
+         "Meditation for Fifteenth Sunday after Trinity"),
+        ("2026-05-14_Theophany.docx", "Theophany", "Meditation for Theophany"),
     ],
 )  # fmt: skip
 def test_title_lowercases_leading_the(doc: str, occasion: str, title: str) -> None:
-    gen = RulesMetadataGenerator({"title": "Sermon for {occasion}"})
+    gen = RulesMetadataGenerator({"title": "Meditation for {occasion}"})
     meta = gen.generate(ctx(None, [doc]))
     assert meta.occasion == occasion and meta.title == title
 
@@ -194,7 +244,7 @@ def test_invalid_title_template_rejected(template: str) -> None:
 
 
 def test_version_bumped_for_new_options() -> None:
-    assert RulesMetadataGenerator.version == "rules-3"
+    assert RulesMetadataGenerator.version == "rules-4"
 
 
 DOC_1108 = "2026-11-08_Twenty-third_Sunday_after_Trinity_-_DS1-Eric.docx"
@@ -229,8 +279,8 @@ def test_occasion_from_bulletin_text_1108(tmp_path: Path) -> None:
     assert isinstance(gen, ExplainingMetadataGenerator) and gen.uses_documents
     proposal = gen.propose(doc_ctx(date(2026, 11, 8), {DOC_1108: bulletin(tmp_path)}))
     assert proposal.metadata.occasion == "Twenty-third Sunday after Trinity"
-    assert proposal.metadata.title == "Sermon for Twenty-third Sunday after Trinity"
-    assert proposal.origins == {"occasion": f"rules-3/document text: {DOC_1108}"}
+    assert proposal.metadata.title is None
+    assert proposal.origins == {"occasion": f"rules-4/document text: {DOC_1108}"}
 
 
 def test_text_occasion_preferred_over_file_name(tmp_path: Path) -> None:
@@ -238,11 +288,11 @@ def test_text_occasion_preferred_over_file_name(tmp_path: Path) -> None:
     gen = RulesMetadataGenerator({"title": "Sermon for {occasion}"})
     proposal = gen.propose(doc_ctx(date(2026, 11, 1), {DOC_1101: text}))
     assert proposal.metadata.occasion == "All Saints' Day"
-    assert proposal.metadata.title == "Sermon for All Saints' Day"
+    assert proposal.metadata.title is None
     text = bulletin(tmp_path, [["The Feast of All Saints"], ["1 November 2026"]])
     meta = gen.generate(doc_ctx(date(2026, 11, 1), {DOC_1101: text}))
     assert meta.occasion == "The Feast of All Saints"
-    assert meta.title == "Sermon for the Feast of All Saints"
+    assert meta.title is None
 
 
 def test_text_occasion_with_other_date_falls_back_to_file_name(
@@ -251,7 +301,7 @@ def test_text_occasion_with_other_date_falls_back_to_file_name(
     text = bulletin(tmp_path, [["Reformation Day"], ["October 25, 2026"]])
     proposal = RulesMetadataGenerator().propose(doc_ctx(date(2026, 11, 1), {DOC_1101: text}))
     assert proposal.metadata.occasion == "All Saints' Day"
-    assert proposal.origins == {"occasion": f"rules-3/document name: {DOC_1101}"}
+    assert proposal.origins == {"occasion": f"rules-4/document name: {DOC_1101}"}
     assert "dated 2026-10-25, not 2026-11-01" in caplog.text
 
 
@@ -259,7 +309,7 @@ def test_text_occasion_with_other_date_falls_back_to_file_name(
 def test_unreadable_or_unmatched_document_falls_back(texts: dict[str, str]) -> None:
     proposal = RulesMetadataGenerator().propose(doc_ctx(date(2026, 11, 1), texts, names=[DOC_1101]))
     assert proposal.metadata.occasion == "All Saints' Day"
-    assert proposal.origins["occasion"].startswith("rules-3/document name:")
+    assert proposal.origins["occasion"].startswith("rules-4/document name:")
 
 
 def test_occasion_from_text_can_be_disabled(tmp_path: Path) -> None:
@@ -298,7 +348,7 @@ def scripture_gen(fake: FakeLlama, **options: Any) -> RulesMetadataGenerator:
 def test_scripture_detected_with_origin(tmp_path: Path) -> None:
     fake = FakeLlama('{"readings": ["Gospel", "Epistle", "Genesis"]}')
     gen = scripture_gen(fake, title="Sermon for {occasion}", preacher_from_documents=False)
-    assert gen.version.startswith("rules-3+scripture-2-")
+    assert gen.version.startswith("rules-4+scripture-2-")
     proposal = gen.propose(
         doc_ctx(date(2026, 11, 8), {DOC_1108: bulletin(tmp_path)}, transcript=SERMON)
     )
@@ -306,7 +356,7 @@ def test_scripture_detected_with_origin(tmp_path: Path) -> None:
     assert meta.scripture == ("Matthew 22:15-22", "Philippians 3:17-21")
     assert meta.preacher == "Pastor Default"
     assert proposal.origins["scripture"].startswith("scripture-2/llm: local model picked")
-    assert proposal.origins["occasion"] == f"rules-3/document text: {DOC_1108}"
+    assert proposal.origins["occasion"] == f"rules-4/document text: {DOC_1108}"
 
 
 def test_scripture_never_overrides_and_never_fails(tmp_path: Path) -> None:
@@ -330,13 +380,13 @@ def test_scripture_never_overrides_and_never_fails(tmp_path: Path) -> None:
 
 def test_rules_generator_normalizes_bulletin_occasion(tmp_path: Path) -> None:
     gen = RulesMetadataGenerator({"title": "Sermon for {occasion}"}, calendar=load_calendar())
-    assert gen.version.startswith("rules-3+lsb-three-year-")
+    assert gen.version.startswith("rules-4+lsb-three-year-")
     text = bulletin(tmp_path, [["All Saints Sunday"], ["November 1, 2026"]])
     proposal = gen.propose(doc_ctx(date(2026, 11, 1), {DOC_1101: text}))
     assert proposal.metadata.occasion == "All Saints' Day"
-    assert proposal.metadata.title == "Sermon for All Saints' Day"
+    assert proposal.metadata.title is None
     assert proposal.origins == {
-        "occasion": f"rules-3/document text: {DOC_1101}; normalized from 'All Saints Sunday'"
+        "occasion": f"rules-4/document text: {DOC_1101}; normalized from 'All Saints Sunday'"
     }
     text = bulletin(tmp_path, [["Feast of the Holy Trinity"], ["November 1, 2026"]])
     proposal = gen.propose(doc_ctx(date(2026, 11, 1), {DOC_1101: text}))
@@ -347,9 +397,9 @@ def test_rules_generator_normalizes_bulletin_occasion(tmp_path: Path) -> None:
 
 
 def test_title_uses_occasion_normalized_from_punctuation(tmp_path: Path) -> None:
-    gen = RulesMetadataGenerator({"title": "Sermon for {occasion}"}, calendar=load_calendar())
+    gen = RulesMetadataGenerator({"title": "Meditation for {occasion}"}, calendar=load_calendar())
     text = bulletin(tmp_path, [["St Luke, Evangelist"], ["November 1, 2026"]])
     proposal = gen.propose(doc_ctx(date(2026, 11, 1), {DOC_1101: text}))
     assert proposal.metadata.occasion == "St. Luke, Evangelist"
-    assert proposal.metadata.title == "Sermon for St. Luke, Evangelist"
+    assert proposal.metadata.title == "Meditation for St. Luke, Evangelist"
     assert proposal.origins["occasion"].endswith("; normalized from 'St Luke, Evangelist'")

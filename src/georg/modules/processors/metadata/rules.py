@@ -164,10 +164,32 @@ def _title_occasion(occasion: str | None) -> str | None:
     return occasion
 
 
+def normalized_title_key(text: str) -> str:
+    """Case-, punctuation- and whitespace-insensitive key: "All Saints' Day" and
+    "all saints day" compare equal."""
+    folded = re.sub(r"['\u2019]", "", text.casefold())
+    return " ".join(re.sub(r"[\W_]", " ", folded).split())
+
+
+def title_repeats_occasion(title: str | None, occasion: str | None) -> bool:
+    """True when `title` merely restates the occasion: equal after normalization, or a
+    boilerplate wrapper like "Sermon for <occasion>" or "<occasion> Sermon"."""
+    if not title or not occasion:
+        return False
+    key = normalized_title_key(title)
+    reference = normalized_title_key(occasion)
+    if not key or not reference:
+        return False
+    if key == reference:
+        return True
+    wrappers = [f"sermon for {reference}", f"sermon on {reference}", f"{reference} sermon"]
+    return key in wrappers
+
+
 class RulesMetadataGenerator:
     """Module type `rules`."""
 
-    version = "rules-3"
+    version = "rules-4"
 
     def __init__(
         self,
@@ -210,6 +232,7 @@ class RulesMetadataGenerator:
         meta = self._default_service_time(meta)
         meta = self._detect_scripture(meta, ctx, documents, origins)
         meta = self._default_title(meta)
+        meta = self._blank_repetitive_title(meta)
         return MetadataProposal(metadata=meta, origins=origins)
 
     def _document_hint(self, ctx: MetadataContext) -> tuple[DocumentHint | None, str | None]:
@@ -294,6 +317,13 @@ class RulesMetadataGenerator:
         if meta.service_time or self.options.service_time is None:
             return meta
         return meta.model_copy(update={"service_time": self.options.service_time})
+
+    def _blank_repetitive_title(self, meta: SermonMetadata) -> SermonMetadata:
+        """A title that only restates the occasion adds nothing over the archive's
+        occasion display, so it is dropped; editors can still type one manually."""
+        if title_repeats_occasion(meta.title, meta.occasion):
+            return meta.model_copy(update={"title": None})
+        return meta
 
     def _default_title(self, meta: SermonMetadata) -> SermonMetadata:
         template = self.options.title

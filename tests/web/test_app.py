@@ -998,13 +998,13 @@ def test_review_page_says_where_derived_fields_came_from(env: Env) -> None:
             transcript_markdown="# Saints",
             field_origins={
                 "scripture": "scripture-1/llm: local model picked Gospel",
-                "occasion": "rules-3/document text: bulletin.docx",
+                "occasion": "rules-4/document text: bulletin.docx",
             },
         )
     _login(env)
     html = env.client.get(f"/sermons/{env.sermon_id}").text
     assert "Scripture from scripture-1/llm: local model picked Gospel" in html
-    assert "Occasion from rules-3/document text: bulletin.docx" in html
+    assert "Occasion from rules-4/document text: bulletin.docx" in html
 
 
 def _other_sermon(env: Env, ref: str, when: date, preacher: str) -> None:
@@ -1932,6 +1932,27 @@ def test_title_repeat_hint_shown_when_title_restates_occasion(env: Env) -> None:
     match = re.search(r'<p class="hint" id="title-repeat-hint"[^>]*>', html)
     assert match and "hidden" not in match.group(0)
     assert "Leave blank" in html
+
+
+def test_review_form_occasion_precedes_title_with_optional_note(env: Env) -> None:
+    _login(env)
+    html = env.client.get(f"/sermons/{env.sermon_id}").text
+    assert html.index('id="f-occasion"') < html.index('id="f-title"')
+    match = re.search(r'<p class="hint" id="title-optional-note"[^>]*>(.*?)</p>', html, re.S)
+    assert match and "hidden" not in match.group(0)
+    assert "leave blank" in match.group(1).lower()
+
+
+def test_save_with_empty_title_succeeds(env: Env) -> None:
+    _login(env)
+    response = env.client.post(f"/sermons/{env.sermon_id}/revisions", data=_form(env, title=""))
+    assert response.status_code == 200
+    assert "Saved revision" in response.text
+    with session_factory(env.engine)() as s:
+        sermons = SermonRepository(s)
+        revision = sermons.current_revision(env.sermon_id)
+        assert revision is not None
+        assert sermons.metadata(revision).title is None
 
 
 def test_title_repeats_occasion_matching() -> None:

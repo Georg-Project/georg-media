@@ -13,6 +13,7 @@ from georg.modules.processors.metadata.rules import (
     MetadataOptions,
     RulesMetadataGenerator,
     parse_document_name,
+    title_repeats_occasion,
 )
 from georg.modules.processors.metadata.scripture import (
     ScriptureDetector,
@@ -34,4 +35,5 @@ __all__ = [
     "parse_header",
     "parse_readings",
     "parse_reference",
+    "title_repeats_occasion",
 ]
