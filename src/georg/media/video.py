@@ -667,6 +667,8 @@ def render_video(
     part_infos = [
         ffmpeg.probe_media(part, retryable=isinstance(part, RemoteMedia)) for part in parts
     ]
+    if not any(info.has_video for info in part_infos):
+        raise MissingSourceVideoError("source parts have no video stream")
     # Review/audio timelines concatenate decoded audio. Compressed-audio packet
     # durations track that decoded length more closely than container metadata:
     # AAC streams commonly decode slightly beyond their advertised duration,
@@ -704,9 +706,10 @@ def render_video(
         for piece in segment.pieces:
             if piece.part_index is None:
                 continue
-            if not part_infos[piece.part_index].has_video:
-                part = parts[piece.part_index]
-                name = part.name if isinstance(part, RemoteMedia) else str(part)
+            info = part_infos[piece.part_index]
+            part = parts[piece.part_index]
+            name = part.name if isinstance(part, RemoteMedia) else str(part)
+            if not info.has_video:
                 raise MissingSourceVideoError(f"{name}: no video stream in selected source range")
 
     with range_proxy.serve_all(list(parts)) as remote_urls:

@@ -724,3 +724,26 @@ def test_packet_duration_mismatch_does_not_turn_mixed_parts_into_render_failure(
     with session_factory(engine)() as session:
         artifacts = ArtifactRepository(session).for_service(service_id)
     assert any(artifact.meta.get("name") == "sermon" for artifact in artifacts)
+
+
+def test_audio_only_decoded_tail_does_not_block_review(
+    tmp_path: Path, engine, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    config = static_archive_video_config(tmp_path, include_sermon_video=True)
+    folder = tmp_path / "input" / "SPX 11.01.26"
+    (folder / "service.mp4").unlink()
+    make_audio(folder / "service.m4a", 1)
+    monkeypatch.setattr(
+        f"{__name__}.BOUNDS",
+        ServiceBoundaries(
+            service_start_ms=0,
+            sermon_start_ms=500,
+            sermon_end_ms=1_005,
+            service_end_ms=1_005,
+        ),
+    )
+
+    service_id, _sermon_id, revision_id = process_one(config, engine)
+
+    assert revision_id is not None
+    assert archive_video_artifacts(engine, service_id) == []
