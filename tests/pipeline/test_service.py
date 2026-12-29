@@ -940,7 +940,7 @@ def test_worker_reads_the_bulletin_for_metadata(
     sessions = session_factory(engine)
     queue = JobQueue(engine)
     [service_id] = discover(config, sessions, queue)
-    metadata = RulesMetadataGenerator({"title": "Sermon for {occasion}"})
+    metadata = RulesMetadataGenerator({"title": "Meditation for {occasion}"})
     procs = dataclasses.replace(processors(), metadata=metadata)
     assert Worker(config, engine, queue=queue, processors=procs, worker_id="w").run_once()
     with sessions() as s:
@@ -949,8 +949,8 @@ def test_worker_reads_the_bulletin_for_metadata(
         assert revision is not None
         meta = SermonRepository.metadata(revision)
         assert meta.occasion == "Feast of All Saints"
-        assert meta.title == "Sermon for Feast of All Saints"
-        assert revision.field_origins["occasion"] == f"rules-3/document text: {name}"
+        assert meta.title == "Meditation for Feast of All Saints"
+        assert revision.field_origins["occasion"] == f"rules-4/document text: {name}"
         assert "boundaries" in revision.field_origins
 
 

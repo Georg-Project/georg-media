@@ -205,15 +205,16 @@
   <fieldset>
     <legend>Metadata</legend>
     <div class="stack">
+      {% if "occasion" not in hidden %}<label>Occasion <input id="f-occasion" name="occasion" value="{{ values.occasion }}"></label>{% endif %}
+      {% set why = revision.field_origins.get("occasion") %}{% if why and why != "user" and "occasion" not in hidden %}<p class="hint">Occasion from {{ why }}</p>{% endif %}
       <label>Title <input id="f-title" name="title" value="{{ values.title }}"></label>
+      <p class="hint" id="title-optional-note">Optional — leave blank if the sermon has no separate title.</p>
       {% set title_repeats = title_repeats_occasion(values.title, values.occasion, values.series) %}
       <p class="hint" id="title-repeat-hint"{% if not title_repeats %} hidden{% endif %}>
         This title just repeats the occasion — consider leaving Title blank so the archive
         displays the occasion without repetition.
         <button type="button" class="small" id="title-leave-blank">Leave blank</button>
       </p>
-      {% if "occasion" not in hidden %}<label>Occasion <input id="f-occasion" name="occasion" value="{{ values.occasion }}"></label>{% endif %}
-      {% set why = revision.field_origins.get("occasion") %}{% if why and why != "user" and "occasion" not in hidden %}<p class="hint">Occasion from {{ why }}</p>{% endif %}
       {% if "preacher" not in hidden %}{% set suggested = preachers.all %}<label>Preacher
         {% if suggested %}<select id="preacher-pick" hidden data-recent='{{ preachers.recent | tojson }}' data-others='{{ preachers.others | tojson }}'></select>{% endif %}
         <input id="f-preacher" name="preacher" value="{{ values.preacher }}"{% if suggested %} list="preacher-suggestions" autocomplete="off"{% endif %}></label>
