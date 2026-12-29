@@ -822,16 +822,15 @@ def _stream_copy_eligible(data: dict[str, Any], profile: ServiceArchiveProfile) 
     if not format_names & _MP4_FORMATS:
         return False
     streams = data.get("streams", [])
-    video = next(
-        (
-            s
-            for s in streams
-            if s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic")
-        ),
-        None,
-    )
+    videos = [s for s in streams if s.get("codec_type") == "video"]
     audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
-    if video is None or audio is None:
+    # `-map 0:v:0` selects the first video stream absolutely, so anything beyond
+    # a single recording stream (cover art, a second angle) breaks the mapping
+    # between what is probed here and what ffmpeg copies — re-encode instead.
+    if len(videos) != 1 or audio is None:
+        return False
+    video = videos[0]
+    if video.get("disposition", {}).get("attached_pic"):
         return False
     if video.get("codec_name") != "h264" or video.get("pix_fmt") != "yuv420p":
         return False

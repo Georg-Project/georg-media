@@ -647,3 +647,32 @@ def test_trim_copy_selects_checked_tracks(tmp_path: Path) -> None:
     videos = [s for s in data["streams"] if s["codec_type"] == "video"]
     assert len(videos) == 1 and len(audios) == 1
     assert audios[0]["codec_name"] == "aac"
+
+
+def test_trim_cover_art_input_reencodes(tmp_path: Path) -> None:
+    """Cover-art/second-video inputs fall off the fast path instead of miscopying."""
+    cover = tmp_path / "cover.jpg"
+    subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-y",
+         "-f", "lavfi", "-i", "color=red:size=64x64:duration=0.1",
+         "-frames:v", "1", str(cover)],
+        check=True,
+    )  # fmt: skip
+    body = make_tone_video(tmp_path / "body.mp4", 4)
+    src = tmp_path / "with_cover.mp4"
+    subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-y",
+         "-i", str(body), "-i", str(cover),
+         "-map", "0:v", "-map", "0:a", "-map", "1:v",
+         "-c", "copy", "-c:v:1", "mjpeg",
+         "-disposition:v:1", "attached_pic",
+         str(src)],
+        check=True,
+    )  # fmt: skip
+    out = tmp_path / "out.mp4"
+    result = trim_service_video([src], 500, 2500, out, profile="compact")
+    assert result.used_stream_copy is False
+    data = ffprobe_streams(out)
+    videos = [s for s in data["streams"] if s["codec_type"] == "video"]
+    assert len(videos) == 1 and videos[0]["codec_name"] == "h264"
+    assert not videos[0].get("disposition", {}).get("attached_pic")
