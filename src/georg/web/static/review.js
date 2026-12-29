@@ -76,10 +76,11 @@
       var saved = document.querySelector("#review-feedback[data-revision-saved]");
       if (saved) {
         saved.removeAttribute("data-revision-saved");
+        // The submitted snapshot is what the server saved: adopt it as the baseline
+        // even for fields edited in flight, so those edits stay dirty but Revert
+        // restores the saved revision rather than the outdated previous one.
         editableFields(form).forEach(function (el) {
-          if (submitted && el.name in submitted && normalized(el.value) === normalized(submitted[el.name])) {
-            el.defaultValue = el.value;
-          }
+          if (submitted && el.name in submitted) el.defaultValue = submitted[el.name];
         });
         form.querySelectorAll("[data-reading-row]").forEach(function (row) { row.hidden = false; });
       }
