@@ -265,6 +265,23 @@
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", readingRows);
   else readingRows();
+  document.addEventListener("click", function (event) {
+    var button = event.target.closest("[data-copy-target]");
+    if (!button) return;
+    var input = document.querySelector(button.dataset.copyTarget);
+    if (!input) return;
+    var done = function () {
+      button.textContent = "Copied";
+      setTimeout(function () { button.textContent = "Copy link"; }, 1600);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(input.value).then(done);
+    } else {
+      input.select();
+      document.execCommand("copy");
+      done();
+    }
+  });
   // Media events don't bubble, so capture: one player at a time, including htmx-inserted ones.
   document.addEventListener("play", function (event) {
     document.querySelectorAll("audio, video").forEach(function (media) {

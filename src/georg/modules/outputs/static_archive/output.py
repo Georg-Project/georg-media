@@ -16,7 +16,9 @@ import hashlib
 import json
 import logging
 import re
+import secrets
 import tempfile
+import unicodedata
 import urllib.error
 import urllib.request
 import uuid
@@ -376,6 +378,69 @@ class StaticArchiveOutput:
 
     def _state_key(self, publication_key: str) -> str:
         return self._key(f"_meta/publications/{render.state_key_encoded(publication_key)}.json")
+
+    # ----- private service shares ------------------------------------------
+
+    @staticmethod
+    def _safe_share_filename(filename: str) -> str:
+        """A safe ASCII download filename ending in `.mp4`."""
+        basename = Path(filename.replace("\\", "/")).name
+        normalized = unicodedata.normalize("NFKD", basename)
+        ascii_name = normalized.encode("ascii", "ignore").decode("ascii")
+        safe = re.sub(r"[^A-Za-z0-9._-]+", "-", ascii_name).strip(".-")
+        safe = safe[:-4].rstrip(".-") + ".mp4" if safe.lower().endswith(".mp4") else safe + ".mp4"
+        return safe if safe != ".mp4" else "service.mp4"
+
+    @staticmethod
+    def _validate_share_key(relative_key: str) -> None:
+        segments = relative_key.split("/")
+        if (
+            not relative_key.startswith("share/")
+            or relative_key.startswith("/")
+            or any(segment in ("", ".", "..") for segment in segments)
+        ):
+            raise ValueError(f"invalid private share key: {relative_key!r}")
+
+    def _ensure_share_robots(self) -> None:
+        """Publish the `/share/` crawler rule before the first private object exists."""
+        key = self._key("robots.txt")
+        desired = render.robots_txt()
+        if self._store.get(key) == desired:
+            return
+        self._store.put(
+            key,
+            desired,
+            content_type=CONTENT_TYPES[".txt"],
+            cache_control=MUTABLE_CACHE,
+        )
+
+    def publish_service_share(
+        self, mp4_path: Path, filename: str, *, token: str | None = None
+    ) -> tuple[str, str]:
+        """Stream one private full-service MP4 under an unguessable `share/` key.
+
+        Returns the prefix-relative object key and its absolute URL. The token is
+        256 bits of fresh randomness unless a deterministic test supplies one.
+        """
+        share_token = token or secrets.token_urlsafe(32)
+        safe_name = self._safe_share_filename(filename)
+        relative_key = f"share/{share_token}/{safe_name}"
+        self._validate_share_key(relative_key)
+        self._assert_first_write_ownership()
+        self._ensure_share_robots()
+        self._store.put_file(
+            self._key(relative_key),
+            mp4_path,
+            content_type="video/mp4",
+            cache_control="private, no-store",
+            content_disposition=f'attachment; filename="{safe_name}"',
+        )
+        return relative_key, f"{self.options.base}/{relative_key}"
+
+    def revoke_service_share(self, relative_key: str) -> None:
+        """Delete one private share object, rejecting keys outside `share/`."""
+        self._validate_share_key(relative_key)
+        self._store.delete(self._key(relative_key))
 
     # ----- state ---------------------------------------------------------
 
@@ -1885,8 +1950,9 @@ class StaticArchiveOutput:
 
         # Mutable objects removed from the generation (e.g. an emptied year page).
         for rel in sorted(set(prior_objects) - set(proposed)):
-            if rel.startswith(("assets/", "_meta/")):
-                continue  # immutable/meta objects are retained, never garbage-collected here
+            if rel.startswith(("assets/", "_meta/", "share/")):
+                # immutable/meta/private objects are never garbage-collected here
+                continue
             self._store.delete(self._key(rel))
             changed.append(rel)
 

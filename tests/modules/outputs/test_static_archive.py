@@ -41,6 +41,7 @@ class FakeS3:
     objects: dict[str, bytes] = field(default_factory=dict)
     cache_control: dict[str, str] = field(default_factory=dict)
     content_types: dict[str, str] = field(default_factory=dict)
+    content_dispositions: dict[str, str] = field(default_factory=dict)
     hashes: dict[str, str] = field(default_factory=dict)
     puts: list[str] = field(default_factory=list)
     heads: list[str] = field(default_factory=list)
@@ -72,6 +73,8 @@ class FakeS3:
         cache_control: str,
         content_disposition: str | None = None,
     ) -> None:
+        if content_disposition is not None:
+            self.content_dispositions[key] = content_disposition
         chunks = []
         with path.open("rb") as handle:
             for chunk in iter(lambda: handle.read(1024 * 1024), b""):
@@ -103,6 +106,7 @@ class FakeS3:
         self.objects.pop(key, None)
         self.cache_control.pop(key, None)
         self.content_types.pop(key, None)
+        self.content_dispositions.pop(key, None)
         self.hashes.pop(key, None)
 
 
@@ -270,6 +274,87 @@ def with_archive_video(request: PublicationRequest, tmp_path: Path) -> Publicati
         duration_ms=1_800_000,
     )
     return request
+
+
+def test_publish_service_share_streams_private_attachment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    mp4 = tmp_path / "service.mp4"
+    payload = b"synthetic private service mp4" * 100
+    mp4.write_bytes(payload)
+    bits: list[int] = []
+
+    def token_urlsafe(nbytes: int) -> str:
+        bits.append(nbytes)
+        return "test-token"
+
+    monkeypatch.setattr(
+        "georg.modules.outputs.static_archive.output.secrets.token_urlsafe", token_urlsafe
+    )
+    relative_key, url = output.publish_service_share(mp4, "Funeral Service.MP4")
+
+    assert bits == [32]
+    assert relative_key == "share/test-token/Funeral-Service.mp4"
+    assert url == "https://sermons.example.org/share/test-token/Funeral-Service.mp4"
+    assert store.objects[relative_key] == payload
+    assert store.content_types[relative_key] == "video/mp4"
+    assert store.cache_control[relative_key] == "private, no-store"
+    assert store.content_dispositions[relative_key] == 'attachment; filename="Funeral-Service.mp4"'
+    assert store.objects["robots.txt"] == b"User-agent: *\nDisallow: /_meta/\nDisallow: /share/\n"
+
+
+def test_service_share_survives_rebuild_and_stays_out_of_public_indexes(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    output.publish(make_request(tmp_path))
+    mp4 = tmp_path / "private.mp4"
+    mp4.write_bytes(b"private service video")
+    relative_key, _url = output.publish_service_share(mp4, "private.mp4", token="secret-token")
+    manifest_key = "_meta/build.json"
+    manifest = json.loads(store.objects[manifest_key])
+    # Defense in depth: even a drifted manifest must never make convergence delete shares.
+    manifest["objects"][relative_key] = "stale"
+    store.objects[manifest_key] = json.dumps(manifest, sort_keys=True).encode()
+
+    output.publish(make_request(tmp_path))
+    assert relative_key in store.objects
+    output.rebuild()
+
+    assert relative_key in store.objects
+    assert relative_key not in store.deletes
+    assert b"Disallow: /share/\n" in store.objects["robots.txt"]
+    for discovery_key in (
+        "index.html",
+        "catalog.json",
+        "latest.json",
+        "sitemap.xml",
+        "search/index.json",
+        "feed.xml",
+    ):
+        assert b"secret-token" not in store.objects[discovery_key]
+
+
+def test_revoke_service_share_deletes_only_valid_share_keys(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    mp4 = tmp_path / "private.mp4"
+    mp4.write_bytes(b"private service video")
+    relative_key, _url = output.publish_service_share(mp4, "private.mp4", token="revoke-token")
+
+    output.revoke_service_share(relative_key)
+
+    assert relative_key not in store.objects
+    assert store.deletes == [relative_key]
+    for invalid in (
+        "sermons/2026/example/index.html",
+        "share/../secret.mp4",
+        "/share/token/file.mp4",
+        "share//file.mp4",
+    ):
+        with pytest.raises(ValueError, match="invalid private share key"):
+            output.revoke_service_share(invalid)
 
 
 def test_sermon_video_disabled_ignores_video_rendition(tmp_path: Path) -> None:

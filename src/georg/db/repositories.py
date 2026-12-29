@@ -337,7 +337,7 @@ class ActivityRepository:
 
 
 class SettingsRepository:
-    """Editable configuration overrides; keys are validated by the web layer."""
+    """Editable configuration overrides and reserved internal operational keys."""
 
     def __init__(self, session: Session) -> None:
         self.session = session
@@ -348,7 +348,7 @@ class SettingsRepository:
     def values(self) -> dict[str, Any]:
         return {row.key: row.value for row in self.all()}
 
-    def set(self, key: str, value: Any, user_id: int) -> SettingOverride:
+    def set(self, key: str, value: Any, user_id: int | None) -> SettingOverride:
         row = self.session.get(SettingOverride, key)
         if row is None:
             row = SettingOverride(key=key, value=value, updated_by=user_id)

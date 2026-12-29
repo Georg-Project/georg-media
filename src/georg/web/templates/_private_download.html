@@ -1,0 +1,110 @@
+{% if user.can_edit and (private_share_available or private_share) %}
+{% set share = private_share %}
+{% set busy = private_share_job is not none %}
+<section id="private-service-download" aria-label="Private service download link"
+  {% if busy %}hx-get="/sermons/{{ sermon.id }}/private-download-status" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
+<details class="meta"{% if share or private_share_error %} open{% endif %}>
+  <summary>Private service download link</summary>
+  {% if private_share_error %}
+  <p class="flash error" role="alert">{{ private_share_error }}</p>
+  {% endif %}
+  {% if share and share.status == "ready" and share.url %}
+    <p class="hint">
+      Unlisted and excluded from the archive index and search engines. Anyone with the link
+      can download the full service video; revoke it at any time.
+    </p>
+    <div class="pair private-share-link">
+      <input id="private-share-url" value="{{ share.url }}" readonly aria-label="Private download URL">
+      <button type="button" class="small" data-copy-target="#private-share-url">Copy link</button>
+    </div>
+    <p class="hint">
+      {{ "Compact 720p" if share.profile == "compact" else "Standard 1080p" }}
+      {% if share.size_bytes %}· {{ human_bytes(share.size_bytes) }}{% endif %}
+      {% if share.created_by %}· created by {{ share.created_by }}{% endif %}
+    </p>
+    <div class="pair">
+      {% if private_share_available %}
+      <form method="post" action="/sermons/{{ sermon.id }}/private-download"
+        hx-post="/sermons/{{ sermon.id }}/private-download"
+        hx-target="#private-service-download" hx-swap="outerHTML"
+        hx-confirm="Create a replacement private download link?">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="profile" value="{{ share.profile or 'compact' }}">
+        <button type="submit" class="small">Replace link</button>
+      </form>
+      {% endif %}
+      <form method="post" action="/sermons/{{ sermon.id }}/private-download/revoke"
+        hx-post="/sermons/{{ sermon.id }}/private-download/revoke"
+        hx-target="#private-service-download" hx-swap="outerHTML"
+        hx-confirm="Revoke this private download link?">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="small">Revoke link</button>
+      </form>
+    </div>
+    {% if not private_share_available %}
+      {% if service.purged_at %}
+      <p class="hint">The original recording files were removed by retention cleanup, so this link cannot be replaced. You can still copy or revoke it.</p>
+      {% else %}
+      <p class="hint">Replacement is unavailable until an enabled static archive output and video recording parts are available.</p>
+      {% endif %}
+    {% endif %}
+  {% elif share and share.status == "failed" %}
+    <p class="flash error" role="alert">The private download link could not be created: {{ share.error or "unknown error" }}</p>
+    {% if private_share_available %}
+    <form method="post" action="/sermons/{{ sermon.id }}/private-download"
+      hx-post="/sermons/{{ sermon.id }}/private-download"
+      hx-target="#private-service-download" hx-swap="outerHTML" class="stack narrow">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="profile" value="{{ share.profile or 'compact' }}">
+      <button type="submit" class="small">Try again</button>
+    </form>
+    {% else %}
+    <p class="hint">Retry is unavailable because the original recording or archive output is not currently available.</p>
+    {% endif %}
+  {% elif busy %}
+    <p class="hint" role="status">Creating the private download link. This can take several minutes for a long service.</p>
+  {% elif share and share.status == "pending" %}
+    <p class="flash error" role="alert">Creating the private download link was interrupted before it finished.</p>
+    {% if private_share_available %}
+    <form method="post" action="/sermons/{{ sermon.id }}/private-download"
+      hx-post="/sermons/{{ sermon.id }}/private-download"
+      hx-target="#private-service-download" hx-swap="outerHTML" class="stack narrow">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="profile" value="{{ share.profile or 'compact' }}">
+      <button type="submit" class="small">Try again</button>
+    </form>
+    {% else %}
+    <p class="hint">Retry is unavailable because the original recording or archive output is not currently available.</p>
+    {% endif %}
+  {% else %}
+    <p class="hint">
+      Creates an unguessable, unlisted full-service video link for private sharing —
+      useful for funerals, baptisms, shut-ins, or special services. It is never included
+      in the public archive index.
+    </p>
+    <form method="post" action="/sermons/{{ sermon.id }}/private-download"
+      hx-post="/sermons/{{ sermon.id }}/private-download"
+      hx-target="#private-service-download" hx-swap="outerHTML" class="stack narrow">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>Video size
+        <select name="profile">
+          <option value="compact">Compact 720p (~500 MB/hr)</option>
+          <option value="default">Standard 1080p (~1 GB/hr)</option>
+        </select>
+      </label>
+      <button type="submit" class="small">Create private download link</button>
+    </form>
+  {% endif %}
+  {% if share and share.status != "ready" and share.key %}
+    <p class="hint">The previous private link may still be active.</p>
+    <form method="post" action="/sermons/{{ sermon.id }}/private-download/revoke"
+      hx-post="/sermons/{{ sermon.id }}/private-download/revoke"
+      hx-target="#private-service-download" hx-swap="outerHTML"
+      hx-confirm="Revoke the previous private download link?">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="small">Revoke previous link</button>
+    </form>
+  {% endif %}
+</details>
+</section>
+{% endif %}

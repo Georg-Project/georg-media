@@ -36,6 +36,11 @@ from georg.pipeline.service import (
     rebuild_output,
     render_revision,
 )
+from georg.pipeline.service_share import (
+    PRIVATE_SERVICE_SHARE,
+    record_private_service_share_failure,
+    run_private_service_share,
+)
 
 log = logging.getLogger(__name__)
 
@@ -50,6 +55,7 @@ JOB_LABELS: dict[str, str] = {
     PUBLISH: "Publishing",
     REBUILD_OUTPUT: "Archive rebuild",
     IMPORT_LEGACY: "Legacy sermon import",
+    PRIVATE_SERVICE_SHARE: "Private service download link",
 }
 
 
@@ -127,6 +133,9 @@ class Worker:
             ),
             RENDER: lambda payload: render_revision(
                 self.config, self.sessions, int(payload["revision_id"]), self.processors
+            ),
+            PRIVATE_SERVICE_SHARE: lambda payload: run_private_service_share(
+                self.config, self.sessions, payload
             ),
             PUBLISH: lambda payload: publish_sermon(
                 self.config,
@@ -280,6 +289,17 @@ class Worker:
             label = self._job_label(job)
             service_id = job.payload.get("service_id")
             detail = {"job_id": job.id, "attempts": job.attempts, **job.payload}
+            if job.kind == PRIVATE_SERVICE_SHARE and status == "failed":
+                created_by_id = job.payload.get("created_by_id")
+                share_service_id = job.payload.get("service_id")
+                if isinstance(share_service_id, int):
+                    record_private_service_share_failure(
+                        self.sessions,
+                        share_service_id,
+                        str(job.payload.get("created_at") or ""),
+                        exc,
+                        created_by_id if isinstance(created_by_id, int) else None,
+                    )
             if status == "failed":
                 self._record(
                     "jobs",

@@ -11,7 +11,7 @@ from sqlalchemy import Engine, text
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
-from georg.core.config import GeorgConfig, resolve_secret
+from georg.core.config import GeorgConfig, OutputConfig, resolve_secret
 from georg.core.errors import ConfigError
 from georg.core.secrets import (
     DB_SECRET_PLACEHOLDER,
@@ -28,8 +28,10 @@ from georg.core.settings import (
     ModuleSnapshot,
     apply_overrides,
     assemble_config,
+    materialize_module_options,
 )
 from georg.db.engine import writer
+from georg.db.internal_settings import is_internal_setting_key
 from georg.db.marq_store import MARQ_SETTINGS_KEY
 from georg.db.models import ModuleConfig, ModuleConfigVersion
 from georg.db.oidc_auth_store import (
@@ -150,7 +152,9 @@ def seed_modules_from_toml(
     active_box = box if box is not None else load_secret_box()
     settings_repo = SettingsRepository(session)
     overrides = {
-        key: value for key, value in settings_repo.values().items() if key != MARQ_SETTINGS_KEY
+        key: value
+        for key, value in settings_repo.values().items()
+        if key != MARQ_SETTINGS_KEY and not is_internal_setting_key(key)
     }
     module_overrides = {
         k: v for k, v in overrides.items() if k.startswith("inputs.") or k.startswith("outputs.")
@@ -231,6 +235,29 @@ def active_module_snapshots(session: Session) -> list[ModuleSnapshot]:
     return snapshots
 
 
+def output_config_version(session: Session, output_name: str, version_id: int) -> OutputConfig:
+    """Reconstruct one immutable output version, even after later edits or disabling.
+
+    Private share revocation must address the object location the link was written to,
+    not whichever bucket or prefix the output configuration points at now.
+    """
+    repo = ModuleConfigRepository(session)
+    module = repo.by_name("output", output_name)
+    if module is None:
+        raise ConfigError(f"no output named {output_name!r}")
+    version = repo.get_version(version_id)
+    if version.module_config_id != module.id:
+        raise ConfigError(f"output version {version_id} does not belong to {output_name!r}")
+    return OutputConfig(
+        name=module.name,
+        type=module.module_type,
+        options=materialize_module_options(version.options, version.id),
+        renditions=tuple(version.renditions),
+        transcript=version.transcript,
+        version_id=version.id,
+    )
+
+
 def config_fingerprint(session: Session) -> str:
     """Compute a reload fingerprint in one small read query."""
     rows = session.execute(
@@ -239,6 +266,7 @@ def config_fingerprint(session: Session) -> str:
             "'' AS v2, '' AS v3 FROM instance_identity "
             "UNION ALL "
             "SELECT 's', key, CAST(value AS TEXT), '', '' FROM setting_overrides "
+            "WHERE substr(key, 1, 14) != 'service_share:' "
             "UNION ALL "
             "SELECT 'm', CAST(id AS TEXT), COALESCE(CAST(current_version_id AS TEXT), ''), "
             "CAST(enabled AS TEXT), COALESCE(deleted_at, '') FROM module_configs "
@@ -323,7 +351,7 @@ def load_effective_config_if_changed(
         overrides = {
             key: value
             for key, value in SettingsRepository(session).values().items()
-            if key != MARQ_SETTINGS_KEY
+            if key != MARQ_SETTINGS_KEY and not is_internal_setting_key(key)
         }
         seeded = IdentityRepository(session).modules_seeded_at() is not None
         wordpress_auth = wordpress_auth_snapshot(session)

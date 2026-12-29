@@ -1546,7 +1546,7 @@ def sitemap_xml(options: StaticArchiveOptions, urls: list[str]) -> bytes:
 
 
 def robots_txt() -> bytes:
-    return b"User-agent: *\nDisallow: /_meta/\n"
+    return b"User-agent: *\nDisallow: /_meta/\nDisallow: /share/\n"
 
 
 def latest_json(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> bytes:

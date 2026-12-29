@@ -85,6 +85,7 @@ MANAGED_KEY_PREFIXES = (
     "topics/",
     "search/",
     "phone/",
+    "share/",
     "embed/",
     "connection-probe-",
 )

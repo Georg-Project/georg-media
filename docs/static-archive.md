@@ -2,10 +2,11 @@
 
 The optional `static_archive` output publishes approved sermons as a static website in
 your own AWS S3 or S3-compatible bucket (Cloudflare R2, Backblaze B2, or MinIO),
-normally behind a CDN or custom domain (ADR 0006). Everything it publishes
-is **public**: sermon audio, transcripts, and metadata are visible to anyone on the
-internet. The archive keeps serving while Georg itself is stopped, and it is unaffected
-by retention cleanup of Georg's working files.
+normally behind a CDN or custom domain (ADR 0006). Sermon audio, transcripts, metadata,
+and permanent sermon video published in the archive are **public**. Private service
+download links are different: they are unlisted, unindexed, and shared only with the
+people an editor sends them to (see below). The archive keeps serving while Georg itself
+is stopped, and it is unaffected by retention cleanup of Georg's working files.
 
 An optional stateless telephone companion can read the archive's `phone/manifest.json`
 without waking Georg; operators configure it in [docs/dial-a-sermon.md](dial-a-sermon.md).
@@ -115,6 +116,33 @@ Saving branding, theme, or church metadata queues a lightweight **archive rebuil
 pages, the theme stylesheet, the feed, and search indexes are regenerated without
 re-uploading or reprocessing any sermon audio. You can also press **Rebuild archive**
 on the output's edit page at any time.
+
+## Private service download links
+
+When a `static_archive` output is enabled and a reviewed service has recording parts,
+editors can open **Private service download link** on the sermon review page. Georg
+trims the current revision's `service_start_ms .. service_end_ms` span to a
+full-service MP4 in either Compact 720p (about 500 MB/hour) or Standard 1080p (about
+1 GB/hour), then stores it as `share/<256-bit-token>/<date>-<slug>-service.mp4`.
+The job runs in the background worker because trimming and encoding long services can
+take minutes.
+
+The URL is unguessable but not password-protected: anyone with it can download the
+video. It is served as an attachment with `Cache-Control: private, no-store`, is
+disallowed in `robots.txt`, and never appears in archive pages, `catalog.json`,
+`latest.json`, `search/index.json`, `sitemap.xml`, or `feed.xml`. Archive rebuilds and
+routine convergence never delete `share/` objects. Creating a replacement link deletes
+the previous object after the new upload, and **Revoke link** deletes the object and
+clears the review-page state immediately.
+
+The control appears only when the sermon revision's recording parts may contain video;
+an audio-only service has no service MP4 to share. If retention cleanup later removes the
+original recording, an existing link can still be copied or revoked but cannot be
+replaced.
+
+Use these links only for private circumstances such as funerals, baptisms, shut-ins,
+or special services. Send the URL directly to the intended people rather than posting
+it anywhere public.
 
 ## Dial-a-Sermon phone manifest
 

@@ -39,7 +39,7 @@ from georg.core.types import (
 )
 from georg.db.marq_store import MarqRepository
 from georg.db.models import Artifact, Service
-from georg.db.module_store import make_secret_resolver
+from georg.db.module_store import make_secret_resolver, output_config_version
 from georg.db.repositories import (
     ActivityRepository,
     ArtifactRepository,
@@ -431,6 +431,48 @@ def render_revision(
         log.info("revision %d: rendered (%s)", revision_id, result.timings)
 
 
+def _fetch_service_media(
+    config: GeorgConfig,
+    sessions: sessionmaker[Session],
+    service_id: int,
+    item: SourceItem,
+    included: tuple[SourcePart, ...],
+    input_name: object,
+    dest_dir: Path,
+) -> tuple[Sequence[MediaInput], InputSource, SourceItem]:
+    if not included:
+        raise ModuleError(f"service {service_id} has no included recording parts")
+    item = item.model_copy(update={"parts": included})
+    input_cfg = _input_config(config, input_name)
+    source = build_input(input_cfg, resolver=make_secret_resolver(sessions))
+    if isinstance(source, MediaInputSource):
+        parts: Sequence[MediaInput] = source.fetch_media(item, dest_dir)
+    else:
+        parts = source.fetch(item, dest_dir)
+    _stamp_worked(sessions, input_cfg.version_id)
+    return parts, source, item
+
+
+def fetch_service_media(
+    config: GeorgConfig,
+    sessions: sessionmaker[Session],
+    service_id: int,
+    item: SourceItem,
+    included: tuple[SourcePart, ...],
+    input_name: object,
+    dest_dir: Path,
+) -> Sequence[MediaInput]:
+    """Fetch one service's selected parts through its configured input.
+
+    Inputs implementing `MediaInputSource` may return streamable remote media instead
+    of filling disk; older inputs use their ordinary local fetch contract.
+    """
+    parts, _source, _item = _fetch_service_media(
+        config, sessions, service_id, item, included, input_name, dest_dir
+    )
+    return parts
+
+
 def _run(
     config: GeorgConfig,
     sessions: sessionmaker[Session],
@@ -446,17 +488,10 @@ def _run(
     transcribe_sermon: bool = True,
     format_transcript: bool = True,
 ) -> tuple[LocalRunResult, Path, set[Path], _BulletinDocument | None, Sequence[MediaInput]]:
-    if not included:
-        raise ModuleError(f"service {service_id} has no included recording parts")
     work = config.data_dir / "work" / str(service_id)
-    item = item.model_copy(update={"parts": included})
-    input_cfg = _input_config(config, input_name)
-    source = build_input(input_cfg, resolver=make_secret_resolver(sessions))
-    if isinstance(source, MediaInputSource):
-        parts: Sequence[MediaInput] = source.fetch_media(item, work / "parts")
-    else:
-        parts = source.fetch(item, work / "parts")
-    _stamp_worked(sessions, input_cfg.version_id)
+    parts, source, item = _fetch_service_media(
+        config, sessions, service_id, item, included, input_name, work / "parts"
+    )
     out_dir = work / "out"
     shutil.rmtree(out_dir, ignore_errors=True)
     document_texts: Mapping[str, str] = {}
@@ -1719,26 +1754,41 @@ class LegacyJsonlImportResult:
     source_paths: dict[str, tuple[str, ...]]
 
 
-def _build_static_archive_output(
-    config: GeorgConfig, sessions: sessionmaker[Session], output_name: str
+def _static_archive_from_config(
+    config: GeorgConfig, sessions: sessionmaker[Session], target_config: OutputConfig
 ) -> "StaticArchiveOutput":
     from georg.modules.outputs.static_archive import StaticArchiveOutput
 
+    output = build_output(
+        target_config,
+        timezone=config.timezone,
+        resolver=make_secret_resolver(sessions),
+        data_dir=config.data_dir,
+    )
+    if not isinstance(output, StaticArchiveOutput):
+        raise ModuleError(f"output {target_config.name!r} is not a static_archive output")
+    return output
+
+
+def _build_static_archive_output(
+    config: GeorgConfig, sessions: sessionmaker[Session], output_name: str
+) -> "StaticArchiveOutput":
     with sessions() as session:
         _require_active(session)
     target_config = next((c for c in config.outputs if c.name == output_name), None)
     if target_config is None:
         raise ModuleError(f"no output named {output_name!r}")
-    resolver = make_secret_resolver(sessions)
-    output = build_output(
-        target_config,
-        timezone=config.timezone,
-        resolver=resolver,
-        data_dir=config.data_dir,
-    )
-    if not isinstance(output, StaticArchiveOutput):
-        raise ModuleError(f"output {output_name!r} does not support legacy import")
-    return output
+    return _static_archive_from_config(config, sessions, target_config)
+
+
+def build_static_archive_output_version(
+    config: GeorgConfig, sessions: sessionmaker[Session], output_name: str, version_id: int
+) -> "StaticArchiveOutput":
+    """Build one immutable database output version for object-lifecycle operations."""
+    with sessions() as session:
+        _require_active(session)
+        target_config = output_config_version(session, output_name, version_id)
+    return _static_archive_from_config(config, sessions, target_config)
 
 
 def import_legacy_jsonl(
