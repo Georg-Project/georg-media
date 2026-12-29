@@ -75,6 +75,8 @@ HIDDEN_FIELDS: Final[dict[str, frozenset[str]]] = {
             "heading_font_family",
             "body_font_size_px",
             "allow_insecure_base_url",
+            "intro_path",
+            "outro_path",
         }
     ),
 }
@@ -104,6 +106,18 @@ ASSET_FIELDS: Final[dict[str, tuple[AssetFieldSpec, ...]]] = {
             "Favicon (optional)",
             ".png,image/png,.ico,image/x-icon",
             "PNG or ICO, at most 64 KiB. When cleared, the logo is used instead.",
+        ),
+        AssetFieldSpec(
+            "intro",
+            "Intro video (optional)",
+            ".mp4,video/mp4,.mov,video/quicktime",
+            "MP4 or QuickTime, at most 200 MiB. Prepended to every archive sermon video.",
+        ),
+        AssetFieldSpec(
+            "outro",
+            "Outro video (optional)",
+            ".mp4,video/mp4,.mov,video/quicktime",
+            "MP4 or QuickTime, at most 200 MiB. Appended to every archive sermon video.",
         ),
     ),
     "youtube": (

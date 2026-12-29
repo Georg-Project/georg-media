@@ -45,6 +45,10 @@ class MediaError(ModuleError):
     """ffmpeg or ffprobe failed, or produced output that does not check out."""
 
 
+class AudioTimelineDurationUnknownError(MediaError):
+    """A reliable decoded-audio timeline cannot be established."""
+
+
 @dataclass(frozen=True)
 class MediaInfo:
     duration_ms: int
@@ -182,33 +186,74 @@ def _packet_probe_args(target: str) -> list[str]:
     ]
 
 
+def _decoded_audio_probe_args(target: str) -> list[str]:
+    return [
+        FFPROBE,
+        "-v",
+        "error",
+        "-select_streams",
+        "a:0",
+        "-show_entries",
+        "frame=nb_samples:stream=sample_rate",
+        "-print_format",
+        "json",
+        target,
+    ]
+
+
 def _packet_audio_duration(out: str, name: object) -> int:
     data = json.loads(out)
-    total = sum(
-        float(packet["duration_time"])
-        for packet in data.get("packets", [])
-        if isinstance(packet, dict) and packet.get("duration_time") is not None
-    )
+    packets = [packet for packet in data.get("packets", []) if isinstance(packet, dict)]
+    if not packets or any(packet.get("duration_time") is None for packet in packets):
+        raise AudioTimelineDurationUnknownError(f"{name}: audio packet duration unknown")
+    total = sum(float(packet["duration_time"]) for packet in packets)
     if total <= 0:
-        raise MediaError(f"{name}: audio packet duration unknown")
+        raise AudioTimelineDurationUnknownError(f"{name}: audio packet duration unknown")
     return round(total * 1000)
 
 
+def _decoded_audio_duration(out: str, name: object) -> int:
+    data = json.loads(out)
+    streams = data.get("streams", [])
+    sample_rate_raw = streams[0].get("sample_rate") if streams else None
+    frames = [frame for frame in data.get("frames", []) if isinstance(frame, dict)]
+    if not frames or any(frame.get("nb_samples") is None for frame in frames):
+        raise AudioTimelineDurationUnknownError(f"{name}: decoded audio duration unknown")
+    samples = sum(int(frame["nb_samples"]) for frame in frames)
+    try:
+        sample_rate = int(sample_rate_raw) if sample_rate_raw is not None else 0
+    except (TypeError, ValueError):
+        sample_rate = 0
+    if samples <= 0 or sample_rate <= 0:
+        raise AudioTimelineDurationUnknownError(f"{name}: decoded audio duration unknown")
+    return round(samples * 1000 / sample_rate)
+
+
+def _audio_duration(
+    target: str,
+    name: object,
+    *,
+    retryable: bool = False,
+    remote: RemoteMedia | None = None,
+) -> int:
+    packet_probe = _run(_packet_probe_args(target), retryable=retryable, remote=remote)
+    try:
+        return _packet_audio_duration(packet_probe, name)
+    except AudioTimelineDurationUnknownError:
+        decoded_probe = _run(_decoded_audio_probe_args(target), retryable=retryable, remote=remote)
+        return _decoded_audio_duration(decoded_probe, name)
+
+
 def packet_audio_duration_ms(path: Path) -> int:
-    """Sum audio packet durations when container metadata is missing or unreliable."""
-    return _packet_audio_duration(_run(_packet_probe_args(str(path))), path)
+    """Return the duration of the decoded audio timeline."""
+    return _audio_duration(str(path), path)
 
 
 def packet_audio_duration_media(part: MediaInput) -> int:
-    """Sum audio packet durations for a local or streamable remote input."""
+    """Return decoded-audio duration for a local or streamable remote input."""
     if isinstance(part, RemoteMedia):
         with range_proxy.serve_remote(part) as url:
-            out = _run(
-                _packet_probe_args(url),
-                retryable=True,
-                remote=part,
-            )
-        return _packet_audio_duration(out, part.name)
+            return _audio_duration(url, part.name, retryable=True, remote=part)
     return packet_audio_duration_ms(part)
 
 

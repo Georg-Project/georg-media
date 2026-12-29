@@ -17,6 +17,7 @@ from georg.media import (
     transcode_pcm_s16le_16k,
     verify_decode,
 )
+from georg.media.ffmpeg import packet_audio_duration_ms
 
 pytestmark = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")
 
@@ -68,6 +69,35 @@ def test_verify_rejects_wrong_duration_and_garbage(tmp_path: Path) -> None:
     junk.write_bytes(b"not audio" * 100)
     with pytest.raises(MediaError):
         verify_decode(junk)
+
+
+def test_packet_audio_duration_ignores_video_only_tail(tmp_path: Path) -> None:
+    source = tmp_path / "tail.mkv"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=duration=2:size=64x64:rate=10",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=44100:duration=1",
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "alac",
+            str(source),
+        ],
+        check=True,
+    )
+
+    assert probe(source).duration_ms == 2000
+    assert abs(packet_audio_duration_ms(source) - 1000) < 30
 
 
 def test_transcode_pcm_s16le_16k_writes_raw_mono_pcm(tmp_path: Path) -> None:

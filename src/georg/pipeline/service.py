@@ -8,7 +8,7 @@ import logging
 import mimetypes
 import shutil
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
@@ -57,6 +57,7 @@ from georg.media import ffmpeg
 from georg.media.video import (
     MP4_MIME,
     VIDEO_ENGINE_VERSION,
+    MissingSourceVideoError,
     VideoEncodingProfile,
     VideoMode,
     VideoReadingSpan,
@@ -638,6 +639,8 @@ class _VideoOutputOptions(BaseModel):
     intro_path: str = ""
     outro_path: str = ""
     video_bitrate_kbps: int = Field(default=3300, gt=0)
+    video_width: int = Field(default=1920, gt=0, multiple_of=2)
+    video_height: int = Field(default=1080, gt=0, multiple_of=2)
     draw_overlay_badges: bool = True
     transition_fade_ms: int = Field(default=500, ge=0)
 
@@ -662,6 +665,8 @@ class _VideoRequirement:
 
 
 def _is_video_output(output: OutputConfig) -> bool:
+    if output.type == "static_archive":
+        return output.options.get("include_sermon_video") is True
     return output.type == "youtube" or "video_mode" in output.options
 
 
@@ -671,7 +676,8 @@ def video_rendition_names(outputs: Iterable[OutputConfig]) -> set[str]:
     for output in outputs:
         if not _is_video_output(output):
             continue
-        rendition = output.options.get("video_rendition", "sermon_video")
+        default_rendition = "archive_video" if output.type == "static_archive" else "sermon_video"
+        rendition = output.options.get("video_rendition", default_rendition)
         if isinstance(rendition, str) and rendition:
             names.add(rendition)
     return names
@@ -682,8 +688,16 @@ def _parse_video_options(
 ) -> _VideoOutputOptions | None:
     if not _is_video_output(output):
         return None
+    values = dict(options)
+    if output.type == "static_archive":
+        values.setdefault("video_mode", "sermon_only")
+        values.setdefault("video_rendition", "archive_video")
+        values.setdefault("video_bitrate_kbps", 1000)
+        values.setdefault("video_width", 1280)
+        values.setdefault("video_height", 720)
+        values.setdefault("transition_fade_ms", 1000)
     try:
-        return _VideoOutputOptions.model_validate(dict(options))
+        return _VideoOutputOptions.model_validate(values)
     except ValidationError as exc:
         raise ConfigError(f"output {output.name!r}: invalid video options: {exc}") from exc
 
@@ -759,7 +773,7 @@ def _video_requirements(
     requirements: list[_VideoRequirement] = []
     for output in config.outputs:
         raw = dict(output.options)
-        if output.type != "youtube" and "video_mode" not in raw:
+        if not _is_video_output(output):
             continue
         try:
             resolved = (
@@ -783,7 +797,11 @@ def _video_requirements(
         intro_asset = str(raw.get("intro_asset") or "") or None
         outro_asset = str(raw.get("outro_asset") or "") or None
         profile = VideoEncodingProfile(
+            width=options.video_width,
+            height=options.video_height,
+            fps=30,
             video_bitrate_kbps=options.video_bitrate_kbps,
+            audio_bitrate_kbps=128,
             draw_overlay_badges=options.draw_overlay_badges,
             transition_fade_ms=options.transition_fade_ms,
         )
@@ -866,18 +884,6 @@ def _rendered_video_cache_keys(
     return rendered
 
 
-def _probe_input_part(part: MediaInput, cache: StageCache) -> ffmpeg.MediaInfo:
-    """Probe one input part, reusing the audio pipeline's cache for remote media."""
-    if isinstance(part, RemoteMedia):
-        cached = cache.text(
-            "probe",
-            cache.key(part.key),
-            lambda: json.dumps(asdict(ffmpeg.probe_media(part, retryable=True))),
-        )[0]
-        return ffmpeg.MediaInfo(**json.loads(cached))
-    return ffmpeg.probe_media(part)
-
-
 def _media_source_cache_key(parts: Sequence[MediaInput]) -> str:
     stats: list[object] = []
     for part in parts:
@@ -919,12 +925,6 @@ def _render_video_files(
             )
     if not renderable:
         return {}, {}
-    if not any(_probe_input_part(part, cache).has_video for part in parts):
-        log.warning(
-            "service %d: source recording has no video streams; skipping video renditions",
-            service_id,
-        )
-        return {}, {}
     with sessions() as session:
         service = ServiceRepository(session).get(service_id)
         already = _rendered_video_cache_keys(session, service, source_part_refs)
@@ -945,18 +945,28 @@ def _render_video_files(
             req: _VideoRequirement = requirement,
             path: Path = video_path,
             side: Path = sidecar,
-        ) -> dict[str, object]:
+        ) -> dict[str, object] | None:
             path.parent.mkdir(parents=True, exist_ok=True)
-            rendered = render_video(
-                parts,
-                req.mode,
-                boundaries,
-                path,
-                readings=req.readings,
-                intro=req.intro_path,
-                outro=req.outro_path,
-                profile=req.profile,
-            )
+            try:
+                rendered = render_video(
+                    parts,
+                    req.mode,
+                    boundaries,
+                    path,
+                    readings=req.readings,
+                    intro=req.intro_path,
+                    outro=req.outro_path,
+                    profile=req.profile,
+                )
+            except (MissingSourceVideoError, ffmpeg.AudioTimelineDurationUnknownError) as exc:
+                log.warning(
+                    "service %d: output %s cannot render video rendition %s: %s",
+                    service_id,
+                    req.output_name,
+                    req.rendition,
+                    exc,
+                )
+                return None
             payload: dict[str, object] = {
                 "duration_ms": rendered.duration_ms,
                 "chapters": [
@@ -983,6 +993,8 @@ def _render_video_files(
                 payload = loaded
         if payload is None:
             payload = produce()
+        if payload is None:
+            continue
         files[requirement.rendition] = video_path
         metadata_by_name[requirement.rendition] = {
             "media_type": MP4_MIME,

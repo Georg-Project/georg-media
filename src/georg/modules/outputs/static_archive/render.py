@@ -734,6 +734,31 @@ def bulletin_href(options: StaticArchiveOptions, state: dict[str, Any]) -> str |
     return href
 
 
+def video_href(options: StaticArchiveOptions, state: dict[str, Any]) -> str | None:
+    """Public URL of a state's permanent sermon video, gated by the video option."""
+    if not options.include_sermon_video:
+        return None
+    video = state.get("video")
+    if not isinstance(video, dict):
+        return None
+    key = video.get("key")
+    return audio_url(options, str(key)) if key else None
+
+
+def video_payload(options: StaticArchiveOptions, state: dict[str, Any]) -> dict[str, Any] | None:
+    """Public video metadata for machine-readable archive documents."""
+    url = video_href(options, state)
+    video = state.get("video")
+    if url is None or not isinstance(video, dict):
+        return None
+    return {
+        "url": url,
+        "sha256": video.get("sha256"),
+        "size_bytes": video.get("size_bytes"),
+        "mime": video.get("mime") or "video/mp4",
+    }
+
+
 def _audio_duration_seconds(audio: object) -> int | None:
     if not isinstance(audio, dict):
         return None
@@ -1028,17 +1053,24 @@ def sermon_page(
     if meta.get("topics"):
         chips = "".join(_topic_link(topic, root, context) for topic in meta["topics"])
         topics = f'<p class="topic-chips">{chips}</p>'
+    tracking_attrs = (
+        f' data-georg-sermon-key="{esc(state.get("publication_key") or "")}"'
+        f' data-georg-sermon-title="{esc(title)}"'
+        f' data-georg-sermon-date="{esc(state.get("service_date") or "")}"'
+        ' data-georg-source="archive"'
+    )
+    video_player = ""
+    video_src = video_href(options, state)
+    if video_src:
+        video_player = (
+            f'<video class="video-player" controls preload="metadata" playsinline '
+            f'src="{esc(video_src)}"{tracking_attrs}></video>'
+        )
     audio = state.get("audio")
     player = ""
     if audio:
         src = audio_src(options, audio)
         if src:
-            tracking_attrs = (
-                f' data-georg-sermon-key="{esc(state.get("publication_key") or "")}"'
-                f' data-georg-sermon-title="{esc(title)}"'
-                f' data-georg-sermon-date="{esc(state.get("service_date") or "")}"'
-                ' data-georg-source="archive"'
-            )
             player = (
                 f'<audio class="audio-player" controls preload="metadata" src="{esc(src)}"'
                 f"{tracking_attrs}></audio>"
@@ -1063,7 +1095,7 @@ def sermon_page(
         transcript = f'<section class="transcript"><h2>Transcript</h2>\n{rendered}</section>'
     body = (
         f"<article>\n<h1>{esc(title)}</h1>\n{meta_line}\n{topics}\n{summary}\n{scripture}\n"
-        f"{player}\n{bulletin_link}\n{transcript}\n</article>"
+        f"{video_player}\n{player}\n{bulletin_link}\n{transcript}\n</article>"
     )
     return page_shell(options, branding, title=title, body=body, depth=3)
 
@@ -1584,6 +1616,8 @@ def latest_json(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> 
             ),
             "sermon_url": sermon_url(options, state["canonical_path"]),
             "bulletin_url": bulletin_href(options, state),
+            "video_url": video_href(options, state),
+            "video": video_payload(options, state),
         }
     payload = {"schema": 1, "sermon": sermon, "archive_url": options.base}
     return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()

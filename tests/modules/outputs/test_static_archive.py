@@ -63,6 +63,26 @@ class FakeS3:
         self.content_types[key] = content_type
         self.hashes[key] = hashlib.sha256(data).hexdigest()
 
+    def put_file(
+        self,
+        key: str,
+        path: Path,
+        *,
+        content_type: str,
+        cache_control: str,
+        content_disposition: str | None = None,
+    ) -> None:
+        chunks = []
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                chunks.append(chunk)
+        self.put(
+            key,
+            b"".join(chunks),
+            content_type=content_type,
+            cache_control=cache_control,
+        )
+
     def get(self, key: str) -> bytes | None:
         return self.objects.get(key)
 
@@ -236,6 +256,149 @@ def publish_one(store: FakeS3, tmp_path: Path, **kwargs: Any) -> StaticArchiveOu
     output = make_output(store, **kwargs)
     output.publish(make_request(tmp_path))
     return output
+
+
+def with_archive_video(request: PublicationRequest, tmp_path: Path) -> PublicationRequest:
+    video = b"fake permanent archive video bytes" * 100
+    path = tmp_path / "archive-video.mp4"
+    path.write_bytes(video)
+    request.files["archive_video"] = ArtifactRef(
+        path=path,
+        sha256=hashlib.sha256(video).hexdigest(),
+        size=len(video),
+        mime="video/mp4",
+        duration_ms=1_800_000,
+    )
+    return request
+
+
+def test_sermon_video_disabled_ignores_video_rendition(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store)
+    assert output.renditions == frozenset({"sermon"})
+    output.publish(with_archive_video(make_request(tmp_path), tmp_path))
+
+    assert not any(key.startswith("assets/video/") for key in store.objects)
+    state_key = next(key for key in store.objects if key.startswith("_meta/publications/"))
+    state = json.loads(store.objects[state_key])
+    assert "video" not in state
+    html = store.objects[state["canonical_path"] + "index.html"].decode()
+    assert "<video" not in html
+    latest = json.loads(store.objects["latest.json"])
+    assert latest["sermon"]["video_url"] is None
+    assert latest["sermon"]["video"] is None
+
+
+def test_sermon_video_publish_latest_tracking_and_idempotent_upload(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store, include_sermon_video=True)
+    assert output.renditions == frozenset({"sermon", "archive_video"})
+    assert output.required_renditions == frozenset({"sermon"})
+    request = with_archive_video(make_request(tmp_path), tmp_path)
+    artifact = request.files["archive_video"]
+    output.publish(request)
+
+    video_key = f"assets/video/{artifact.sha256}.mp4"
+    assert store.objects[video_key] == artifact.path.read_bytes()
+    assert store.content_types[video_key] == "video/mp4"
+    assert store.cache_control[video_key] == "public, max-age=31536000, immutable"
+    assert store.puts.count(video_key) == 1
+
+    state_key = next(key for key in store.objects if key.startswith("_meta/publications/"))
+    state = json.loads(store.objects[state_key])
+    assert state["video"] == {
+        "key": video_key,
+        "sha256": artifact.sha256,
+        "size_bytes": artifact.size,
+        "mime": "video/mp4",
+    }
+    html = store.objects[state["canonical_path"] + "index.html"].decode()
+    assert '<video class="video-player" controls preload="metadata" playsinline' in html
+    assert 'data-georg-sermon-key="georg:test:service-1:archive"' in html
+    assert 'data-georg-sermon-title="Great Expectations"' in html
+    assert 'data-georg-sermon-date="2026-11-01"' in html
+    assert 'data-georg-source="archive"' in html
+    assert "<audio" in html
+    latest = json.loads(store.objects["latest.json"])
+    expected_url = f"https://sermons.example.org/{video_key}"
+    assert latest["sermon"]["video_url"] == expected_url
+    assert latest["sermon"]["video"] == {
+        "url": expected_url,
+        "sha256": artifact.sha256,
+        "size_bytes": artifact.size,
+        "mime": "video/mp4",
+    }
+    assert "Watch video" in store.objects["embed/latest.js"].decode()
+    assert "<video" not in store.objects["embed/latest.js"].decode().lower()
+
+    output.publish(with_archive_video(make_request(tmp_path), tmp_path))
+    assert store.puts.count(video_key) == 1
+
+
+def test_republish_without_video_replaces_stale_video_state(tmp_path: Path) -> None:
+    store = FakeS3()
+    output = make_output(store, include_sermon_video=True)
+    output.publish(with_archive_video(make_request(tmp_path), tmp_path))
+    output.publish(make_request(tmp_path))
+
+    state_key = next(key for key in store.objects if key.startswith("_meta/publications/"))
+    state = json.loads(store.objects[state_key])
+    assert "video" not in state
+    assert "<video" not in store.objects[state["canonical_path"] + "index.html"].decode()
+    assert json.loads(store.objects["latest.json"])["sermon"]["video_url"] is None
+
+
+def test_archive_video_dimensions_must_be_even() -> None:
+    from pydantic import ValidationError
+
+    base = {
+        "bucket": "archive",
+        "base_url": "https://sermons.example.org",
+        "church_name": "Example Church",
+        "archive_title": "Example Church Sermons",
+        "accent": "#354f8c",
+    }
+    with pytest.raises(ValidationError, match="multiple of 2"):
+        StaticArchiveOptions.model_validate({**base, "video_width": 1279})
+    with pytest.raises(ValidationError, match="multiple of 2"):
+        StaticArchiveOptions.model_validate({**base, "video_height": 721})
+
+
+def test_phone_renditions_can_combine_with_sermon_video() -> None:
+    store = FakeS3()
+    config = OutputConfig(
+        name="archive",
+        type="static_archive",
+        options={
+            "bucket": "sermons-bucket",
+            "region": "us-east-2",
+            "base_url": "https://sermons.example.org",
+            "church_name": "Example Church",
+            "archive_title": "Sermon Archive",
+            "accent": "#354f8c",
+            "include_sermon_video": True,
+            "phone_sermon_rendition": "sermon_phone",
+        },
+        renditions=("sermon", "sermon_phone"),
+    )
+    output = StaticArchiveOutput(config, store=store, clock=fixed_clock)
+    assert output.renditions == frozenset({"sermon", "sermon_phone", "archive_video"})
+    assert output.required_renditions == frozenset({"sermon"})
+
+
+def test_sermon_video_enabled_without_video_artifact_publishes_audio_only(
+    tmp_path: Path,
+) -> None:
+    store = FakeS3()
+    output = make_output(store, include_sermon_video=True)
+    output.publish(make_request(tmp_path))
+
+    assert not any(key.startswith("assets/video/") for key in store.objects)
+    state_key = next(key for key in store.objects if key.startswith("_meta/publications/"))
+    state = json.loads(store.objects[state_key])
+    assert "video" not in state
+    assert "<video" not in store.objects[state["canonical_path"] + "index.html"].decode()
+    assert json.loads(store.objects["latest.json"])["sermon"]["video_url"] is None
 
 
 def test_same_day_same_title_sermons_publish_to_distinct_pages(tmp_path: Path) -> None:
@@ -1712,6 +1875,67 @@ def test_boto3_store_bounded_prefix_list() -> None:
     store = Boto3ObjectStore(FakeClient(), "sermons")  # type: ignore[arg-type]
     assert store.list_keys("georg/", max_keys=1) == ["georg/index.html"]
     assert calls == [{"Bucket": "sermons", "Prefix": "georg/", "MaxKeys": 1}]
+
+
+def test_boto3_put_file_streams_with_object_headers(tmp_path: Path) -> None:
+    from georg.modules.outputs.static_archive.storage import Boto3ObjectStore
+
+    path = tmp_path / "video.mp4"
+    payload = b"streaming video payload" * 1000
+    path.write_bytes(payload)
+    uploads: list[tuple[str, str, str, dict[str, Any]]] = []
+
+    class FakeClient:
+        def upload_file(
+            self, filename: str, bucket: str, key: str, *, ExtraArgs: dict[str, Any]
+        ) -> None:
+            uploads.append((filename, bucket, key, ExtraArgs))
+
+        def put_object(self, **kwargs: Any) -> None:
+            raise AssertionError("large files must not use buffered put_object")
+
+    store = Boto3ObjectStore(FakeClient(), "sermons")  # type: ignore[arg-type]
+    store.put_file(
+        "georg/assets/video/object.mp4",
+        path,
+        content_type="video/mp4",
+        cache_control="public, max-age=31536000, immutable",
+        content_disposition='inline; filename="sermon.mp4"',
+    )
+    assert len(uploads) == 1
+    filename, bucket, key, extra = uploads[0]
+    assert filename == str(path)
+    assert bucket == "sermons"
+    assert key == "georg/assets/video/object.mp4"
+    assert extra["ContentType"] == "video/mp4"
+    assert extra["CacheControl"] == "public, max-age=31536000, immutable"
+    assert extra["ContentDisposition"] == 'inline; filename="sermon.mp4"'
+    assert extra["Metadata"] == {"sha256": hashlib.sha256(payload).hexdigest()}
+
+
+def test_scoped_put_file_enforces_write_boundary(tmp_path: Path) -> None:
+    from georg.modules.outputs.static_archive.storage import ScopedObjectStore, WriteBoundaryError
+
+    path = tmp_path / "video.mp4"
+    path.write_bytes(b"video")
+    backing = FakeS3()
+    scoped = ScopedObjectStore(backing, "georg/")
+    with pytest.raises(WriteBoundaryError):
+        scoped.put_file(
+            "other/assets/video/x.mp4",
+            path,
+            content_type="video/mp4",
+            cache_control="immutable",
+        )
+    scoped.put_file(
+        "georg/assets/video/x.mp4",
+        path,
+        content_type="video/mp4",
+        cache_control="immutable",
+    )
+    assert backing.objects["georg/assets/video/x.mp4"] == b"video"
+    assert backing.content_types["georg/assets/video/x.mp4"] == "video/mp4"
+    assert backing.cache_control["georg/assets/video/x.mp4"] == "immutable"
 
 
 # ----- ADR 0007 PR 3: external audio publication states ---------------------
@@ -4157,3 +4381,26 @@ def test_embed_js_and_activity_js_are_mutable_short_ttl(tmp_path: Path) -> None:
     assert "immutable" not in store.cache_control["embed/latest.js"]
     assert "immutable" not in store.cache_control["assets/activity.js"]
     assert "immutable" not in store.cache_control["embed/latest.html"]
+
+
+def test_static_archive_module_boundary_has_no_core_layer_imports() -> None:
+    import ast
+
+    root = Path(__file__).parents[3] / "src" / "georg" / "modules" / "outputs" / "static_archive"
+    forbidden = ("georg.db", "georg.jobs", "georg.web", "georg.pipeline")
+    offenders: list[str] = []
+    for path in root.glob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                names = [node.module or ""]
+            else:
+                continue
+            offenders.extend(
+                f"{path.name}:{name}"
+                for name in names
+                if any(name == prefix or name.startswith(prefix + ".") for prefix in forbidden)
+            )
+    assert offenders == []

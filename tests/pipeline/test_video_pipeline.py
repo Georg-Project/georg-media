@@ -3,6 +3,7 @@ import dataclasses
 import json
 import re
 import subprocess
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -12,8 +13,8 @@ from test_local_run import processors
 
 from georg.core.assets import store_asset
 from georg.core.config import GeorgConfig, OutputConfig
-from georg.core.errors import ModuleError
-from georg.core.types import BoundaryProposal, ExternalRef, ServiceBoundaries
+from georg.core.errors import ConfigError, ModuleError
+from georg.core.types import BoundaryProposal, ExternalRef, SermonMetadata, ServiceBoundaries
 from georg.db.engine import session_factory
 from georg.db.repositories import ArtifactRepository, SermonRepository, ServiceRepository
 from georg.jobs.queue import JobQueue
@@ -68,6 +69,7 @@ def make_video(path: Path, seconds: float, *, freq: int = 440) -> Path:
 
 
 def make_audio(path: Path, seconds: float) -> Path:
+    codec = {".m4a": "aac", ".mkv": "alac"}.get(path.suffix, "libmp3lame")
     subprocess.run(
         [
             ffmpeg.FFMPEG,
@@ -80,7 +82,7 @@ def make_audio(path: Path, seconds: float) -> Path:
             "-i",
             f"sine=frequency=440:sample_rate=44100:duration={seconds}",
             "-c:a",
-            "libmp3lame",
+            codec,
             str(path),
         ],
         check=True,
@@ -526,3 +528,222 @@ def test_readings_video_lifecycle_caching_and_actionable_publish_error(
     description = initiation["snippet"]["description"]
     assert re.search(r"(?m)^\d+:\d\d Romans 5:1-11$", description)
     assert re.search(r"(?m)^\d+:\d\d Sermon$", description)
+
+
+def static_archive_output_options(**extra: Any) -> dict[str, Any]:
+    return {
+        "bucket": "sermons-bucket",
+        "region": "us-east-2",
+        "base_url": "https://sermons.example.org",
+        "video_bitrate_kbps": 300,
+        "transition_fade_ms": 0,
+        **extra,
+    }
+
+
+def archive_video_artifacts(engine, service_id: int):  # type: ignore[no-untyped-def]
+    with session_factory(engine)() as session:
+        return [
+            artifact
+            for artifact in ArtifactRepository(session).for_service(service_id)
+            if artifact.meta.get("name") == "archive_video"
+        ]
+
+
+def static_archive_video_config(tmp_path: Path, **extra: Any) -> GeorgConfig:
+    base = video_config(tmp_path, output_options(video_mode="sermon_only"))
+    static_archive = OutputConfig(
+        name="archive",
+        type="static_archive",
+        options=static_archive_output_options(**extra),
+    )
+    return base.model_copy(update={"outputs": (static_archive,)})
+
+
+def test_static_archive_default_does_no_video_work(
+    tmp_path: Path,
+    engine,
+    monkeypatch: pytest.MonkeyPatch,  # type: ignore[no-untyped-def]
+) -> None:
+    config = static_archive_video_config(tmp_path)
+
+    def forbidden(*args: object, **kwargs: object) -> None:
+        raise AssertionError("static archive video renderer called while disabled")
+
+    monkeypatch.setattr(pipeline_service, "render_video", forbidden)
+    service_id, _sermon_id, revision_id = process_one(config, engine)
+    assert revision_id is not None
+    assert archive_video_artifacts(engine, service_id) == []
+
+
+def test_static_archive_video_renders_dec005_archive_profile(tmp_path: Path, engine) -> None:  # type: ignore[no-untyped-def]
+    config = static_archive_video_config(tmp_path, include_sermon_video=True)
+    service_id, sermon_id, revision_id = process_one(config, engine)
+    assert revision_id is not None
+    [video] = archive_video_artifacts(engine, service_id)
+    path = LocalStore.for_data_dir(config.data_dir).path(video.sha256)
+
+    probe = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-print_format",
+            "json",
+            "-show_entries",
+            "stream=codec_type,codec_name,width,height,avg_frame_rate",
+            str(path),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    streams = json.loads(probe)["streams"]
+    video_stream = next(stream for stream in streams if stream["codec_type"] == "video")
+    audio_stream = next(stream for stream in streams if stream["codec_type"] == "audio")
+    assert video_stream["codec_name"] == "h264"
+    assert (video_stream["width"], video_stream["height"]) == (1280, 720)
+    assert video_stream["avg_frame_rate"] == "30/1"
+    assert audio_stream["codec_name"] == "aac"
+    data = path.read_bytes()
+    assert data.find(b"moov") < data.find(b"mdat"), "archive MP4 must use faststart ordering"
+    assert video.meta["video_mode"] == "sermon_only"
+
+    target = FileDropTarget("archive_video")
+    assert publish_sermon(config, session_factory(engine), sermon_id, outputs=[target]) == {
+        "archive": "published"
+    }
+    assert target.requests[0].files["archive_video"].mime == MP4_MIME
+    assert target.requests[0].files["archive_video"].sha256 == video.sha256
+
+
+def test_static_archive_video_audio_only_source_skips_video_gracefully(
+    tmp_path: Path, engine
+) -> None:  # type: ignore[no-untyped-def]
+    config = static_archive_video_config(tmp_path, include_sermon_video=True)
+    source = tmp_path / "input" / "SPX 11.01.26" / "service.mp4"
+    source.unlink()
+    make_audio(source.with_suffix(".mp3"), 2)
+    service_id, _sermon_id, revision_id = process_one(config, engine)
+    assert revision_id is not None
+    assert archive_video_artifacts(engine, service_id) == []
+
+
+def test_youtube_and_static_archive_video_outputs_coexist_without_collision(
+    tmp_path: Path,
+) -> None:
+    base = video_config(tmp_path, output_options(video_mode="sermon_only"))
+    archive = OutputConfig(
+        name="archive",
+        type="static_archive",
+        options=static_archive_output_options(include_sermon_video=True, video_mode="sermon_only"),
+    )
+    config = base.model_copy(update={"outputs": (base.outputs[0], archive)})
+    requirements = pipeline_service._video_requirements(
+        config,
+        BOUNDS,
+        metadata=SermonMetadata(title="Sermon", service_date=date(2026, 11, 1)),
+        source_part_refs=[],
+    )
+    by_output = {requirement.output_name: requirement for requirement in requirements}
+    assert set(by_output) == {"yt", "archive"}
+    assert by_output["yt"].rendition == "sermon_video"
+    assert by_output["yt"].profile.width == 1920
+    assert by_output["yt"].profile.height == 1080
+    assert by_output["archive"].rendition == "archive_video"
+    assert (by_output["archive"].profile.width, by_output["archive"].profile.height) == (1280, 720)
+    assert by_output["archive"].profile.fps == 30
+    assert by_output["archive"].profile.video_bitrate_kbps == 300
+    assert by_output["archive"].profile.audio_bitrate_kbps == 128
+    assert by_output["archive"].cache_key != by_output["yt"].cache_key
+    assert pipeline_service.video_rendition_names(config.outputs) == {
+        "sermon_video",
+        "archive_video",
+    }
+
+
+def test_odd_archive_video_dimensions_are_config_errors() -> None:
+    output = OutputConfig(
+        name="archive",
+        type="static_archive",
+        options=static_archive_output_options(
+            include_sermon_video=True, video_width=1279, video_height=720
+        ),
+    )
+    with pytest.raises(ConfigError, match="invalid video options"):
+        pipeline_service._parse_video_options(output, output.options)
+
+
+def test_static_archive_mixed_audio_video_parts_do_not_block_sermon_audio(
+    tmp_path: Path, engine
+) -> None:  # type: ignore[no-untyped-def]
+    config = static_archive_video_config(tmp_path, include_sermon_video=True)
+    folder = tmp_path / "input" / "SPX 11.01.26"
+    make_audio(folder / "0-audio.mkv", 1)
+    service_id, _sermon_id, revision_id = process_one(config, engine)
+    assert revision_id is not None
+    assert archive_video_artifacts(engine, service_id) == []
+    with session_factory(engine)() as session:
+        artifacts = ArtifactRepository(session).for_service(service_id)
+    assert any(artifact.meta.get("name") == "sermon" for artifact in artifacts)
+
+
+def test_unused_audio_only_part_does_not_block_video_rendering(tmp_path: Path, engine) -> None:  # type: ignore[no-untyped-def]
+    config = static_archive_video_config(tmp_path, include_sermon_video=True)
+    folder = tmp_path / "input" / "SPX 11.01.26"
+    make_audio(folder / "z-unused-audio.mkv", 1)
+    service_id, _sermon_id, revision_id = process_one(config, engine)
+    assert revision_id is not None
+    assert archive_video_artifacts(engine, service_id) != []
+
+
+def test_packet_duration_mismatch_does_not_turn_mixed_parts_into_render_failure(
+    tmp_path: Path, engine, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    config = static_archive_video_config(tmp_path, include_sermon_video=True)
+    folder = tmp_path / "input" / "SPX 11.01.26"
+    audio_part = folder / "0-audio.m4a"
+    make_audio(audio_part, 1)
+    container_ms = ffmpeg.probe_media(audio_part).duration_ms
+    packet_ms = ffmpeg.packet_audio_duration_media(audio_part)
+    assert container_ms < 1_005 < packet_ms
+    monkeypatch.setattr(
+        f"{__name__}.BOUNDS",
+        ServiceBoundaries(
+            service_start_ms=0,
+            sermon_start_ms=1_005,
+            sermon_end_ms=1_500,
+            service_end_ms=3_000,
+        ),
+    )
+
+    service_id, _sermon_id, revision_id = process_one(config, engine)
+
+    assert revision_id is not None
+    assert archive_video_artifacts(engine, service_id) == []
+    with session_factory(engine)() as session:
+        artifacts = ArtifactRepository(session).for_service(service_id)
+    assert any(artifact.meta.get("name") == "sermon" for artifact in artifacts)
+
+
+def test_audio_only_decoded_tail_does_not_block_review(
+    tmp_path: Path, engine, monkeypatch: pytest.MonkeyPatch
+) -> None:  # type: ignore[no-untyped-def]
+    config = static_archive_video_config(tmp_path, include_sermon_video=True)
+    folder = tmp_path / "input" / "SPX 11.01.26"
+    (folder / "service.mp4").unlink()
+    make_audio(folder / "service.m4a", 1)
+    monkeypatch.setattr(
+        f"{__name__}.BOUNDS",
+        ServiceBoundaries(
+            service_start_ms=0,
+            sermon_start_ms=500,
+            sermon_end_ms=1_005,
+            service_end_ms=1_005,
+        ),
+    )
+
+    service_id, _sermon_id, revision_id = process_one(config, engine)
+
+    assert revision_id is not None
+    assert archive_video_artifacts(engine, service_id) == []

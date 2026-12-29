@@ -36,6 +36,10 @@ VIDEO_ENGINE_VERSION = "1"
 """Bump whenever the rendered output for the same inputs and profile changes."""
 
 
+class MissingSourceVideoError(MediaError):
+    """A source part selected for video rendering has no video stream."""
+
+
 class VideoReadingSpan(Model):
     """One reading cut from the source timeline, with optional badge overlay."""
 
@@ -631,6 +635,20 @@ class VideoRenderResult(Model):
     fps: int
 
 
+def timeline_part_durations_ms(
+    parts: Sequence[MediaInput], part_infos: Sequence[ffmpeg.MediaInfo]
+) -> list[int]:
+    """Source-part durations on the decoded-audio concatenation timeline."""
+    if len(parts) != len(part_infos):
+        raise ValueError("parts and part_infos must have the same length")
+    return [
+        ffmpeg.packet_audio_duration_media(part)
+        if len(parts) > 1 and info.has_audio
+        else info.duration_ms
+        for part, info in zip(parts, part_infos, strict=True)
+    ]
+
+
 def render_video(
     parts: Sequence[MediaInput],
     mode: VideoMode,
@@ -649,16 +667,13 @@ def render_video(
     part_infos = [
         ffmpeg.probe_media(part, retryable=isinstance(part, RemoteMedia)) for part in parts
     ]
+    if not any(info.has_video for info in part_infos):
+        raise MissingSourceVideoError("source parts have no video stream")
     # Review/audio timelines concatenate decoded audio. Compressed-audio packet
     # durations track that decoded length more closely than container metadata:
     # AAC streams commonly decode slightly beyond their advertised duration,
     # while a video stream can also continue after the audio has ended.
-    part_durations = [
-        ffmpeg.packet_audio_duration_media(part)
-        if len(parts) > 1 and info.has_audio
-        else info.duration_ms
-        for part, info in zip(parts, part_infos, strict=True)
-    ]
+    part_durations = timeline_part_durations_ms(parts, part_infos)
     part_audio = [info.has_audio for info in part_infos]
 
     intro_clip = None
@@ -687,6 +702,15 @@ def render_video(
         intro=intro_clip,
         outro=outro_clip,
     )
+    for segment in plan.segments:
+        for piece in segment.pieces:
+            if piece.part_index is None:
+                continue
+            info = part_infos[piece.part_index]
+            part = parts[piece.part_index]
+            name = part.name if isinstance(part, RemoteMedia) else str(part)
+            if not info.has_video:
+                raise MissingSourceVideoError(f"{name}: no video stream in selected source range")
 
     with range_proxy.serve_all(list(parts)) as remote_urls:
         renders: list[_SegmentRender] = []

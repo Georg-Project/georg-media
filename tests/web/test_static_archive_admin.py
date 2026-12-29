@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 
-from georg.core.config import GeorgConfig
+from georg.core.config import GeorgConfig, OutputConfig
 from georg.core.secrets import SECRETS_KEY_ENV, generate_key
 from georg.db.engine import session_factory
 from georg.db.repositories import ModuleConfigRepository, UserRepository
@@ -1056,3 +1056,72 @@ def test_r2_toml_env_archive_endpoint_change_refused(
     )
     assert resp.status_code == 400
     assert "never sent" in resp.text
+
+
+def test_sermon_video_fields_uploads_and_toggle_enqueue_rebuild(
+    env: tuple[TestClient, Engine, GeorgConfig],
+) -> None:
+    client, engine, _ = env
+    _login(client, "root")
+    form = client.get("/admin/inputs-outputs/new?kind=output&module_type=static_archive")
+    for field in (
+        "opt_include_sermon_video",
+        "opt_video_mode",
+        "opt_video_rendition",
+        "opt_video_bitrate_kbps",
+        "opt_video_width",
+        "opt_video_height",
+        "opt_draw_overlay_badges",
+        "opt_transition_fade_ms",
+        "asset_intro",
+        "asset_outro",
+    ):
+        assert field in form.text
+    assert "opt_intro_path" not in form.text
+    assert "opt_outro_path" not in form.text
+
+    _create_archive(client)
+    queue = JobQueue(engine)
+    for job in queue.list(status="queued"):
+        assert queue.cancel(job.id)
+    mod = _module(engine)
+    page = client.get(f"/admin/inputs-outputs/{mod.id}/edit")
+    token = _csrf(page.text)
+    resp = client.post(
+        f"/admin/inputs-outputs/{mod.id}/edit",
+        data=_archive_form(
+            token,
+            opt_include_sermon_video="on",
+            opt_video_mode="sermon_and_readings",
+            opt_video_rendition="archive_video",
+            opt_video_bitrate_kbps="1000",
+            opt_video_width="1280",
+            opt_video_height="720",
+            opt_transition_fade_ms="1000",
+        ),
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303, resp.text[:2000]
+    rebuilds = [
+        job
+        for job in queue.list(status="queued")
+        if job.kind == REBUILD_OUTPUT and job.payload.get("output") == "archive"
+    ]
+    assert len(rebuilds) == 1
+    with session_factory(engine)() as s:
+        version = ModuleConfigRepository(s).current_version(mod.id)
+    options = version.options
+    assert options["include_sermon_video"] is True
+    assert options["video_mode"] == "sermon_and_readings"
+    assert options["video_rendition"] == "archive_video"
+    assert options["video_bitrate_kbps"] == 1000
+    assert options["intro_path"] == ""
+    assert options["outro_path"] == ""
+    from georg.pipeline.service import _parse_video_options
+
+    parsed = _parse_video_options(
+        OutputConfig(name="archive", type="static_archive", options=options), options
+    )
+    assert parsed is not None
+    assert parsed.intro_path == ""
+    assert parsed.outro_path == ""

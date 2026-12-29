@@ -436,8 +436,16 @@ _LATEST_JS_TEMPLATE = r"""/* Georg static archive embeddable "Latest Sermon" wid
 
     var links = el("p", "georg-latest-links");
     var appended = false;
+    if (sermon.video_url) {
+      var watch = link(sermon.sermon_url, null, "Watch video");
+      if (watch) {
+        links.appendChild(watch);
+        appended = true;
+      }
+    }
     var bulletin = link(sermon.bulletin_url, null, "Download Bulletin (PDF)");
     if (bulletin) {
+      if (appended) links.appendChild(document.createTextNode(" · "));
       links.appendChild(bulletin);
       appended = true;
     }

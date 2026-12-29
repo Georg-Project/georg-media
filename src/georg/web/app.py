@@ -1380,6 +1380,10 @@ def create_app(
         readings_output_enabled = any(
             isinstance(output.options, dict)
             and output.options.get("video_mode") == "sermon_and_readings"
+            and (
+                output.type != "static_archive"
+                or output.options.get("include_sermon_video") is True
+            )
             for output in config.outputs
         )
 

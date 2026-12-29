@@ -85,6 +85,58 @@ class StaticArchiveOptions(BaseModel):
     access_key_id: str | None = None
     secret_access_key: str | None = None
     rendition: str = "sermon"
+    include_sermon_video: bool = Field(
+        default=False,
+        description=(
+            "Publish permanent 720p30 sermon video beside the audio when the recording "
+            "has a video stream. Disabled archives do no video rendering or publishing."
+        ),
+    )
+    video_mode: Literal["sermon_only", "sermon_and_readings"] = Field(
+        default="sermon_only",
+        description=(
+            "Video cut mode. sermon_and_readings includes Scripture reading spans marked "
+            "on the review page; full_service is intentionally unavailable."
+        ),
+    )
+    video_rendition: str = Field(
+        default="archive_video",
+        pattern=r"^[a-z][a-z0-9_-]*$",
+        description=(
+            "Internal rendition name for archive video. The archive_video default does not "
+            "collide with YouTube's sermon_video default, so both outputs can run together."
+        ),
+    )
+    video_bitrate_kbps: int = Field(
+        default=1000,
+        ge=300,
+        le=6000,
+        description="Permanent archive video bitrate in kbps (DEC-005 v4 default: about 1.0 Mbps).",
+    )
+    video_width: int = Field(default=1280, ge=320, le=1920, multiple_of=2)
+    video_height: int = Field(default=720, ge=240, le=1080, multiple_of=2)
+    intro_asset: str | None = Field(
+        default=None,
+        description="Optional managed intro video asset prepended to published archive video.",
+    )
+    outro_asset: str | None = Field(
+        default=None,
+        description="Optional managed outro video asset appended to published archive video.",
+    )
+    intro_path: str = ""
+    """Resolved local path of the managed intro video asset."""
+    outro_path: str = ""
+    """Resolved local path of the managed outro video asset."""
+    draw_overlay_badges: bool = Field(
+        default=True,
+        description="Draw Scripture labels over reading segments in sermon_and_readings video.",
+    )
+    transition_fade_ms: int = Field(
+        default=1000,
+        ge=0,
+        le=3000,
+        description="Fade duration between video segments in milliseconds.",
+    )
     phone_sermon_rendition: str | None = Field(
         default=None,
         pattern=r"^[a-z][a-z0-9_-]*$",
@@ -268,6 +320,8 @@ class StaticArchiveOptions(BaseModel):
             "phone_greeting_url",
             "analytics_endpoint_url",
             "analytics_site_id",
+            "intro_asset",
+            "outro_asset",
         ):
             if values.get(field) == "":
                 values[field] = None

@@ -83,6 +83,20 @@ MEDIA_SELECTION_OPTION_FIELDS = (
 )
 PCM_GENERATION_OPTION_FIELDS = ("phone_stream_pcm",)
 BULLETIN_OPTION_FIELDS = ("include_bulletin_pdf",)
+VIDEO_OPTION_FIELDS = (
+    "include_sermon_video",
+    "video_mode",
+    "video_rendition",
+    "video_bitrate_kbps",
+    "video_width",
+    "video_height",
+    "intro_asset",
+    "outro_asset",
+    "intro_path",
+    "outro_path",
+    "draw_overlay_badges",
+    "transition_fade_ms",
+)
 _PHONE_SEGMENT_MARGIN_SECONDS = 0.05
 _PHONE_SEGMENT_MIN_SECONDS = 0.05
 _SLUG_COLLISION = re.compile(r"^\d{4}-\d{2}-\d{2}-")
@@ -160,6 +174,11 @@ def pcm_generation_fingerprint(options: StaticArchiveOptions) -> str:
 def bulletin_option_fingerprint(options: StaticArchiveOptions) -> str:
     """Stable fingerprint of options affecting bulletin artifact publication."""
     return _options_fingerprint(options, BULLETIN_OPTION_FIELDS)
+
+
+def video_option_fingerprint(options: StaticArchiveOptions) -> str:
+    """Stable fingerprint of options affecting sermon-video rendering/publication."""
+    return _options_fingerprint(options, VIDEO_OPTION_FIELDS)
 
 
 def _mime_ext(mime: str) -> str:
@@ -295,12 +314,24 @@ class StaticArchiveOutput:
         for rendition in (opts.phone_sermon_rendition, opts.phone_service_rendition):
             if rendition is not None:
                 published_renditions.add(rendition)
+        if opts.include_sermon_video:
+            published_renditions.add(opts.video_rendition)
         if config.renditions:
             listed = set(config.renditions)
+            audio_published_renditions = set(published_renditions)
+            if opts.include_sermon_video:
+                audio_published_renditions.discard(opts.video_rendition)
             # Existing configurations list only the principal rendition. Newly edited
-            # configurations may list every rendition this output publishes, but they
-            # may never name an unrelated rendition or only part of the phone set.
-            if listed not in (published_renditions, {opts.rendition}):
+            # configurations list every configured audio rendition; archive video is
+            # output-specific and is requested through the typed video option rather
+            # than the global audio rendition list. A TOML configuration may still
+            # explicitly list the complete audio+video set.
+            valid_rendition_lists = (
+                published_renditions,
+                audio_published_renditions,
+                {opts.rendition},
+            )
+            if listed not in valid_rendition_lists:
                 raise ConfigError(
                     f"output {config.name!r} publishes renditions {sorted(published_renditions)} "
                     f"but lists {list(config.renditions)}"
@@ -414,6 +445,7 @@ class StaticArchiveOutput:
         selection_fingerprint = state.get("media_selection_hash")
         generation_fingerprint = state.get("pcm_generation_hash")
         stored_bulletin_option_fingerprint = state.get("bulletin_options_hash")
+        stored_video_option_fingerprint = state.get("video_options_hash")
         phone_audio = state.get("phone_audio")
         phone_audio = dict(phone_audio) if isinstance(phone_audio, dict) else {}
         if (
@@ -440,6 +472,16 @@ class StaticArchiveOutput:
             # artifact was offered to the output. Republish once; the new fingerprint
             # then prevents a repeating publish loop when no bulletin exists.
             return False
+        if (
+            stored_video_option_fingerprint is not None
+            and stored_video_option_fingerprint != video_option_fingerprint(self.options)
+        ):
+            return False
+        if stored_video_option_fingerprint is None and self.options.include_sermon_video:
+            # Pre-video states cannot prove whether the archive video rendition was
+            # offered. Republish once; the new fingerprint then prevents a repeating
+            # publish loop for audio-only recordings.
+            return False
         for entry in phone_audio.values():
             if not isinstance(entry, dict):
                 continue
@@ -462,6 +504,43 @@ class StaticArchiveOutput:
         if digest != artifact.sha256:
             raise ModuleError(f"{self.name}: {artifact.path} sha256 mismatch")
         return data
+
+    def _verify_file_artifact(self, artifact: ArtifactRef) -> str:
+        """Verify a large artifact by streaming it once; return its SHA-256 hex digest."""
+        digest = hashlib.sha256()
+        size = 0
+        try:
+            with artifact.path.open("rb") as handle:
+                for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                    size += len(chunk)
+                    digest.update(chunk)
+        except OSError as exc:
+            raise ModuleError(f"{self.name}: cannot read {artifact.path}: {exc}") from exc
+        if size != artifact.size:
+            raise ModuleError(
+                f"{self.name}: {artifact.path} is {size} bytes, expected {artifact.size}"
+            )
+        hexdigest = digest.hexdigest()
+        if hexdigest != artifact.sha256:
+            raise ModuleError(f"{self.name}: {artifact.path} sha256 mismatch")
+        return hexdigest
+
+    def _store_video_artifact(self, artifact: ArtifactRef, sha256: str) -> str:
+        """Upload immutable archive video when absent; return its prefix-relative key."""
+        if artifact.mime != "video/mp4":
+            raise ModuleError(
+                f"{self.name}: video rendition must be video/mp4, not {artifact.mime!r}"
+            )
+        video_rel = f"assets/video/{sha256}.mp4"
+        head = self._store.head(self._key(video_rel))
+        if head is None or head.size != artifact.size:
+            self._store.put_file(
+                self._key(video_rel),
+                artifact.path,
+                content_type="video/mp4",
+                cache_control=IMMUTABLE_CACHE,
+            )
+        return video_rel
 
     def _allocate_slug(self, request: PublicationRequest, states: list[dict[str, Any]]) -> str:
         metadata = render.normalized_metadata(
@@ -798,6 +877,19 @@ class StaticArchiveOutput:
                     "bytes": bulletin_artifact.size,
                 }
 
+        video: dict[str, Any] | None = None
+        if self.options.include_sermon_video:
+            video_artifact = request.files.get(self.options.video_rendition)
+            if video_artifact is not None:
+                video_sha256 = self._verify_file_artifact(video_artifact)
+                video_rel = self._store_video_artifact(video_artifact, video_sha256)
+                video = {
+                    "key": video_rel,
+                    "sha256": video_sha256,
+                    "size_bytes": video_artifact.size,
+                    "mime": "video/mp4",
+                }
+
         meta = request.metadata
         merged = self._merge_skip(request, prior)
         state: dict[str, Any] = {
@@ -831,11 +923,14 @@ class StaticArchiveOutput:
             "media_selection_hash": media_selection_fingerprint(self.options),
             "pcm_generation_hash": pcm_generation_fingerprint(self.options),
             "bulletin_options_hash": bulletin_option_fingerprint(self.options),
+            "video_options_hash": video_option_fingerprint(self.options),
         }
         if phone_audio:
             state["phone_audio"] = phone_audio
         if bulletin_pdf:
             state["bulletin_pdf"] = bulletin_pdf
+        if video:
+            state["video"] = video
         state["content_hash"] = hashlib.sha256(
             _json_bytes({k: v for k, v in state.items() if k not in ("content_hash", "updated_at")})
         ).hexdigest()

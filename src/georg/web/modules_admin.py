@@ -102,6 +102,7 @@ BRANDING_FIELDS: frozenset[str] = frozenset(
         "phone_limit",
         "phone_greeting_url",
         "include_bulletin_pdf",
+        "include_sermon_video",
         "analytics_provider",
         "analytics_endpoint_url",
         "analytics_site_id",
@@ -344,15 +345,14 @@ def register_module_routes(
                 for spec in specs
                 if spec.name not in ("church_name", "archive_title", "accent", "background")
             ]
-        asset_fields = []
-        if module_type != "static_archive":
-            asset_fields = [
-                {
-                    "spec": spec,
-                    "current": opts.get(f"{spec.name}_asset") or opts.get(f"{spec.name}_path"),
-                }
-                for spec in ASSET_FIELDS.get(module_type, ())
-            ]
+        asset_fields = [
+            {
+                "spec": spec,
+                "current": opts.get(f"{spec.name}_asset") or opts.get(f"{spec.name}_path"),
+            }
+            for spec in ASSET_FIELDS.get(module_type, ())
+            if module_type != "static_archive" or spec.name in ("intro", "outro")
+        ]
         theme_warning_list: list[str] = []
         if module_type == "static_archive":
             from georg.modules.outputs.static_archive.options import (
@@ -396,6 +396,16 @@ def register_module_routes(
             "phone_limit",
             "phone_greeting_url",
             "include_bulletin_pdf",
+            "include_sermon_video",
+            "video_mode",
+            "video_rendition",
+            "video_bitrate_kbps",
+            "video_width",
+            "video_height",
+            "draw_overlay_badges",
+            "transition_fade_ms",
+            "intro_asset",
+            "outro_asset",
             "background",
             "surface",
             "text",
@@ -446,7 +456,16 @@ def register_module_routes(
                 "advanced_open": bool(
                     field_errors
                     and any(
-                        name in advanced_field_names or name in ("favicon", "favicon_asset")
+                        name in advanced_field_names
+                        or name
+                        in (
+                            "favicon",
+                            "favicon_asset",
+                            "intro",
+                            "intro_asset",
+                            "outro",
+                            "outro_asset",
+                        )
                         for name in field_errors
                     )
                 ),
