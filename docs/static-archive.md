@@ -250,8 +250,10 @@ when the source has no video stream, no video object is uploaded, and the sermon
 keeps its audio-only presentation. A multipart recording mixing video and audio-only
 parts skips the video rendition when such a part is used in the selected video clips,
 rather than failing sermon processing or inventing placeholder video; audio-only parts
-outside those clips do not prevent video rendering. In either case the audio rendition
-and review revision are still produced. Video
+outside those clips do not prevent video rendering. If a reliable decoded-audio
+timeline cannot be established for a multipart recording, the video rendition is also
+skipped rather than risking an inaccurate cut. In these cases the audio rendition and
+review revision are still produced. Video
 metadata already recorded in an archive state
 is retained across rebuilds. A republish without a replacement video artifact clears the
 video reference so an audio-only replacement recording cannot inherit stale video, while

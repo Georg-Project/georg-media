@@ -8,7 +8,7 @@ import logging
 import mimetypes
 import shutil
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
@@ -57,12 +57,11 @@ from georg.media import ffmpeg
 from georg.media.video import (
     MP4_MIME,
     VIDEO_ENGINE_VERSION,
+    MissingSourceVideoError,
     VideoEncodingProfile,
     VideoMode,
     VideoReadingSpan,
-    plan_video_segments,
     render_video,
-    timeline_part_durations_ms,
 )
 from georg.pipeline.local import (
     CUT_PREVIEWS,
@@ -885,18 +884,6 @@ def _rendered_video_cache_keys(
     return rendered
 
 
-def _probe_input_part(part: MediaInput, cache: StageCache) -> ffmpeg.MediaInfo:
-    """Probe one input part, reusing the audio pipeline's cache for remote media."""
-    if isinstance(part, RemoteMedia):
-        cached = cache.text(
-            "probe",
-            cache.key(part.key),
-            lambda: json.dumps(asdict(ffmpeg.probe_media(part, retryable=True))),
-        )[0]
-        return ffmpeg.MediaInfo(**json.loads(cached))
-    return ffmpeg.probe_media(part)
-
-
 def _media_source_cache_key(parts: Sequence[MediaInput]) -> str:
     stats: list[object] = []
     for part in parts:
@@ -938,45 +925,6 @@ def _render_video_files(
             )
     if not renderable:
         return {}, {}
-    part_info = [_probe_input_part(part, cache) for part in parts]
-    if not any(info.has_video for info in part_info):
-        log.warning(
-            "service %d: source recording has no video streams; skipping video renditions",
-            service_id,
-        )
-        return {}, {}
-    try:
-        part_durations_ms = timeline_part_durations_ms(parts, part_info)
-    except ffmpeg.AudioPacketDurationUnknownError as exc:
-        log.warning(
-            "service %d: cannot establish a reliable multipart video timeline; "
-            "skipping video renditions: %s",
-            service_id,
-            exc,
-        )
-        return {}, {}
-    used_part_indexes: set[int] = set()
-    for requirement in renderable:
-        plan = plan_video_segments(
-            requirement.mode,
-            boundaries,
-            parts=parts,
-            part_durations_ms=part_durations_ms,
-            readings=requirement.readings,
-        )
-        used_part_indexes.update(
-            piece.part_index
-            for segment in plan.segments
-            for piece in segment.pieces
-            if piece.part_index is not None
-        )
-    if not all(part_info[index].has_video for index in used_part_indexes):
-        log.warning(
-            "service %d: a source recording part used in video has no video stream; "
-            "skipping video renditions",
-            service_id,
-        )
-        return {}, {}
     with sessions() as session:
         service = ServiceRepository(session).get(service_id)
         already = _rendered_video_cache_keys(session, service, source_part_refs)
@@ -997,18 +945,28 @@ def _render_video_files(
             req: _VideoRequirement = requirement,
             path: Path = video_path,
             side: Path = sidecar,
-        ) -> dict[str, object]:
+        ) -> dict[str, object] | None:
             path.parent.mkdir(parents=True, exist_ok=True)
-            rendered = render_video(
-                parts,
-                req.mode,
-                boundaries,
-                path,
-                readings=req.readings,
-                intro=req.intro_path,
-                outro=req.outro_path,
-                profile=req.profile,
-            )
+            try:
+                rendered = render_video(
+                    parts,
+                    req.mode,
+                    boundaries,
+                    path,
+                    readings=req.readings,
+                    intro=req.intro_path,
+                    outro=req.outro_path,
+                    profile=req.profile,
+                )
+            except (MissingSourceVideoError, ffmpeg.AudioTimelineDurationUnknownError) as exc:
+                log.warning(
+                    "service %d: output %s cannot render video rendition %s: %s",
+                    service_id,
+                    req.output_name,
+                    req.rendition,
+                    exc,
+                )
+                return None
             payload: dict[str, object] = {
                 "duration_ms": rendered.duration_ms,
                 "chapters": [
@@ -1035,6 +993,8 @@ def _render_video_files(
                 payload = loaded
         if payload is None:
             payload = produce()
+        if payload is None:
+            continue
         files[requirement.rendition] = video_path
         metadata_by_name[requirement.rendition] = {
             "media_type": MP4_MIME,

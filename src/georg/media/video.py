@@ -36,6 +36,10 @@ VIDEO_ENGINE_VERSION = "1"
 """Bump whenever the rendered output for the same inputs and profile changes."""
 
 
+class MissingSourceVideoError(MediaError):
+    """A source part selected for video rendering has no video stream."""
+
+
 class VideoReadingSpan(Model):
     """One reading cut from the source timeline, with optional badge overlay."""
 
@@ -696,6 +700,14 @@ def render_video(
         intro=intro_clip,
         outro=outro_clip,
     )
+    for segment in plan.segments:
+        for piece in segment.pieces:
+            if piece.part_index is None:
+                continue
+            if not part_infos[piece.part_index].has_video:
+                part = parts[piece.part_index]
+                name = part.name if isinstance(part, RemoteMedia) else str(part)
+                raise MissingSourceVideoError(f"{name}: no video stream in selected source range")
 
     with range_proxy.serve_all(list(parts)) as remote_urls:
         renders: list[_SegmentRender] = []

@@ -691,7 +691,7 @@ def test_static_archive_mixed_audio_video_parts_do_not_block_sermon_audio(
 def test_unused_audio_only_part_does_not_block_video_rendering(tmp_path: Path, engine) -> None:  # type: ignore[no-untyped-def]
     config = static_archive_video_config(tmp_path, include_sermon_video=True)
     folder = tmp_path / "input" / "SPX 11.01.26"
-    make_audio(folder / "z-unused-audio.mp3", 1)
+    make_audio(folder / "z-unused-audio.mkv", 1)
     service_id, _sermon_id, revision_id = process_one(config, engine)
     assert revision_id is not None
     assert archive_video_artifacts(engine, service_id) != []
