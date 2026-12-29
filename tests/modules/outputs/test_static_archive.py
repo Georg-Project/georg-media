@@ -4101,6 +4101,13 @@ def test_activity_tracker_engagement_measured_by_active_time(tmp_path: Path) -> 
     assert "state.active += delta" in activity
     assert "state.active >= 30" in activity
     assert "element.seeking" in activity
+    # Progress is keyed per sermon (surviving shared-player sermon switches),
+    # engagement/milestones require a real first play, and beacon page URLs
+    # never carry query strings or fragments with visitor search terms.
+    assert "states[key]" in activity
+    assert "if (!state.played) return;" in activity
+    assert "window.location.origin + window.location.pathname" in activity
+    assert "window.location.href" not in activity
     for percent in ("25", "50", "75", "100"):
         assert percent in activity
 
