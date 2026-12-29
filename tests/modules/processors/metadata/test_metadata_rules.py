@@ -170,6 +170,7 @@ def test_boilerplate_title_template_blanked(template: str) -> None:
         ("all saints day", "All Saints' Day", True),
         ("  ALL   SAINTS  DAY ", "All Saints' Day", True),
         ("Sermon for All Saints' Day", "All Saints' Day", True),
+        ("Sermon for New Years Day", "New Year's Day", True),
         ("sermon on all saints day", "All Saints' Day", True),
         ("All Saints' Day Sermon", "All Saints' Day", True),
         ("Comfort, Comfort My People", "Third Sunday in Advent", False),
