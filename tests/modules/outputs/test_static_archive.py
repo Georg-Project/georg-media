@@ -335,6 +335,28 @@ def test_sermon_video_publish_latest_tracking_and_idempotent_upload(tmp_path: Pa
     assert store.puts.count(video_key) == 1
 
 
+def test_phone_renditions_can_combine_with_sermon_video() -> None:
+    store = FakeS3()
+    config = OutputConfig(
+        name="archive",
+        type="static_archive",
+        options={
+            "bucket": "sermons-bucket",
+            "region": "us-east-2",
+            "base_url": "https://sermons.example.org",
+            "church_name": "Example Church",
+            "archive_title": "Sermon Archive",
+            "accent": "#354f8c",
+            "include_sermon_video": True,
+            "phone_sermon_rendition": "sermon_phone",
+        },
+        renditions=("sermon", "sermon_phone"),
+    )
+    output = StaticArchiveOutput(config, store=store, clock=fixed_clock)
+    assert output.renditions == frozenset({"sermon", "sermon_phone", "archive_video"})
+    assert output.required_renditions == frozenset({"sermon"})
+
+
 def test_sermon_video_enabled_without_video_artifact_publishes_audio_only(
     tmp_path: Path,
 ) -> None:

@@ -318,10 +318,20 @@ class StaticArchiveOutput:
             published_renditions.add(opts.video_rendition)
         if config.renditions:
             listed = set(config.renditions)
+            audio_published_renditions = set(published_renditions)
+            if opts.include_sermon_video:
+                audio_published_renditions.discard(opts.video_rendition)
             # Existing configurations list only the principal rendition. Newly edited
-            # configurations may list every rendition this output publishes, but they
-            # may never name an unrelated rendition or only part of the phone set.
-            if listed not in (published_renditions, {opts.rendition}):
+            # configurations list every configured audio rendition; archive video is
+            # output-specific and is requested through the typed video option rather
+            # than the global audio rendition list. A TOML configuration may still
+            # explicitly list the complete audio+video set.
+            valid_rendition_lists = (
+                published_renditions,
+                audio_published_renditions,
+                {opts.rendition},
+            )
+            if listed not in valid_rendition_lists:
                 raise ConfigError(
                     f"output {config.name!r} publishes renditions {sorted(published_renditions)} "
                     f"but lists {list(config.renditions)}"
