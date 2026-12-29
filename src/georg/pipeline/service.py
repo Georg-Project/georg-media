@@ -675,7 +675,8 @@ def video_rendition_names(outputs: Iterable[OutputConfig]) -> set[str]:
     for output in outputs:
         if not _is_video_output(output):
             continue
-        rendition = output.options.get("video_rendition", "sermon_video")
+        default_rendition = "archive_video" if output.type == "static_archive" else "sermon_video"
+        rendition = output.options.get("video_rendition", default_rendition)
         if isinstance(rendition, str) and rendition:
             names.add(rendition)
     return names

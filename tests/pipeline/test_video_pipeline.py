@@ -655,6 +655,10 @@ def test_youtube_and_static_archive_video_outputs_coexist_without_collision(
     assert by_output["archive"].profile.video_bitrate_kbps == 300
     assert by_output["archive"].profile.audio_bitrate_kbps == 128
     assert by_output["archive"].cache_key != by_output["yt"].cache_key
+    assert pipeline_service.video_rendition_names(config.outputs) == {
+        "sermon_video",
+        "archive_video",
+    }
 
 
 def test_odd_archive_video_dimensions_are_config_errors() -> None:
