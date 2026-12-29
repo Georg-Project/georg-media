@@ -30,6 +30,7 @@ from georg.core.checks import CheckResult, ConnectionCheck
 from georg.core.config import GeorgConfig
 from georg.core.errors import ConfigError
 from georg.core.settings import apply_overrides, assemble_config, value_at
+from georg.db.internal_settings import is_internal_setting_key
 from georg.db.marq_store import MARQ_SETTINGS_KEY
 from georg.db.models import USER_ROLES
 from georg.db.module_store import active_module_snapshots, make_secret_resolver, save_module_version
@@ -605,7 +606,7 @@ def register(app: FastAPI, deps: AdminDeps, current_user: Callable[..., CurrentU
             return {
                 key: value
                 for key, value in SettingsRepository(session).values().items()
-                if key != MARQ_SETTINGS_KEY
+                if key != MARQ_SETTINGS_KEY and not is_internal_setting_key(key)
             }
 
     def apply_database_settings() -> dict[str, Any]:

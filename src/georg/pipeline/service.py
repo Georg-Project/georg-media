@@ -431,6 +431,48 @@ def render_revision(
         log.info("revision %d: rendered (%s)", revision_id, result.timings)
 
 
+def _fetch_service_media(
+    config: GeorgConfig,
+    sessions: sessionmaker[Session],
+    service_id: int,
+    item: SourceItem,
+    included: tuple[SourcePart, ...],
+    input_name: object,
+    dest_dir: Path,
+) -> tuple[Sequence[MediaInput], InputSource, SourceItem]:
+    if not included:
+        raise ModuleError(f"service {service_id} has no included recording parts")
+    item = item.model_copy(update={"parts": included})
+    input_cfg = _input_config(config, input_name)
+    source = build_input(input_cfg, resolver=make_secret_resolver(sessions))
+    if isinstance(source, MediaInputSource):
+        parts: Sequence[MediaInput] = source.fetch_media(item, dest_dir)
+    else:
+        parts = source.fetch(item, dest_dir)
+    _stamp_worked(sessions, input_cfg.version_id)
+    return parts, source, item
+
+
+def fetch_service_media(
+    config: GeorgConfig,
+    sessions: sessionmaker[Session],
+    service_id: int,
+    item: SourceItem,
+    included: tuple[SourcePart, ...],
+    input_name: object,
+    dest_dir: Path,
+) -> Sequence[MediaInput]:
+    """Fetch one service's selected parts through its configured input.
+
+    Inputs implementing `MediaInputSource` may return streamable remote media instead
+    of filling disk; older inputs use their ordinary local fetch contract.
+    """
+    parts, _source, _item = _fetch_service_media(
+        config, sessions, service_id, item, included, input_name, dest_dir
+    )
+    return parts
+
+
 def _run(
     config: GeorgConfig,
     sessions: sessionmaker[Session],
@@ -446,17 +488,10 @@ def _run(
     transcribe_sermon: bool = True,
     format_transcript: bool = True,
 ) -> tuple[LocalRunResult, Path, set[Path], _BulletinDocument | None, Sequence[MediaInput]]:
-    if not included:
-        raise ModuleError(f"service {service_id} has no included recording parts")
     work = config.data_dir / "work" / str(service_id)
-    item = item.model_copy(update={"parts": included})
-    input_cfg = _input_config(config, input_name)
-    source = build_input(input_cfg, resolver=make_secret_resolver(sessions))
-    if isinstance(source, MediaInputSource):
-        parts: Sequence[MediaInput] = source.fetch_media(item, work / "parts")
-    else:
-        parts = source.fetch(item, work / "parts")
-    _stamp_worked(sessions, input_cfg.version_id)
+    parts, source, item = _fetch_service_media(
+        config, sessions, service_id, item, included, input_name, work / "parts"
+    )
     out_dir = work / "out"
     shutil.rmtree(out_dir, ignore_errors=True)
     document_texts: Mapping[str, str] = {}
@@ -1737,7 +1772,7 @@ def _build_static_archive_output(
         data_dir=config.data_dir,
     )
     if not isinstance(output, StaticArchiveOutput):
-        raise ModuleError(f"output {output_name!r} does not support legacy import")
+        raise ModuleError(f"output {output_name!r} is not a static_archive output")
     return output
 
 

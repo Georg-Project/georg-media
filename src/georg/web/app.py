@@ -57,6 +57,15 @@ from georg.idle import EXEMPT_PATHS, ActivityMarker, idle_state
 from georg.jobs.queue import JobInfo, JobQueue
 from georg.pipeline.registry import build_output
 from georg.pipeline.service import artifact_matches_source_parts, pending_request
+from georg.pipeline.service_share import (
+    PRIVATE_SERVICE_SHARE,
+    SERVICE_SHARE_PROFILES,
+    load_service_share,
+    new_pending_share_state,
+    revoke_private_service_share,
+    save_service_share,
+    static_archive_share_config,
+)
 from georg.storage.base import ArtifactNotFoundError
 from georg.storage.local import LocalStore
 from georg.web import admin
@@ -559,6 +568,51 @@ def create_app(
             for job in queue.list()
             if job.kind == PROCESS and job.payload.get("service_id") == service_id
         ]
+
+    def private_share_job(service_id: int) -> JobInfo | None:
+        return next(
+            (
+                job
+                for job in active_jobs(PRIVATE_SERVICE_SHARE)
+                if job.payload.get("service_id") == service_id
+            ),
+            None,
+        )
+
+    def private_download_context(session: Session, sermon_id: int) -> dict[str, Any]:
+        sermons = SermonRepository(session)
+        sermon = sermons.get(sermon_id)
+        service = ServiceRepository(session).get(sermon.service_id)
+        output = static_archive_share_config(config)
+        included = ServiceRepository.included_part_refs(service)
+        state = load_service_share(session, service.id)
+        active = private_share_job(service.id)
+        return {
+            "sermon": sermon,
+            "service": service,
+            "private_share": state,
+            "private_share_job": active,
+            "private_share_available": (
+                output is not None and bool(included) and service.purged_at is None
+            ),
+            "private_share_error": None,
+            "human_bytes": human_bytes,
+        }
+
+    def private_download_response(
+        request: Request,
+        sermon_id: int,
+        user: CurrentUser,
+        *,
+        error: str | None = None,
+        status_code: int = 200,
+    ) -> HTMLResponse:
+        with readers() as session:
+            context = private_download_context(session, sermon_id)
+        context["private_share_error"] = error
+        return render(
+            request, "_private_download.html", context, user=user, status_code=status_code
+        )
 
     # --- health and auth -------------------------------------------------------------
 
@@ -1400,6 +1454,7 @@ def create_app(
             "service": service,
             "parts": list(service.parts),
             "sermon": sermon,
+            **private_download_context(session, sermon_id),
             "service_sermons": service_sermons,
             "revision": revision,
             "values": form_values(
@@ -1483,6 +1538,107 @@ def create_app(
     def reprocess_status(request: Request, sermon_id: int, user: User, session: DB) -> HTMLResponse:
         context = {**review_context(session, sermon_id), "polled": True}
         return render(request, "_reprocess_status.html", context, user=user)
+
+    @app.get("/sermons/{sermon_id}/private-download-status", response_class=HTMLResponse)
+    def private_download_status(
+        request: Request, sermon_id: int, user: User, session: DB
+    ) -> HTMLResponse:
+        context = private_download_context(session, sermon_id)
+        return render(request, "_private_download.html", context, user=user)
+
+    @app.post("/sermons/{sermon_id}/private-download", response_class=HTMLResponse)
+    def create_private_download(
+        request: Request,
+        sermon_id: int,
+        user: Editor,
+        profile: Annotated[str, Form()] = "compact",
+    ) -> Response:
+        htmx = _htmx(request)
+        if profile not in SERVICE_SHARE_PROFILES:
+            if htmx:
+                return private_download_response(
+                    request, sermon_id, user, error="Choose a valid video profile.", status_code=400
+                )
+            _flash(request, "Choose a valid video profile.", "error")
+            return _redirect(f"/sermons/{sermon_id}")
+        with readers() as session:
+            sermon = SermonRepository(session).get(sermon_id)
+            service_id = sermon.service_id
+            service = ServiceRepository(session).get(service_id)
+            output = static_archive_share_config(config)
+            if output is None or service.purged_at is not None:
+                raise NotFoundError("private service downloads are not available here")
+            if not ServiceRepository.included_part_refs(service):
+                raise NotFoundError("this service has no included recording parts")
+            revision = SermonRepository(session).current_revision(sermon_id)
+            if revision is None:
+                raise NotFoundError(f"sermon {sermon_id} has no revision yet")
+            revision_id = revision.id
+            output_name = output.name
+            existing_share = load_service_share(session, service_id)
+        if private_share_job(service_id) is not None:
+            if htmx:
+                return private_download_response(request, sermon_id, user)
+            _flash(request, "The private download link is already being created.")
+            return _redirect(f"/sermons/{sermon_id}")
+
+        state = new_pending_share_state(
+            output_name=output_name,
+            profile=profile,
+            created_by=user.actor_name,
+            created_at=utcnow(),
+        )
+        if existing_share is not None:
+            # A replacement must not strand the old object if generation fails.
+            state["key"] = existing_share.get("key")
+            state["url"] = existing_share.get("url")
+        payload = {
+            "service_id": service_id,
+            "sermon_id": sermon_id,
+            "revision_id": revision_id,
+            "output_name": output_name,
+            "profile": profile,
+            "created_at": state["created_at"],
+            "created_by_id": user.id,
+        }
+        with sessions.begin() as session:
+            job_id = queue.enqueue_unless_active_in_transaction(
+                session.connection(),
+                PRIVATE_SERVICE_SHARE,
+                payload,
+                match_payload={"service_id": service_id},
+            )
+            if job_id is not None:
+                save_service_share(session, service_id, state, user.id)
+        if job_id is None:
+            if htmx:
+                return private_download_response(request, sermon_id, user)
+            _flash(request, "The private download link is already being created.")
+            return _redirect(f"/sermons/{sermon_id}")
+        if htmx:
+            return private_download_response(request, sermon_id, user)
+        _flash(request, "The private service download link is being created.")
+        return _redirect(f"/sermons/{sermon_id}")
+
+    @app.post("/sermons/{sermon_id}/private-download/revoke", response_class=HTMLResponse)
+    def revoke_private_download(request: Request, sermon_id: int, user: Editor) -> Response:
+        htmx = _htmx(request)
+        with readers() as session:
+            service_id = SermonRepository(session).get(sermon_id).service_id
+        try:
+            revoke_private_service_share(config, sessions, service_id)
+        except Exception as exc:
+            message = f"Could not revoke the private download link: {exc}"
+            if htmx:
+                return private_download_response(
+                    request, sermon_id, user, error=message, status_code=500
+                )
+            _flash(request, message, "error")
+            return _redirect(f"/sermons/{sermon_id}")
+        if htmx:
+            return private_download_response(request, sermon_id, user)
+        _flash(request, "Private service download link revoked.")
+        return _redirect(f"/sermons/{sermon_id}")
 
     def review_update(
         request: Request,

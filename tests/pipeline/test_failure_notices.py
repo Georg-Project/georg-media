@@ -19,6 +19,12 @@ from georg.db.engine import session_factory
 from georg.db.repositories import PublicationRepository, SermonRepository, ServiceRepository
 from georg.jobs.queue import JobQueue
 from georg.pipeline import Worker
+from georg.pipeline.service_share import (
+    PRIVATE_SERVICE_SHARE,
+    load_service_share,
+    new_pending_share_state,
+    save_service_share,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -133,6 +139,53 @@ def test_retryable_failure_sends_nothing(config: GeorgConfig, engine: Engine) ->
     worker.notify_failures()
     assert queue.list()[0].status == "queued"
     assert FakeSmtp.sent == []
+
+
+def test_private_share_state_stays_pending_until_retries_are_exhausted(
+    config: GeorgConfig, engine: Engine
+) -> None:
+    service_id, sermon_id, revision_id = _service(engine)
+    created = datetime(2026, 11, 1, 18, tzinfo=UTC)
+    created_at = created.isoformat()
+    with session_factory(engine).begin() as session:
+        save_service_share(
+            session,
+            service_id,
+            new_pending_share_state(
+                output_name="archive", profile="compact", created_by="editor", created_at=created
+            ),
+            None,
+        )
+    now = [datetime(2026, 11, 1, 18, tzinfo=UTC)]
+    queue = JobQueue(engine, max_attempts=2, clock=lambda: now[0])
+    job_id = queue.enqueue(
+        PRIVATE_SERVICE_SHARE,
+        {
+            "service_id": service_id,
+            "sermon_id": sermon_id,
+            "revision_id": revision_id,
+            "created_at": created_at,
+        },
+    )
+    worker = _worker(
+        config, engine, queue, PRIVATE_SERVICE_SHARE, ModuleError("timeout", retryable=True)
+    )
+
+    assert worker.run_once()
+    assert queue.get(job_id).status == "queued"
+    with session_factory(engine)() as session:
+        state = load_service_share(session, service_id)
+    assert state is not None
+    assert state["status"] == "pending"
+
+    now[0] += timedelta(hours=1)
+    assert worker.run_once()
+    assert queue.get(job_id).status == "failed"
+    with session_factory(engine)() as session:
+        state = load_service_share(session, service_id)
+    assert state is not None
+    assert state["status"] == "failed"
+    assert "timeout" in state["error"]
 
 
 def test_no_duplicate_after_reprocessing_or_restart(config: GeorgConfig, engine: Engine) -> None:

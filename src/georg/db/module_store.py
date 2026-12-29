@@ -30,6 +30,7 @@ from georg.core.settings import (
     assemble_config,
 )
 from georg.db.engine import writer
+from georg.db.internal_settings import is_internal_setting_key
 from georg.db.marq_store import MARQ_SETTINGS_KEY
 from georg.db.models import ModuleConfig, ModuleConfigVersion
 from georg.db.oidc_auth_store import (
@@ -150,7 +151,9 @@ def seed_modules_from_toml(
     active_box = box if box is not None else load_secret_box()
     settings_repo = SettingsRepository(session)
     overrides = {
-        key: value for key, value in settings_repo.values().items() if key != MARQ_SETTINGS_KEY
+        key: value
+        for key, value in settings_repo.values().items()
+        if key != MARQ_SETTINGS_KEY and not is_internal_setting_key(key)
     }
     module_overrides = {
         k: v for k, v in overrides.items() if k.startswith("inputs.") or k.startswith("outputs.")
@@ -239,6 +242,7 @@ def config_fingerprint(session: Session) -> str:
             "'' AS v2, '' AS v3 FROM instance_identity "
             "UNION ALL "
             "SELECT 's', key, CAST(value AS TEXT), '', '' FROM setting_overrides "
+            "WHERE substr(key, 1, 14) != 'service_share:' "
             "UNION ALL "
             "SELECT 'm', CAST(id AS TEXT), COALESCE(CAST(current_version_id AS TEXT), ''), "
             "CAST(enabled AS TEXT), COALESCE(deleted_at, '') FROM module_configs "
@@ -323,7 +327,7 @@ def load_effective_config_if_changed(
         overrides = {
             key: value
             for key, value in SettingsRepository(session).values().items()
-            if key != MARQ_SETTINGS_KEY
+            if key != MARQ_SETTINGS_KEY and not is_internal_setting_key(key)
         }
         seeded = IdentityRepository(session).modules_seeded_at() is not None
         wordpress_auth = wordpress_auth_snapshot(session)

@@ -2,6 +2,8 @@
 import json
 import os
 import re
+import shutil
+import subprocess
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -12,9 +14,9 @@ from urllib.parse import urlsplit
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine
+from sqlalchemy import Engine, select
 
-from georg.core.config import GeorgConfig
+from georg.core.config import GeorgConfig, OutputConfig
 from georg.core.errors import ConfigError, ModuleError
 from georg.core.types import (
     ExternalRef,
@@ -36,6 +38,7 @@ from georg.db.repositories import (
 )
 from georg.db.types import utcnow
 from georg.jobs.queue import JobQueue
+from georg.modules.outputs.static_archive import StaticArchiveOutput
 from georg.storage.local import LocalStore
 from georg.web import create_app
 from georg.web.app import (
@@ -242,6 +245,274 @@ def test_additional_sermon_requires_csrf_login_and_editor(env: Env) -> None:
     assert response.status_code == 403
     with session_factory(env.engine)() as s:
         assert len(SermonRepository(s).for_service(env.service_id)) == 1
+
+
+class ShareMemoryStore:
+    """Minimal in-memory object store for private-share web tests."""
+
+    def __init__(self) -> None:
+        self.objects: dict[str, bytes] = {}
+        self.content_types: dict[str, str] = {}
+        self.cache_control: dict[str, str] = {}
+        self.content_dispositions: dict[str, str] = {}
+
+    def put(self, key: str, data: bytes, *, content_type: str, cache_control: str) -> None:
+        self.objects[key] = data
+        self.content_types[key] = content_type
+        self.cache_control[key] = cache_control
+
+    def put_file(
+        self,
+        key: str,
+        path: Path,
+        *,
+        content_type: str,
+        cache_control: str,
+        content_disposition: str | None = None,
+    ) -> None:
+        self.put(key, path.read_bytes(), content_type=content_type, cache_control=cache_control)
+        if content_disposition is not None:
+            self.content_dispositions[key] = content_disposition
+
+    def get(self, key: str) -> bytes | None:
+        return self.objects.get(key)
+
+    def head(self, key: str) -> Any:
+        if key not in self.objects:
+            return None
+        from georg.modules.outputs.static_archive.storage import StoredObject
+
+        return StoredObject(key=key, size=len(self.objects[key]))
+
+    def list_keys(self, prefix: str, max_keys: int | None = None) -> list[str]:
+        keys = sorted(key for key in self.objects if key.startswith(prefix))
+        return keys[:max_keys] if max_keys is not None else keys
+
+    def delete(self, key: str) -> None:
+        self.objects.pop(key, None)
+        self.content_types.pop(key, None)
+        self.cache_control.pop(key, None)
+        self.content_dispositions.pop(key, None)
+
+
+PRIVATE_ARCHIVE_REVIEW = {
+    "outputs": [
+        {
+            "name": "archive",
+            "type": "static_archive",
+            "options": {
+                "bucket": "sermons-bucket",
+                "region": "us-east-2",
+                "base_url": "https://sermons.example.org",
+            },
+        }
+    ]
+}
+
+
+def _synthetic_service_video(path: Path) -> None:
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg not installed")
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-loglevel",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=duration=3:size=320x180:rate=15",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=48000:duration=3",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            str(path),
+        ],
+        check=True,
+    )
+
+
+def _point_service_at_video(env: Env, video: Path) -> None:
+    with session_factory(env.engine).begin() as session:
+        part = session.scalars(
+            select(SourcePartRow).where(SourcePartRow.service_id == env.service_id)
+        ).one()
+        part.ref = str(video)
+        part.name = video.name
+        part.size = video.stat().st_size
+        part.mime = "video/mp4"
+        service = ServiceRepository(session).get(env.service_id)
+        service.hints = {**service.hints, "input": "drive"}
+        sermons = SermonRepository(session)
+        current = sermons.revision(env.revision_id)
+        sermons.add_revision(
+            env.sermon_id,
+            author="user:1",
+            boundaries=ServiceBoundaries(
+                service_start_ms=0,
+                sermon_start_ms=500,
+                sermon_end_ms=2_000,
+                service_end_ms=2_500,
+            ),
+            metadata=sermons.metadata(current),
+            transcript_markdown=current.transcript_markdown,
+            field_origins=current.field_origins,
+            source_part_refs=[str(video)],
+        )
+
+
+@pytest.mark.parametrize("env", [PRIVATE_ARCHIVE_REVIEW], indirect=True)
+def test_private_download_requires_csrf_login_and_editor(env: Env) -> None:
+    path = f"/sermons/{env.sermon_id}/private-download"
+    assert env.client.post(path).status_code == 403
+    assert env.client.post(f"{path}/revoke").status_code == 403
+
+    _login(env, "look")
+    token = _csrf(env.client, f"/sermons/{env.sermon_id}")
+    for target in (path, f"{path}/revoke"):
+        response = env.client.post(target, data={"csrf_token": token})
+        assert response.status_code == 403
+
+    _login(env)
+    for target in (path, f"{path}/revoke"):
+        assert env.client.post(target).status_code == 403
+    assert _jobs(env, "private_service_share") == []
+
+
+def test_private_download_section_hidden_without_static_archive(env: Env) -> None:
+    _login(env)
+    html = env.client.get(f"/sermons/{env.sermon_id}").text
+    assert "Private service download link" not in html
+
+
+@pytest.mark.parametrize("env", [PRIVATE_ARCHIVE_REVIEW], indirect=True)
+def test_private_service_download_end_to_end_and_revoke(
+    env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    video = tmp_path / "service.mp4"
+    _synthetic_service_video(video)
+    _point_service_at_video(env, video)
+    store = ShareMemoryStore()
+
+    def build_archive(
+        config: GeorgConfig, sessions: object, output_name: str
+    ) -> StaticArchiveOutput:
+        assert output_name == "archive"
+        output_config = OutputConfig(
+            name="archive",
+            type="static_archive",
+            options={
+                "bucket": "sermons-bucket",
+                "region": "us-east-2",
+                "base_url": "https://sermons.example.org",
+                "church_name": "Example Church",
+                "archive_title": "Sermon Archive",
+                "accent": "#354f8c",
+            },
+        )
+        return StaticArchiveOutput(output_config, store=store)
+
+    monkeypatch.setattr("georg.pipeline.service_share._build_static_archive_output", build_archive)
+    _login(env)
+    page = env.client.get(f"/sermons/{env.sermon_id}")
+    assert "Private service download link" in page.text
+    assert "Create private download link" in page.text
+
+    token = _csrf(env.client, f"/sermons/{env.sermon_id}")
+    response = env.client.post(
+        f"/sermons/{env.sermon_id}/private-download",
+        data={"csrf_token": token, "profile": "compact"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    jobs = env.queue.list()
+    assert len(jobs) == 1
+    assert jobs[0].kind == "private_service_share"
+    pending = env.client.get(f"/sermons/{env.sermon_id}").text
+    assert "Creating the private download link" in pending
+    assert f'hx-get="/sermons/{env.sermon_id}/private-download-status"' in pending
+
+    from georg.pipeline.service_share import run_private_service_share
+
+    config = _config(tmp_path, PRIVATE_ARCHIVE_REVIEW)
+    leased = env.queue.lease("test-worker")
+    assert leased is not None
+    url = run_private_service_share(config, session_factory(env.engine), dict(leased.payload))
+    env.queue.complete(leased.id, "test-worker")
+    match = re.fullmatch(
+        r"https://sermons\.example\.org/share/([A-Za-z0-9_-]{43})/"
+        r"2026-11-01-saints-service\.mp4",
+        url,
+    )
+    assert match is not None
+    key = url.removeprefix("https://sermons.example.org/")
+    assert key in store.objects
+    assert store.content_types[key] == "video/mp4"
+    assert store.cache_control[key] == "private, no-store"
+    assert store.content_dispositions[key] == 'attachment; filename="2026-11-01-saints-service.mp4"'
+    assert len(store.objects[key]) > 0
+
+    ready = env.client.get(f"/sermons/{env.sermon_id}").text
+    assert url in ready
+    assert "Copy link" in ready
+    assert "Replace link" in ready
+    assert "Revoke link" in ready
+    assert "Compact 720p" in ready
+    assert "unlisted" in ready.lower()
+
+    first_key = key
+    token = _csrf(env.client, f"/sermons/{env.sermon_id}")
+    response = env.client.post(
+        f"/sermons/{env.sermon_id}/private-download",
+        data={"csrf_token": token, "profile": "default"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    leased = env.queue.lease("test-worker")
+    assert leased is not None
+    original_revoke = StaticArchiveOutput.revoke_service_share
+    failed_once = False
+
+    def flaky_revoke(self: StaticArchiveOutput, relative_key: str) -> None:
+        nonlocal failed_once
+        if relative_key == first_key and not failed_once:
+            failed_once = True
+            raise RuntimeError("simulated object-store failure")
+        original_revoke(self, relative_key)
+
+    monkeypatch.setattr(StaticArchiveOutput, "revoke_service_share", flaky_revoke)
+    with pytest.raises(ModuleError, match="could not delete the replaced private service share"):
+        run_private_service_share(config, session_factory(env.engine), dict(leased.payload))
+    assert first_key in store.objects
+    assert [key for key in store.objects if key.startswith("share/")] == [first_key]
+
+    replacement_url = run_private_service_share(
+        config, session_factory(env.engine), dict(leased.payload)
+    )
+    env.queue.complete(leased.id, "test-worker")
+    key = replacement_url.removeprefix("https://sermons.example.org/")
+    assert key != first_key
+    assert key in store.objects
+    assert first_key not in store.objects
+
+    token = _csrf(env.client, f"/sermons/{env.sermon_id}")
+    response = env.client.post(
+        f"/sermons/{env.sermon_id}/private-download/revoke",
+        data={"csrf_token": token},
+        follow_redirects=False,
+    )
+    assert response.status_code == 303
+    assert key not in store.objects
+    cleared = env.client.get(f"/sermons/{env.sermon_id}").text
+    assert url not in cleared
+    assert "Create private download link" in cleared
 
 
 def test_add_additional_sermon_redirects_to_independent_blank_draft(env: Env) -> None:
