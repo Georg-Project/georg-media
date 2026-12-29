@@ -1491,9 +1491,20 @@ def create_app(
         feedback: list[list[str]],
         *,
         saved: bool = False,
+        refresh: bool = False,
     ) -> HTMLResponse:
         """The HTMX in-place answer to a save/approve/publish POST: the feedback region
-        as the swap target, with out-of-band refreshes of everything the action changed."""
+        as the swap target, with out-of-band refreshes of everything the action changed.
+        Errors and no-ops refresh nothing beyond the feedback: swapping in fresh revision
+        state while the editor's fields still show the old revision would let a retry
+        approve or overwrite content the reviewer never saw."""
+        if not refresh:
+            return render(
+                request,
+                "_review_feedback.html",
+                {"feedback": feedback, "feedback_saved": saved},
+                user=user,
+            )
         with readers() as session:
             context = review_context(session, sermon_id)
             context["website_updates"] = website_updates(session, sermon_id)
@@ -1562,7 +1573,7 @@ def create_app(
         else:
             message = f"Saved revision {number}."
         if htmx:
-            return review_update(request, sermon_id, user, [["info", message]], saved=True)
+            return review_update(request, sermon_id, user, [["info", message]], saved=True, refresh=True)
         _flash(request, message)
         return _redirect(f"/sermons/{sermon_id}")
 
@@ -1638,7 +1649,7 @@ def create_app(
             queue.enqueue(PUBLISH, payload)
         message = f"Approved revision {number}."
         if htmx:
-            return review_update(request, sermon_id, user, [["info", message]])
+            return review_update(request, sermon_id, user, [["info", message]], refresh=True)
         _flash(request, message)
         return _redirect(f"/sermons/{sermon_id}#publish-status")
 
@@ -1753,7 +1764,7 @@ def create_app(
         if payload:
             queue.enqueue(PUBLISH, payload)
         if htmx:
-            return review_update(request, sermon_id, user, [["info", "Publish queued."]])
+            return review_update(request, sermon_id, user, [["info", "Publish queued."]], refresh=True)
         return _redirect(f"/sermons/{sermon_id}#publish-status")
 
     # --- artifacts --------------------------------------------------------------------

@@ -2315,6 +2315,11 @@ def test_htmx_save_no_changes_and_invalid_boundaries(env: Env) -> None:
     assert invalid.status_code == 200
     assert "Times must be in order" in invalid.text
     assert "<html" not in invalid.text
+    # errors refresh nothing but the feedback: swapping in fresh revision state while
+    # the editor's fields still show the old revision would let a retry approve or
+    # overwrite content the reviewer never saw
+    assert 'id="publish-status"' not in invalid.text
+    assert "base_revision_id" not in invalid.text
     with session_factory(env.engine)() as s:
         assert len(SermonRepository(s).revisions(env.sermon_id)) == 1
     assert env.queue.list() == []
@@ -2374,6 +2379,24 @@ def test_htmx_publish_without_approval_is_refused_inline(env: Env) -> None:
     )
     assert response.status_code == 200
     assert "Approve the current revision before publishing." in response.text
+    assert 'id="publish-status"' not in response.text
+    assert env.queue.list() == []
+
+
+def test_htmx_stale_approve_does_not_refresh_the_revision_target(env: Env) -> None:
+    _login(env)
+    env.client.post(f"/sermons/{env.sermon_id}/revisions", data=_form(env, title="Newer"))
+    token = _csrf(env.client, f"/sermons/{env.sermon_id}")
+    response = env.client.post(
+        f"/sermons/{env.sermon_id}/approve",
+        data={"csrf_token": token, "revision_id": str(env.revision_id)},
+        headers={"HX-Request": "true"},
+        follow_redirects=False,
+    )
+    assert response.status_code == 200
+    assert "A newer revision exists" in response.text
+    assert 'id="publish-status"' not in response.text
+    assert 'name="revision_id"' not in response.text
     assert env.queue.list() == []
 
 
