@@ -18,7 +18,7 @@ import tempfile
 from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from pathlib import Path
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
 from pydantic import ConfigDict, Field, model_validator
 
@@ -744,4 +744,273 @@ def render_video(
         width=width,
         height=height,
         fps=fps,
+    )
+
+
+# --- service-span archive trim (ADR 0011 section 2) -------------------------
+
+
+class ServiceArchiveProfile(Model):
+    """Typed annual-archive encoding preset (ADR 0011 section 2)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
+    fps: int = Field(default=30, gt=0)
+    video_bitrate_kbps: int = Field(gt=0)
+    maxrate_kbps: int = Field(gt=0)
+    bufsize_kbps: int = Field(gt=0)
+    audio_bitrate_kbps: int = Field(default=128, gt=0)
+    audio_sample_rate: int = Field(default=48000, gt=0)
+    preset: str = "fast"
+
+    @property
+    def bitrate_ceiling_kbps(self) -> int:
+        return self.video_bitrate_kbps + self.audio_bitrate_kbps
+
+
+SERVICE_ARCHIVE_PROFILES: dict[str, ServiceArchiveProfile] = {
+    "compact": ServiceArchiveProfile(
+        width=1280, height=720, video_bitrate_kbps=1000, maxrate_kbps=1200, bufsize_kbps=2400
+    ),
+    "default": ServiceArchiveProfile(
+        width=1920, height=1080, video_bitrate_kbps=2100, maxrate_kbps=2500, bufsize_kbps=5000
+    ),
+    "high": ServiceArchiveProfile(
+        width=1920, height=1080, video_bitrate_kbps=3300, maxrate_kbps=4000, bufsize_kbps=8000
+    ),
+}
+
+LOSSLESS_MAX_BITRATE_KBPS = 6700
+"""Absolute pass-through ceiling: 3.0 GB/hr (ADR 0011 section 2)."""
+
+LOSSLESS_BITRATE_TOLERANCE = 0.10
+"""How far the source total bitrate may exceed the profile ceiling and still copy."""
+
+_MP4_FORMATS = {"mov", "mp4", "m4v"}
+
+
+class ServiceTrimResult(Model):
+    output_path: Path
+    duration_ms: int
+    size_bytes: int
+    used_stream_copy: bool
+    profile: str
+
+
+def _probe_streams_full(target: str) -> dict[str, Any]:
+    out = ffmpeg._run(
+        [
+            ffmpeg.FFPROBE,
+            "-v",
+            "error",
+            "-print_format",
+            "json",
+            "-show_format",
+            "-show_streams",
+            target,
+        ]
+    )
+    result: dict[str, Any] = json.loads(out)
+    return result
+
+
+def _stream_copy_eligible(data: dict[str, Any], profile: ServiceArchiveProfile) -> bool:
+    """Whether the single covering source qualifies for lossless `-c copy` trim."""
+    format_names = set(str(data.get("format", {}).get("format_name", "")).split(","))
+    if not format_names & _MP4_FORMATS:
+        return False
+    streams = data.get("streams", [])
+    videos = [s for s in streams if s.get("codec_type") == "video"]
+    audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    # `-map 0:v:0` selects the first video stream absolutely, so anything beyond
+    # a single recording stream (cover art, a second angle) breaks the mapping
+    # between what is probed here and what ffmpeg copies — re-encode instead.
+    if len(videos) != 1 or audio is None:
+        return False
+    video = videos[0]
+    if video.get("disposition", {}).get("attached_pic"):
+        return False
+    if video.get("codec_name") != "h264" or video.get("pix_fmt") != "yuv420p":
+        return False
+    if audio.get("codec_name") != "aac":
+        return False
+    if int(video.get("width", 0)) > profile.width or int(video.get("height", 0)) > profile.height:
+        return False
+    bit_rate = data.get("format", {}).get("bit_rate")
+    if bit_rate is None:
+        return False
+    total_kbps = float(bit_rate) / 1000
+    ceiling = profile.bitrate_ceiling_kbps * (1 + LOSSLESS_BITRATE_TOLERANCE)
+    return total_kbps <= ceiling and total_kbps <= LOSSLESS_MAX_BITRATE_KBPS
+
+
+def _trim_copy(piece: VideoPiece, part: MediaInput, url: str | None, dest: Path) -> None:
+    input_args = ffmpeg._input_args(part, url=url)
+    ffmpeg._ffmpeg(
+        "-ss",
+        _sec(piece.start_ms),
+        "-t",
+        _sec(piece.duration_ms),
+        *input_args,
+        "-map",
+        "0:v:0",
+        "-map",
+        "0:a:0",
+        "-c",
+        "copy",
+        "-movflags",
+        "+faststart",
+        str(dest),
+    )
+
+
+def _trim_reencode(
+    pieces: Sequence[VideoPiece],
+    piece_has_audio: Sequence[bool],
+    parts: Sequence[MediaInput],
+    remote_urls: Mapping[int, str],
+    profile: ServiceArchiveProfile,
+    dest: Path,
+) -> None:
+    inputs: list[str] = []
+    for piece in pieces:
+        inputs += _piece_input_args(piece, parts, remote_urls)
+    chains: list[str] = []
+    labels: list[str] = []
+    for index, (piece, has_audio) in enumerate(zip(pieces, piece_has_audio, strict=True)):
+        v_label = f"tv{index}"
+        a_label = f"ta{index}"
+        chains.append(
+            f"[{index}:v]"
+            f"scale=trunc(iw*sar/2)*2:trunc(ih/2)*2,setsar=1,"
+            f"scale={profile.width}:{profile.height}:force_original_aspect_ratio=decrease,"
+            f"pad={profile.width}:{profile.height}:(ow-iw)/2:(oh-ih)/2,"
+            f"setsar=1,fps={profile.fps},format=yuv420p[{v_label}]"
+        )
+        if has_audio:
+            chains.append(
+                f"[{index}:a]"
+                f"aresample={profile.audio_sample_rate},"
+                f"aformat=sample_fmts=fltp:channel_layouts=stereo[{a_label}]"
+            )
+        else:
+            chains.append(
+                f"anullsrc=channel_layout=stereo:sample_rate={profile.audio_sample_rate},"
+                f"aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                f"atrim=end={_sec(piece.duration_ms)},asetpts=PTS-STARTPTS[{a_label}]"
+            )
+        labels.append(f"[{v_label}][{a_label}]")
+    joined = "".join(labels)
+    chains.append(f"{joined}concat=n={len(labels)}:v=1:a=1[vout][aout]")
+    ffmpeg._ffmpeg(
+        *inputs,
+        "-filter_complex",
+        ";".join(chains),
+        "-map",
+        "[vout]",
+        "-map",
+        "[aout]",
+        "-c:v",
+        "libx264",
+        "-preset",
+        profile.preset,
+        "-b:v",
+        f"{profile.video_bitrate_kbps}k",
+        "-maxrate",
+        f"{profile.maxrate_kbps}k",
+        "-bufsize",
+        f"{profile.bufsize_kbps}k",
+        "-pix_fmt",
+        "yuv420p",
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
+        "-colorspace",
+        "bt709",
+        "-c:a",
+        "aac",
+        "-b:a",
+        f"{profile.audio_bitrate_kbps}k",
+        "-ar",
+        str(profile.audio_sample_rate),
+        "-movflags",
+        "+faststart",
+        str(dest),
+    )
+
+
+def trim_service_video(
+    parts: Sequence[MediaInput],
+    service_start_ms: int,
+    service_end_ms: int,
+    output_path: Path,
+    *,
+    profile: str = "default",
+) -> ServiceTrimResult:
+    """Trim the recording to `service_start_ms .. service_end_ms` (ADR 0011 section 2).
+
+    Pass-through inputs (MP4/MOV H.264 yuv420p + AAC, within the profile's
+    resolution and bitrate ceiling, and covered by one contiguous source file)
+    are trimmed losslessly with `-c copy`, snapping the start to the keyframe at
+    or before `service_start_ms` so speech is never clipped. Everything else —
+    oversized, high-bitrate, non-H.264/AAC, or multi-part spans crossing part
+    boundaries — is re-encoded to the profile's resolution, frame rate, and
+    bitrate ceiling.
+    """
+    if profile not in SERVICE_ARCHIVE_PROFILES:
+        raise ValueError(f"unknown service archive profile: {profile!r}")
+    preset = SERVICE_ARCHIVE_PROFILES[profile]
+    if service_end_ms <= service_start_ms:
+        raise ValueError(
+            f"service_end_ms ({service_end_ms}) must be greater than service_start_ms"
+            f" ({service_start_ms})"
+        )
+    if not parts:
+        raise ValueError("no source parts")
+
+    part_infos = [
+        ffmpeg.probe_media(part, retryable=isinstance(part, RemoteMedia)) for part in parts
+    ]
+    if not any(info.has_video for info in part_infos):
+        raise ValueError("source parts have no video stream")
+    part_durations = [
+        ffmpeg.packet_audio_duration_media(part)
+        if len(parts) > 1 and info.has_audio
+        else info.duration_ms
+        for part, info in zip(parts, part_infos, strict=True)
+    ]
+    pieces = _split_source_range(parts, part_durations, service_start_ms, service_end_ms)
+
+    tmp = ffmpeg._tmp(output_path)
+    used_copy = False
+    with range_proxy.serve_all(list(parts)) as remote_urls:
+        if len(pieces) == 1:
+            piece = pieces[0]
+            part: MediaInput = (
+                parts[piece.part_index] if piece.part_index is not None else piece.path
+            )
+            url = remote_urls.get(id(part)) if isinstance(part, RemoteMedia) else None
+            target = url or (part.url if isinstance(part, RemoteMedia) else str(part))
+            data = _probe_streams_full(target)
+            if _stream_copy_eligible(data, preset):
+                _trim_copy(piece, part, url, tmp)
+                used_copy = True
+        if not used_copy:
+            piece_has_audio = [
+                part_infos[piece.part_index].has_audio if piece.part_index is not None else True
+                for piece in pieces
+            ]
+            _trim_reencode(pieces, piece_has_audio, parts, remote_urls, preset, tmp)
+    tmp.replace(output_path)
+
+    info = probe(output_path)
+    return ServiceTrimResult(
+        output_path=output_path,
+        duration_ms=info.duration_ms,
+        size_bytes=output_path.stat().st_size,
+        used_stream_copy=used_copy,
+        profile=profile,
     )

@@ -15,6 +15,9 @@ from georg.media.ffmpeg import (
     verify_decode,
 )
 from georg.media.video import (
+    SERVICE_ARCHIVE_PROFILES,
+    ServiceArchiveProfile,
+    ServiceTrimResult,
     VideoChapter,
     VideoClip,
     VideoEncodingProfile,
@@ -25,11 +28,15 @@ from georg.media.video import (
     format_youtube_chapters,
     plan_video_segments,
     render_video,
+    trim_service_video,
 )
 
 __all__ = [
+    "SERVICE_ARCHIVE_PROFILES",
     "MediaError",
     "MediaInfo",
+    "ServiceArchiveProfile",
+    "ServiceTrimResult",
     "VideoChapter",
     "VideoClip",
     "VideoEncodingProfile",
@@ -48,5 +55,6 @@ __all__ = [
     "render_video",
     "sha256_file",
     "transcode_pcm_s16le_16k",
+    "trim_service_video",
     "verify_decode",
 ]
