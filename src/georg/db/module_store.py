@@ -11,7 +11,7 @@ from sqlalchemy import Engine, text
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
-from georg.core.config import GeorgConfig, resolve_secret
+from georg.core.config import GeorgConfig, OutputConfig, resolve_secret
 from georg.core.errors import ConfigError
 from georg.core.secrets import (
     DB_SECRET_PLACEHOLDER,
@@ -28,6 +28,7 @@ from georg.core.settings import (
     ModuleSnapshot,
     apply_overrides,
     assemble_config,
+    materialize_module_options,
 )
 from georg.db.engine import writer
 from georg.db.internal_settings import is_internal_setting_key
@@ -232,6 +233,29 @@ def active_module_snapshots(session: Session) -> list[ModuleSnapshot]:
             )
         )
     return snapshots
+
+
+def output_config_version(session: Session, output_name: str, version_id: int) -> OutputConfig:
+    """Reconstruct one immutable output version, even after later edits or disabling.
+
+    Private share revocation must address the object location the link was written to,
+    not whichever bucket or prefix the output configuration points at now.
+    """
+    repo = ModuleConfigRepository(session)
+    module = repo.by_name("output", output_name)
+    if module is None:
+        raise ConfigError(f"no output named {output_name!r}")
+    version = repo.get_version(version_id)
+    if version.module_config_id != module.id:
+        raise ConfigError(f"output version {version_id} does not belong to {output_name!r}")
+    return OutputConfig(
+        name=module.name,
+        type=module.module_type,
+        options=materialize_module_options(version.options, version.id),
+        renditions=tuple(version.renditions),
+        transcript=version.transcript,
+        version_id=version.id,
+    )
 
 
 def config_fingerprint(session: Session) -> str:

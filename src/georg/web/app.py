@@ -64,6 +64,7 @@ from georg.pipeline.service_share import (
     new_pending_share_state,
     revoke_private_service_share,
     save_service_share,
+    service_may_have_video,
     static_archive_share_config,
 )
 from georg.storage.base import ArtifactNotFoundError
@@ -593,7 +594,10 @@ def create_app(
             "private_share": state,
             "private_share_job": active,
             "private_share_available": (
-                output is not None and bool(included) and service.purged_at is None
+                output is not None
+                and bool(included)
+                and service_may_have_video(service)
+                and service.purged_at is None
             ),
             "private_share_error": None,
             "human_bytes": human_bytes,
@@ -1570,6 +1574,8 @@ def create_app(
                 raise NotFoundError("private service downloads are not available here")
             if not ServiceRepository.included_part_refs(service):
                 raise NotFoundError("this service has no included recording parts")
+            if not service_may_have_video(service):
+                raise NotFoundError("this service has no video recording")
             revision = SermonRepository(session).current_revision(sermon_id)
             if revision is None:
                 raise NotFoundError(f"sermon {sermon_id} has no revision yet")
@@ -1584,12 +1590,15 @@ def create_app(
 
         state = new_pending_share_state(
             output_name=output_name,
+            output_version_id=output.version_id,
             profile=profile,
             created_by=user.actor_name,
             created_at=utcnow(),
         )
         if existing_share is not None:
             # A replacement must not strand the old object if generation fails.
+            state["output_name"] = existing_share.get("output_name", output_name)
+            state["output_version_id"] = existing_share.get("output_version_id")
             state["key"] = existing_share.get("key")
             state["url"] = existing_share.get("url")
         payload = {
@@ -1597,6 +1606,7 @@ def create_app(
             "sermon_id": sermon_id,
             "revision_id": revision_id,
             "output_name": output_name,
+            "output_version_id": output.version_id,
             "profile": profile,
             "created_at": state["created_at"],
             "created_by_id": user.id,

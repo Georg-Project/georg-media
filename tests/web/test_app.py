@@ -393,6 +393,22 @@ def test_private_download_section_hidden_without_static_archive(env: Env) -> Non
 
 
 @pytest.mark.parametrize("env", [PRIVATE_ARCHIVE_REVIEW], indirect=True)
+def test_private_download_hidden_for_audio_only_recording(env: Env) -> None:
+    _login(env)
+    html = env.client.get(f"/sermons/{env.sermon_id}").text
+    assert "Private service download link" not in html
+
+    token = _csrf(env.client, f"/sermons/{env.sermon_id}")
+    response = env.client.post(
+        f"/sermons/{env.sermon_id}/private-download",
+        data={"csrf_token": token},
+        follow_redirects=False,
+    )
+    assert response.status_code == 404
+    assert _jobs(env, "private_service_share") == []
+
+
+@pytest.mark.parametrize("env", [PRIVATE_ARCHIVE_REVIEW], indirect=True)
 def test_private_service_download_end_to_end_and_revoke(
     env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -402,7 +418,7 @@ def test_private_service_download_end_to_end_and_revoke(
     store = ShareMemoryStore()
 
     def build_archive(
-        config: GeorgConfig, sessions: object, output_name: str
+        config: GeorgConfig, sessions: object, output_name: str, *args: object
     ) -> StaticArchiveOutput:
         assert output_name == "archive"
         output_config = OutputConfig(
@@ -420,6 +436,9 @@ def test_private_service_download_end_to_end_and_revoke(
         return StaticArchiveOutput(output_config, store=store)
 
     monkeypatch.setattr("georg.pipeline.service_share._build_static_archive_output", build_archive)
+    monkeypatch.setattr(
+        "georg.pipeline.service_share.build_static_archive_output_version", build_archive
+    )
     _login(env)
     page = env.client.get(f"/sermons/{env.sermon_id}")
     assert "Private service download link" in page.text
@@ -466,6 +485,8 @@ def test_private_service_download_end_to_end_and_revoke(
     assert "Revoke link" in ready
     assert "Compact 720p" in ready
     assert "unlisted" in ready.lower()
+    assert 'hx-confirm="Create a replacement private download link?"' in ready
+    assert 'hx-confirm="Revoke this private download link?"' in ready
 
     first_key = key
     token = _csrf(env.client, f"/sermons/{env.sermon_id}")
@@ -513,6 +534,94 @@ def test_private_service_download_end_to_end_and_revoke(
     cleared = env.client.get(f"/sermons/{env.sermon_id}").text
     assert url not in cleared
     assert "Create private download link" in cleared
+
+
+@pytest.mark.parametrize("env", [PRIVATE_ARCHIVE_REVIEW], indirect=True)
+def test_private_share_ready_after_retention_can_copy_or_revoke_but_not_replace(env: Env) -> None:
+    from georg.pipeline.service_share import save_service_share
+
+    key = "share/retained-token/2026-11-01-saints-service.mp4"
+    state = {
+        "output_name": "archive",
+        "output_version_id": None,
+        "key": key,
+        "url": f"https://sermons.example.org/{key}",
+        "profile": "compact",
+        "size_bytes": 10,
+        "used_stream_copy": False,
+        "created_at": "2026-11-01T12:00:00+00:00",
+        "created_by": "rev",
+        "status": "ready",
+        "error": None,
+    }
+    sessions = session_factory(env.engine)
+    with sessions.begin() as session:
+        save_service_share(session, env.service_id, state, None)
+        service = ServiceRepository(session).get(env.service_id)
+        service.purged_at = utcnow()
+
+    _login(env)
+    html = env.client.get(f"/sermons/{env.sermon_id}").text
+
+    assert "Copy link" in html
+    assert "Revoke link" in html
+    assert "Replace link" not in html
+    assert "removed by retention cleanup" in html
+
+
+def test_private_share_revocation_rereads_finalized_replacement(
+    env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from georg.pipeline import service_share as share_mod
+
+    sessions = session_factory(env.engine)
+    first_key = "share/first-token/service.mp4"
+    replacement_key = "share/replacement-token/service.mp4"
+    first_state = {
+        "output_name": "archive",
+        "output_version_id": None,
+        "key": first_key,
+        "url": f"https://sermons.example.org/{first_key}",
+        "profile": "compact",
+        "size_bytes": 10,
+        "used_stream_copy": False,
+        "created_at": "2026-11-01T12:00:00+00:00",
+        "created_by": "rev",
+        "status": "ready",
+        "error": None,
+    }
+    with sessions.begin() as session:
+        share_mod.save_service_share(session, env.service_id, first_state, None)
+    deleted: list[str] = []
+    replaced = False
+
+    class FakeOutput:
+        def revoke_service_share(self, relative_key: str) -> None:
+            deleted.append(relative_key)
+
+    def build_with_concurrent_finalization(
+        config: GeorgConfig, sessions_arg: object, output_name: str, output_version_id: object
+    ) -> FakeOutput:
+        nonlocal replaced
+        if not replaced:
+            replaced = True
+            replacement = {
+                **first_state,
+                "key": replacement_key,
+                "url": f"https://sermons.example.org/{replacement_key}",
+            }
+            with sessions.begin() as session:
+                share_mod.save_service_share(session, env.service_id, replacement, None)
+        return FakeOutput()
+
+    monkeypatch.setattr(share_mod, "_build_share_output", build_with_concurrent_finalization)
+
+    revoked = share_mod.revoke_private_service_share(_config(tmp_path), sessions, env.service_id)
+
+    assert revoked == replacement_key
+    assert deleted == [replacement_key]
+    with sessions() as session:
+        assert share_mod.load_service_share(session, env.service_id) is None
 
 
 def test_add_additional_sermon_redirects_to_independent_blank_draft(env: Env) -> None:

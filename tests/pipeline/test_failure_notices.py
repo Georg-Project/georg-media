@@ -152,7 +152,11 @@ def test_private_share_state_stays_pending_until_retries_are_exhausted(
             session,
             service_id,
             new_pending_share_state(
-                output_name="archive", profile="compact", created_by="editor", created_at=created
+                output_name="archive",
+                output_version_id=None,
+                profile="compact",
+                created_by="editor",
+                created_at=created,
             ),
             None,
         )

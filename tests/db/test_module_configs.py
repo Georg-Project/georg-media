@@ -33,6 +33,7 @@ from georg.db.module_store import (
     create_module_with_secrets,
     load_effective_config,
     make_secret_resolver,
+    output_config_version,
     restore_module_version,
     save_module_version,
     seed_modules_from_toml,
@@ -182,6 +183,31 @@ def test_internal_service_share_state_is_not_config_or_reload_state(tmp_path: Pa
     assert after == before
     effective, _ = load_effective_config(cfg, sessions, seed=False)
     assert effective.retention.days == cfg.retention.days
+
+
+def test_output_config_version_reconstructs_immutable_archive_location(tmp_path: Path) -> None:
+    sessions = _db(tmp_path)
+    with sessions.begin() as session:
+        mod, v1 = create_module_with_secrets(
+            session,
+            kind="output",
+            name="archive",
+            module_type="static_archive",
+            options={"bucket": "old-bucket", "prefix": "archive/", "base_url": "https://old.test"},
+        )
+        v2 = save_module_version(
+            session,
+            mod.id,
+            options={"bucket": "new-bucket", "prefix": "moved/", "base_url": "https://new.test"},
+        )
+
+    with sessions() as session:
+        pinned = output_config_version(session, "archive", v1.id)
+
+    assert pinned.version_id == v1.id
+    assert pinned.options["bucket"] == "old-bucket"
+    assert pinned.options["prefix"] == "archive/"
+    assert v2.options["bucket"] == "new-bucket"
 
 
 def test_secrets_create_edit_preserve_restore_and_resolve(tmp_path: Path) -> None:

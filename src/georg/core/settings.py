@@ -140,7 +140,7 @@ def apply_overrides(config: GeorgConfig, overrides: Mapping[str, Any]) -> GeorgC
         raise ConfigError(f"settings overrides make the configuration invalid: {exc}") from exc
 
 
-def _materialize_options(options: Mapping[str, Any], version_id: int) -> dict[str, Any]:
+def materialize_module_options(options: Mapping[str, Any], version_id: int) -> dict[str, Any]:
     """Replace stored-secret placeholders with version-bound `dbsecret:` references."""
     out: dict[str, Any] = {}
     for key, value in options.items():
@@ -257,7 +257,7 @@ def assemble_config(
         {
             "name": m.name,
             "type": m.module_type,
-            "options": _materialize_options(m.options, m.version_id),
+            "options": materialize_module_options(m.options, m.version_id),
             "version_id": m.version_id,
         }
         for m in modules
@@ -267,7 +267,7 @@ def assemble_config(
         {
             "name": m.name,
             "type": m.module_type,
-            "options": _materialize_options(m.options, m.version_id),
+            "options": materialize_module_options(m.options, m.version_id),
             "renditions": list(m.renditions),
             "transcript": m.transcript,
             "version_id": m.version_id,
