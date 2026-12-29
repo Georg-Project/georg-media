@@ -350,9 +350,17 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
     (doc.scripture_links || []).forEach(function (ref) {
       details.push(link(ref.url, ref.label));
     });
+    var tracking = "";
+    if (doc.audio_url) {
+      var sermonKey = doc.slug || doc.url || "";
+      tracking = ' data-georg-sermon-key="' + escapeHtml(sermonKey) + '"' +
+        ' data-georg-sermon-title="' + escapeHtml(title) + '"' +
+        ' data-georg-sermon-date="' + escapeHtml(doc.service_date || "") + '"' +
+        ' data-georg-source="archive"';
+    }
     var play = doc.audio_url ?
-      '<button type="button" class="play-button" data-audio-src="' + escapeHtml(doc.audio_url) +
-      '" aria-label="Play ' + escapeHtml(title) + '">Play</button>' :
+      '<button type="button" class="play-button" data-audio-src="' + escapeHtml(doc.audio_url) + '"' +
+      tracking + ' aria-label="Play ' + escapeHtml(title) + '">Play</button>' :
       '<span class="play-button-spacer" aria-hidden="true"></span>';
     var teaser = doc.teaser ? '<p class="teaser">' + escapeHtml(doc.teaser) + '</p>' : "";
     var topics = (doc.topic_links || []).map(function (topic) {
