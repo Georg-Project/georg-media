@@ -175,7 +175,7 @@ def _packet_probe_args(target: str) -> list[str]:
         "-select_streams",
         "a:0",
         "-show_entries",
-        "packet=duration_time",
+        "packet=duration_time:format=duration",
         "-print_format",
         "json",
         target,
@@ -184,18 +184,25 @@ def _packet_probe_args(target: str) -> list[str]:
 
 def _packet_audio_duration(out: str, name: object) -> int:
     data = json.loads(out)
+    packets = [packet for packet in data.get("packets", []) if isinstance(packet, dict)]
     total = sum(
         float(packet["duration_time"])
-        for packet in data.get("packets", [])
-        if isinstance(packet, dict) and packet.get("duration_time") is not None
+        for packet in packets
+        if packet.get("duration_time") is not None
     )
+    missing_packet_duration = any(packet.get("duration_time") is None for packet in packets)
+    if missing_packet_duration or total <= 0:
+        try:
+            total = float(data.get("format", {}).get("duration"))
+        except (TypeError, ValueError):
+            total = 0
     if total <= 0:
         raise MediaError(f"{name}: audio packet duration unknown")
     return round(total * 1000)
 
 
 def packet_audio_duration_ms(path: Path) -> int:
-    """Sum audio packet durations when container metadata is missing or unreliable."""
+    """Return decoded-audio duration from packets, falling back to container duration."""
     return _packet_audio_duration(_run(_packet_probe_args(str(path))), path)
 
 
