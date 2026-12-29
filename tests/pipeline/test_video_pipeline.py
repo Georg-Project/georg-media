@@ -657,7 +657,6 @@ def test_youtube_and_static_archive_video_outputs_coexist_without_collision(
     assert by_output["archive"].cache_key != by_output["yt"].cache_key
 
 
-
 def test_odd_archive_video_dimensions_are_config_errors() -> None:
     output = OutputConfig(
         name="archive",
