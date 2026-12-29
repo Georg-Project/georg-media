@@ -631,6 +631,20 @@ class VideoRenderResult(Model):
     fps: int
 
 
+def timeline_part_durations_ms(
+    parts: Sequence[MediaInput], part_infos: Sequence[ffmpeg.MediaInfo]
+) -> list[int]:
+    """Source-part durations on the decoded-audio concatenation timeline."""
+    if len(parts) != len(part_infos):
+        raise ValueError("parts and part_infos must have the same length")
+    return [
+        ffmpeg.packet_audio_duration_media(part)
+        if len(parts) > 1 and info.has_audio
+        else info.duration_ms
+        for part, info in zip(parts, part_infos, strict=True)
+    ]
+
+
 def render_video(
     parts: Sequence[MediaInput],
     mode: VideoMode,
@@ -653,12 +667,7 @@ def render_video(
     # durations track that decoded length more closely than container metadata:
     # AAC streams commonly decode slightly beyond their advertised duration,
     # while a video stream can also continue after the audio has ended.
-    part_durations = [
-        ffmpeg.packet_audio_duration_media(part)
-        if len(parts) > 1 and info.has_audio
-        else info.duration_ms
-        for part, info in zip(parts, part_infos, strict=True)
-    ]
+    part_durations = timeline_part_durations_ms(parts, part_infos)
     part_audio = [info.has_audio for info in part_infos]
 
     intro_clip = None

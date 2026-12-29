@@ -62,6 +62,7 @@ from georg.media.video import (
     VideoReadingSpan,
     plan_video_segments,
     render_video,
+    timeline_part_durations_ms,
 )
 from georg.pipeline.local import (
     CUT_PREVIEWS,
@@ -944,7 +945,7 @@ def _render_video_files(
             service_id,
         )
         return {}, {}
-    part_durations_ms = [info.duration_ms for info in part_info]
+    part_durations_ms = timeline_part_durations_ms(parts, part_info)
     used_part_indexes: set[int] = set()
     for requirement in renderable:
         plan = plan_video_segments(
