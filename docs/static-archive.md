@@ -247,7 +247,10 @@ recorded consistently with audio.
 
 Audio-only source recordings still publish normally: video rendering is skipped
 when the source has no video stream, no video object is uploaded, and the sermon page
-keeps its audio-only presentation. Video metadata already recorded in an archive state
+keeps its audio-only presentation. A multipart recording mixing video and audio-only
+parts also skips the video rendition rather than failing sermon processing or inventing
+placeholder video; the audio rendition and review revision are still produced. Video
+metadata already recorded in an archive state
 is retained across rebuilds. A republish without a replacement video artifact clears the
 video reference so an audio-only replacement recording cannot inherit stale video, while
 disabling the option hides video links and players.
