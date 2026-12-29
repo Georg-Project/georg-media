@@ -62,13 +62,25 @@
       editableFields(form).forEach(function (el) { el.value = el.defaultValue; });
       update();
     });
+    // The values a save submits, so edits typed while the request is in flight are not
+    // mistaken for saved content when the response adopts new field baselines.
+    var submitted = null;
+    form.addEventListener("htmx:beforeRequest", function () {
+      submitted = {};
+      editableFields(form).forEach(function (el) { submitted[el.name] = el.value; });
+    });
     document.body.addEventListener("htmx:afterSwap", function () {
       // A saved revision makes the submitted values the new baseline: adopt them as
-      // each field's defaultValue so the form reads clean without a reload.
+      // each field's defaultValue so the form reads clean without a reload. Fields
+      // edited after the request left keep their old baseline and stay dirty.
       var saved = document.querySelector("#review-feedback[data-revision-saved]");
       if (saved) {
         saved.removeAttribute("data-revision-saved");
-        editableFields(form).forEach(function (el) { el.defaultValue = el.value; });
+        editableFields(form).forEach(function (el) {
+          if (submitted && el.name in submitted && normalized(el.value) === normalized(submitted[el.name])) {
+            el.defaultValue = el.value;
+          }
+        });
         form.querySelectorAll("[data-reading-row]").forEach(function (row) { row.hidden = false; });
       }
       update();
@@ -221,7 +233,10 @@
       var clone = (blank || list.lastElementChild).cloneNode(true);
       clone.removeAttribute("data-blank");
       clone.hidden = false;
-      clone.querySelectorAll("input").forEach(function (input) { input.value = ""; });
+      clone.querySelectorAll("input").forEach(function (input) {
+        input.value = "";
+        input.defaultValue = "";
+      });
       renumber(clone, nextIndex());
       list.appendChild(clone);
       ping();
