@@ -1573,7 +1573,9 @@ def create_app(
         else:
             message = f"Saved revision {number}."
         if htmx:
-            return review_update(request, sermon_id, user, [["info", message]], saved=True, refresh=True)
+            return review_update(
+                request, sermon_id, user, [["info", message]], saved=True, refresh=True
+            )
         _flash(request, message)
         return _redirect(f"/sermons/{sermon_id}")
 
@@ -1764,7 +1766,9 @@ def create_app(
         if payload:
             queue.enqueue(PUBLISH, payload)
         if htmx:
-            return review_update(request, sermon_id, user, [["info", "Publish queued."]], refresh=True)
+            return review_update(
+                request, sermon_id, user, [["info", "Publish queued."]], refresh=True
+            )
         return _redirect(f"/sermons/{sermon_id}#publish-status")
 
     # --- artifacts --------------------------------------------------------------------
