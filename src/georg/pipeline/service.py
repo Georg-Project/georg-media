@@ -935,9 +935,17 @@ def _render_video_files(
             )
     if not renderable:
         return {}, {}
-    if not any(_probe_input_part(part, cache).has_video for part in parts):
+    part_video = [_probe_input_part(part, cache).has_video for part in parts]
+    if not any(part_video):
         log.warning(
             "service %d: source recording has no video streams; skipping video renditions",
+            service_id,
+        )
+        return {}, {}
+    if not all(part_video):
+        log.warning(
+            "service %d: not every source recording part has a video stream; "
+            "skipping video renditions",
             service_id,
         )
         return {}, {}

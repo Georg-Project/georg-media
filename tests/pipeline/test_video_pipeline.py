@@ -668,3 +668,17 @@ def test_odd_archive_video_dimensions_are_config_errors() -> None:
     )
     with pytest.raises(ConfigError, match="invalid video options"):
         pipeline_service._parse_video_options(output, output.options)
+
+
+def test_static_archive_mixed_audio_video_parts_do_not_block_sermon_audio(
+    tmp_path: Path, engine
+) -> None:  # type: ignore[no-untyped-def]
+    config = static_archive_video_config(tmp_path, include_sermon_video=True)
+    folder = tmp_path / "input" / "SPX 11.01.26"
+    make_audio(folder / "0-audio.mp3", 1)
+    service_id, _sermon_id, revision_id = process_one(config, engine)
+    assert revision_id is not None
+    assert archive_video_artifacts(engine, service_id) == []
+    with session_factory(engine)() as session:
+        artifacts = ArtifactRepository(session).for_service(service_id)
+    assert any(artifact.meta.get("name") == "sermon" for artifact in artifacts)
