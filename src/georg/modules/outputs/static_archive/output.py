@@ -35,7 +35,7 @@ from georg.core.config import OutputConfig, resolve_secret
 from georg.core.errors import ConfigError, ModuleError
 from georg.core.types import ArtifactRef, ExternalRef, PublicationRequest
 from georg.media import ffmpeg
-from georg.modules.outputs.static_archive import render, search
+from georg.modules.outputs.static_archive import embed, render, search
 from georg.modules.outputs.static_archive.importing import (
     deterministic_legacy_id,
     is_audio_key,
@@ -1429,9 +1429,19 @@ class StaticArchiveOutput:
         elif favicon_rel:
             apple_touch_rel, apple_touch_mime = favicon_rel, favicon_mime
 
+        activity_key = None
+        if self.options.analytics_provider is not None:
+            assets[embed.ACTIVITY_JS_KEY] = Generated(
+                embed.activity_js(self.options),
+                CONTENT_TYPES[".js"],
+                immutable=False,
+            )
+            activity_key = embed.ACTIVITY_JS_KEY
+
         branding = render.Branding(
             theme_css_key=css_rel,
             search_js_key=js_rel,
+            activity_js_key=activity_key,
             logo_key=logo_rel,
             logo_mime=logo_mime,
             favicon_key=favicon_rel,
@@ -1543,6 +1553,20 @@ class StaticArchiveOutput:
         objects["latest.json"] = Generated(
             render.latest_json(self.options, published),
             "application/json; charset=utf-8",
+            immutable=False,
+        )
+        objects[embed.LATEST_JS_KEY] = Generated(
+            embed.latest_widget_js(
+                self.options, tracking=self.options.analytics_provider is not None
+            ),
+            CONTENT_TYPES[".js"],
+            immutable=False,
+        )
+        objects[embed.LATEST_HTML_KEY] = Generated(
+            embed.latest_embed_html(
+                self.options, theme_css_href=f"../{base_branding.theme_css_key}"
+            ),
+            CONTENT_TYPES[".html"],
             immutable=False,
         )
         objects["feed.xml"] = Generated(

@@ -337,3 +337,48 @@ def test_json_error_keeps_raw_text_for_editing() -> None:
     spec = next(s for s in fields_for("wordpress") if s.name == "term_fields")
     rendered = format_field_value(spec, options)
     assert rendered == "{not valid json"
+
+
+def test_analytics_and_op3_fields_render_and_validate(
+    env: tuple[TestClient, Engine],
+) -> None:
+    client, engine = env
+    _login(client)
+    page = _new_form_page(client)
+    assert 'name="opt_analytics_provider"' in page
+    assert 'name="opt_analytics_endpoint_url"' in page
+    assert 'name="opt_analytics_site_id"' in page
+    assert 'name="opt_podcast_op3_prefix"' in page
+
+    token = _csrf(
+        client.get("/admin/inputs-outputs/new?kind=output&module_type=static_archive").text
+    )
+    form = _archive_form(
+        token,
+        opt_analytics_provider="umami",
+        opt_analytics_site_id="uuid-1234",
+        opt_podcast_op3_prefix="on",
+    )
+    resp = client.post("/admin/inputs-outputs/new", data=form, follow_redirects=False)
+    assert resp.status_code == 303
+    with session_factory(engine).begin() as session:
+        row = ModuleConfigRepository(session).by_name("output", "archive")
+        assert row is not None
+        version = ModuleConfigRepository(session).current_version(row.id)
+    assert version.options["analytics_provider"] == "umami"
+    assert version.options["analytics_site_id"] == "uuid-1234"
+    assert version.options["podcast_op3_prefix"] is True
+
+
+def test_analytics_beacon_without_endpoint_is_rejected(
+    env: tuple[TestClient, Engine],
+) -> None:
+    client, _engine = env
+    _login(client)
+    token = _csrf(
+        client.get("/admin/inputs-outputs/new?kind=output&module_type=static_archive").text
+    )
+    form = _archive_form(token, opt_analytics_provider="beacon", opt_analytics_endpoint_url="")
+    resp = client.post("/admin/inputs-outputs/new", data=form, follow_redirects=False)
+    assert resp.status_code in (200, 400, 422)
+    assert "analytics" in resp.text

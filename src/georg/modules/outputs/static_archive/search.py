@@ -95,6 +95,10 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
     if (!sharedAudio) {
       sharedAudio = document.createElement("audio");
       sharedAudio.preload = "none";
+      /* Inserted hidden so document-level activity tracking observes playback
+         events; a detached element's events never reach document listeners. */
+      sharedAudio.hidden = true;
+      if (document.body) document.body.appendChild(sharedAudio);
       sharedAudio.addEventListener("ended", function () {
         if (sharedAudio.paused || sharedAudio.ended) {
           resetButton(currentButton);
@@ -135,6 +139,16 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
       resetButton(currentButton);
     }
     if (audio.getAttribute("src") !== src) audio.setAttribute("src", src);
+    var trackingAttrs = [
+      "data-georg-sermon-key",
+      "data-georg-sermon-title",
+      "data-georg-sermon-date",
+      "data-georg-source"
+    ];
+    for (var ai = 0; ai < trackingAttrs.length; ai++) {
+      var attrValue = button.getAttribute(trackingAttrs[ai]);
+      if (attrValue) audio.setAttribute(trackingAttrs[ai], attrValue);
+    }
     setPlayingButton(button);
     var played = audio.play();
     if (played && played.catch) played.catch(function () {

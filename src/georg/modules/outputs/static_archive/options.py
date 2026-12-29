@@ -196,6 +196,36 @@ class StaticArchiveOptions(BaseModel):
             "Sunday in Advent, or by calendar year."
         ),
     )
+    analytics_provider: Literal["umami", "plausible", "beacon"] | None = Field(
+        default=None,
+        description=(
+            "Optional privacy-first playback analytics. Umami and Plausible load their "
+            "standard cookieless script; beacon posts events to your own HTTPS endpoint "
+            "with navigator.sendBeacon. Empty means no analytics anywhere."
+        ),
+    )
+    analytics_endpoint_url: str | None = Field(
+        default=None,
+        description=(
+            "HTTPS endpoint for playback analytics. Required for beacon (the event "
+            "collector URL); optional custom host for a self-hosted Umami or Plausible."
+        ),
+    )
+    analytics_site_id: str | None = Field(
+        default=None,
+        description=(
+            "Site identifier for Umami (website UUID) or Plausible (domain). "
+            "Required for umami and plausible; unused for beacon."
+        ),
+    )
+    podcast_op3_prefix: bool = Field(
+        default=False,
+        description=(
+            "Prefix podcast feed enclosure URLs with the OP3 analytics prefix "
+            "(https://op3.dev/e/). OP3 is an open, privacy-first podcast download "
+            "measurement service; enable only when the feed is registered there."
+        ),
+    )
 
     @field_validator("prefix")
     @classmethod
@@ -236,6 +266,8 @@ class StaticArchiveOptions(BaseModel):
             "phone_sermon_rendition",
             "phone_service_rendition",
             "phone_greeting_url",
+            "analytics_endpoint_url",
+            "analytics_site_id",
         ):
             if values.get(field) == "":
                 values[field] = None
@@ -284,6 +316,30 @@ class StaticArchiveOptions(BaseModel):
                 raise ValueError(
                     "phone_greeting_url must be an absolute https:// URL without credentials"
                 )
+        if self.analytics_provider is not None:
+            if self.analytics_endpoint_url is not None:
+                endpoint_parts = urlsplit(self.analytics_endpoint_url)
+                if (
+                    endpoint_parts.scheme != "https"
+                    or not endpoint_parts.netloc
+                    or endpoint_parts.username is not None
+                    or endpoint_parts.password is not None
+                    or any(char.isspace() for char in self.analytics_endpoint_url)
+                ):
+                    raise ValueError(
+                        "analytics_endpoint_url must be an absolute https:// URL "
+                        "without credentials"
+                    )
+            if self.analytics_provider == "beacon" and not self.analytics_endpoint_url:
+                raise ValueError("analytics_endpoint_url is required for beacon analytics")
+            if self.analytics_provider in ("umami", "plausible") and not self.analytics_site_id:
+                raise ValueError(
+                    f"analytics_site_id is required for {self.analytics_provider} analytics"
+                )
+        elif self.analytics_endpoint_url or self.analytics_site_id:
+            raise ValueError(
+                "analytics_endpoint_url and analytics_site_id require an analytics_provider"
+            )
         if self.auth_mode == "access_key" and not (self.access_key_id and self.secret_access_key):
             raise ValueError("access_key auth_mode requires access_key_id and secret_access_key")
 

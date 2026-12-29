@@ -155,6 +155,9 @@ class Branding:
     apple_touch_icon_key: str | None = None
     apple_touch_icon_mime: str = "image/png"
     show_topics: bool = False
+    activity_js_key: str | None = None
+    """Fixed key of the playback-activity tracker, present only when the archive
+    configures a privacy-first analytics provider."""
 
 
 @dataclass(frozen=True)
@@ -619,6 +622,21 @@ def page_shell(
     script = ""
     if branding.search_js_key:
         script = f'<script src="{root}{esc(branding.search_js_key)}" defer></script>'
+    analytics_scripts = ""
+    if branding.activity_js_key:
+        from georg.modules.outputs.static_archive.embed import (
+            provider_script_attributes,
+            provider_script_url,
+        )
+
+        provider_url = provider_script_url(options)
+        if provider_url and safe_href(provider_url):
+            attrs = "".join(
+                f' {esc(name)}="{esc(value)}"'
+                for name, value in sorted(provider_script_attributes(options).items())
+            )
+            analytics_scripts += f'<script src="{esc(provider_url)}"{attrs} defer></script>\n'
+        analytics_scripts += f'<script src="{root}{esc(branding.activity_js_key)}" defer></script>'
     document = f"""<!DOCTYPE html>
 <html lang="{esc(options.feed_language)}">
 <head>
@@ -629,6 +647,7 @@ def page_shell(
 {favicon}
 {apple_touch_icon}
 {script}
+{analytics_scripts}
 </head>
 <body>
 <header class="site-header">
@@ -1014,8 +1033,15 @@ def sermon_page(
     if audio:
         src = audio_src(options, audio)
         if src:
+            tracking_attrs = (
+                f' data-georg-sermon-key="{esc(state.get("publication_key") or "")}"'
+                f' data-georg-sermon-title="{esc(title)}"'
+                f' data-georg-sermon-date="{esc(state.get("service_date") or "")}"'
+                ' data-georg-source="archive"'
+            )
             player = (
-                f'<audio class="audio-player" controls preload="metadata" src="{esc(src)}"></audio>'
+                f'<audio class="audio-player" controls preload="metadata" src="{esc(src)}"'
+                f"{tracking_attrs}></audio>"
             )
         if audio.get("duration_ms"):
             minutes = round(audio["duration_ms"] / 60000)
@@ -1094,8 +1120,14 @@ def _play_button(options: StaticArchiveOptions, state: dict[str, Any], title: st
     src = audio_src(options, audio) if audio else None
     if not src:
         return '<span class="play-button-spacer" aria-hidden="true"></span>'
+    tracking = (
+        f' data-georg-sermon-key="{esc(state.get("publication_key") or "")}"'
+        f' data-georg-sermon-title="{esc(title)}"'
+        f' data-georg-sermon-date="{esc(state.get("service_date") or "")}"'
+        ' data-georg-source="archive"'
+    )
     return (
-        f'<button type="button" class="play-button" data-audio-src="{esc(src)}" '
+        f'<button type="button" class="play-button" data-audio-src="{esc(src)}"{tracking} '
         f'aria-label="Play {esc(title)}">Play</button>'
     )
 
@@ -1399,6 +1431,12 @@ def feed_xml(options: StaticArchiveOptions, states: list[dict[str, Any]]) -> byt
         enclosure_url = audio_src(options, audio)
         if not enclosure_url:
             continue
+        if options.podcast_op3_prefix and enclosure_url.startswith("https://"):
+            # OP3 (https://op3.dev) measures podcast downloads openly and without
+            # listener PII: the enclosure URL is rewritten to
+            # https://op3.dev/e/<host>/<path>, i.e. the https scheme is stripped
+            # from the original URL behind the prefix.
+            enclosure_url = f"https://op3.dev/e/{enclosure_url[len('https://') :]}"
         enclosure = xml_escape(enclosure_url)
         feed_guid = str(state.get("feed_guid") or f"georg-archive:{state['publication_key']}")
         guid_permalink = "true" if feed_guid.startswith(("http://", "https://")) else "false"
