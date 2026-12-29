@@ -123,9 +123,9 @@ class StaticArchiveOptions(BaseModel):
         default=None,
         description="Optional managed outro video asset appended to published archive video.",
     )
-    intro_path: str | None = None
+    intro_path: str = ""
     """Resolved local path of the managed intro video asset."""
-    outro_path: str | None = None
+    outro_path: str = ""
     """Resolved local path of the managed outro video asset."""
     draw_overlay_badges: bool = Field(
         default=True,
@@ -322,8 +322,6 @@ class StaticArchiveOptions(BaseModel):
             "analytics_site_id",
             "intro_asset",
             "outro_asset",
-            "intro_path",
-            "outro_path",
         ):
             if values.get(field) == "":
                 values[field] = None

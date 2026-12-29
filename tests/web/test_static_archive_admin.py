@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine
 
-from georg.core.config import GeorgConfig
+from georg.core.config import GeorgConfig, OutputConfig
 from georg.core.secrets import SECRETS_KEY_ENV, generate_key
 from georg.db.engine import session_factory
 from georg.db.repositories import ModuleConfigRepository, UserRepository
@@ -1115,3 +1115,13 @@ def test_sermon_video_fields_uploads_and_toggle_enqueue_rebuild(
     assert options["video_mode"] == "sermon_and_readings"
     assert options["video_rendition"] == "archive_video"
     assert options["video_bitrate_kbps"] == 1000
+    assert options["intro_path"] == ""
+    assert options["outro_path"] == ""
+    from georg.pipeline.service import _parse_video_options
+
+    parsed = _parse_video_options(
+        OutputConfig(name="archive", type="static_archive", options=options), options
+    )
+    assert parsed is not None
+    assert parsed.intro_path == ""
+    assert parsed.outro_path == ""
