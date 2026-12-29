@@ -259,6 +259,19 @@ def run_private_service_share(
                     raise ModuleError("no enabled static_archive output", retryable=False)
                 output_name = share_output.name
                 output_version_id = share_output.version_id
+            active_output = next(
+                (
+                    output
+                    for output in config.outputs
+                    if output.name == output_name and output.type == "static_archive"
+                ),
+                None,
+            )
+            if active_output is None:
+                raise ModuleError(
+                    f"output {output_name!r} is not an enabled static_archive output",
+                    retryable=False,
+                )
             filename = service_share_filename(
                 metadata.service_date or service.service_date or service.recorded_at,
                 metadata.title,

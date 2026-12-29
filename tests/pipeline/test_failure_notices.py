@@ -23,6 +23,7 @@ from georg.pipeline.service_share import (
     PRIVATE_SERVICE_SHARE,
     load_service_share,
     new_pending_share_state,
+    run_private_service_share,
     save_service_share,
 )
 
@@ -139,6 +140,38 @@ def test_retryable_failure_sends_nothing(config: GeorgConfig, engine: Engine) ->
     worker.notify_failures()
     assert queue.list()[0].status == "queued"
     assert FakeSmtp.sent == []
+
+
+def test_private_share_job_rejects_disabled_archive(config: GeorgConfig, engine: Engine) -> None:
+    service_id, sermon_id, revision_id = _service(engine)
+    created_at = datetime(2026, 11, 1, 18, tzinfo=UTC).isoformat()
+    with session_factory(engine).begin() as session:
+        save_service_share(
+            session,
+            service_id,
+            new_pending_share_state(
+                output_name="archive",
+                output_version_id=None,
+                profile="compact",
+                created_by="editor",
+                created_at=datetime(2026, 11, 1, 18, tzinfo=UTC),
+            ),
+            None,
+        )
+
+    with pytest.raises(ModuleError, match="not an enabled static_archive output"):
+        run_private_service_share(
+            config,
+            session_factory(engine),
+            {
+                "service_id": service_id,
+                "sermon_id": sermon_id,
+                "revision_id": revision_id,
+                "output_name": "archive",
+                "profile": "compact",
+                "created_at": created_at,
+            },
+        )
 
 
 def test_private_share_state_stays_pending_until_retries_are_exhausted(
