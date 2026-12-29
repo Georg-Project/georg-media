@@ -137,11 +137,14 @@ def source_part_may_have_video(name: str, mime: str | None) -> bool:
     return Path(name).suffix.lower() not in _AUDIO_EXTENSIONS
 
 
-def service_may_have_video(service: Service) -> bool:
-    """Whether any included recording part may contain video."""
-    return any(
-        part.included and source_part_may_have_video(part.name, part.mime) for part in service.parts
-    )
+def part_refs_may_have_video(service: Service, refs: list[str] | tuple[str, ...]) -> bool:
+    """Whether one exact revision part selection is complete and may contain video."""
+    if not refs:
+        return False
+    by_ref = {part.ref: part for part in service.parts}
+    if any(ref not in by_ref for ref in refs):
+        return False
+    return any(source_part_may_have_video(by_ref[ref].name, by_ref[ref].mime) for ref in refs)
 
 
 def _same_request(state: dict[str, Any] | None, created_at: str) -> bool:

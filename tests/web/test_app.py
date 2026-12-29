@@ -409,6 +409,26 @@ def test_private_download_hidden_for_audio_only_recording(env: Env) -> None:
 
 
 @pytest.mark.parametrize("env", [PRIVATE_ARCHIVE_REVIEW], indirect=True)
+def test_private_download_uses_revision_video_parts_when_current_selection_changes(
+    env: Env, tmp_path: Path
+) -> None:
+    video = tmp_path / "service.mp4"
+    video.write_bytes(b"video")
+    _point_service_at_video(env, video)
+    with session_factory(env.engine).begin() as session:
+        part = session.scalars(
+            select(SourcePartRow).where(SourcePartRow.service_id == env.service_id)
+        ).one()
+        part.included = False
+
+    _login(env)
+    html = env.client.get(f"/sermons/{env.sermon_id}").text
+
+    assert "Private service download link" in html
+    assert "Create private download link" in html
+
+
+@pytest.mark.parametrize("env", [PRIVATE_ARCHIVE_REVIEW], indirect=True)
 def test_private_service_download_end_to_end_and_revoke(
     env: Env, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

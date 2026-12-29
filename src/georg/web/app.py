@@ -62,9 +62,9 @@ from georg.pipeline.service_share import (
     SERVICE_SHARE_PROFILES,
     load_service_share,
     new_pending_share_state,
+    part_refs_may_have_video,
     revoke_private_service_share,
     save_service_share,
-    service_may_have_video,
     static_archive_share_config,
 )
 from georg.storage.base import ArtifactNotFoundError
@@ -580,12 +580,21 @@ def create_app(
             None,
         )
 
+    def private_share_revision_parts(
+        sermons: SermonRepository, service: Service, sermon_id: int
+    ) -> tuple[SermonRevision | None, list[str]]:
+        revision = sermons.current_revision(sermon_id)
+        included = ServiceRepository.included_part_refs(service)
+        if revision is not None and revision.source_part_refs:
+            return revision, list(revision.source_part_refs)
+        return revision, included
+
     def private_download_context(session: Session, sermon_id: int) -> dict[str, Any]:
         sermons = SermonRepository(session)
         sermon = sermons.get(sermon_id)
         service = ServiceRepository(session).get(sermon.service_id)
         output = static_archive_share_config(config)
-        included = ServiceRepository.included_part_refs(service)
+        _revision, refs = private_share_revision_parts(sermons, service, sermon_id)
         state = load_service_share(session, service.id)
         active = private_share_job(service.id)
         return {
@@ -595,8 +604,8 @@ def create_app(
             "private_share_job": active,
             "private_share_available": (
                 output is not None
-                and bool(included)
-                and service_may_have_video(service)
+                and bool(refs)
+                and part_refs_may_have_video(service, refs)
                 and service.purged_at is None
             ),
             "private_share_error": None,
@@ -1572,13 +1581,15 @@ def create_app(
             output = static_archive_share_config(config)
             if output is None or service.purged_at is not None:
                 raise NotFoundError("private service downloads are not available here")
-            if not ServiceRepository.included_part_refs(service):
-                raise NotFoundError("this service has no included recording parts")
-            if not service_may_have_video(service):
-                raise NotFoundError("this service has no video recording")
-            revision = SermonRepository(session).current_revision(sermon_id)
+            revision, refs = private_share_revision_parts(
+                SermonRepository(session), service, sermon_id
+            )
             if revision is None:
                 raise NotFoundError(f"sermon {sermon_id} has no revision yet")
+            if not refs:
+                raise NotFoundError("this service has no included recording parts")
+            if not part_refs_may_have_video(service, refs):
+                raise NotFoundError("this service has no video recording")
             revision_id = revision.id
             output_name = output.name
             existing_share = load_service_share(session, service_id)
