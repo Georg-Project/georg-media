@@ -102,6 +102,10 @@ BRANDING_FIELDS: frozenset[str] = frozenset(
         "phone_limit",
         "phone_greeting_url",
         "include_bulletin_pdf",
+        "analytics_provider",
+        "analytics_endpoint_url",
+        "analytics_site_id",
+        "podcast_op3_prefix",
     }
 )
 

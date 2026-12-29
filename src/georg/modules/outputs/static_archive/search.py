@@ -95,6 +95,10 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
     if (!sharedAudio) {
       sharedAudio = document.createElement("audio");
       sharedAudio.preload = "none";
+      /* Inserted hidden so document-level activity tracking observes playback
+         events; a detached element's events never reach document listeners. */
+      sharedAudio.hidden = true;
+      if (document.body) document.body.appendChild(sharedAudio);
       sharedAudio.addEventListener("ended", function () {
         if (sharedAudio.paused || sharedAudio.ended) {
           resetButton(currentButton);
@@ -135,6 +139,16 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
       resetButton(currentButton);
     }
     if (audio.getAttribute("src") !== src) audio.setAttribute("src", src);
+    var trackingAttrs = [
+      "data-georg-sermon-key",
+      "data-georg-sermon-title",
+      "data-georg-sermon-date",
+      "data-georg-source"
+    ];
+    for (var ai = 0; ai < trackingAttrs.length; ai++) {
+      var attrValue = button.getAttribute(trackingAttrs[ai]);
+      if (attrValue) audio.setAttribute(trackingAttrs[ai], attrValue);
+    }
     setPlayingButton(button);
     var played = audio.play();
     if (played && played.catch) played.catch(function () {
@@ -336,9 +350,18 @@ SEARCH_JS_TEMPLATE = r"""/* Georg static archive client-side search and deferred
     (doc.scripture_links || []).forEach(function (ref) {
       details.push(link(ref.url, ref.label));
     });
+    var tracking = "";
+    if (doc.audio_url) {
+      var sermonKey = doc.slug || doc.url || "";
+      tracking = ' data-georg-sermon-key="' + escapeHtml(sermonKey) + '"' +
+        ' data-georg-sermon-title="' + escapeHtml(title) + '"' +
+        ' data-georg-sermon-date="' + escapeHtml(doc.service_date || "") + '"' +
+        ' data-georg-source="archive"';
+    }
     var play = doc.audio_url ?
-      '<button type="button" class="play-button" data-audio-src="' + escapeHtml(doc.audio_url) +
-      '" aria-label="Play ' + escapeHtml(title) + '">Play</button>' :
+      '<button type="button" class="play-button" data-audio-src="' +
+      escapeHtml(doc.audio_url) + '"' +
+      tracking + ' aria-label="Play ' + escapeHtml(title) + '">Play</button>' :
       '<span class="play-button-spacer" aria-hidden="true"></span>';
     var teaser = doc.teaser ? '<p class="teaser">' + escapeHtml(doc.teaser) + '</p>' : "";
     var topics = (doc.topic_links || []).map(function (topic) {

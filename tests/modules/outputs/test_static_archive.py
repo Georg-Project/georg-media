@@ -24,6 +24,7 @@ from georg.modules.outputs.static_archive.options import (
     theme_warnings,
 )
 from georg.modules.outputs.static_archive.output import ExternalSermonImport
+from georg.modules.outputs.static_archive.storage import is_managed_archive_key
 from georg.modules.outputs.static_archive.theme import is_light_transparent_png
 
 NOW = datetime(2026, 11, 2, 12, 0, 0, tzinfo=UTC)
@@ -3924,3 +3925,235 @@ def test_bulletin_url_follows_base_url_change(tmp_path: Path) -> None:
         latest["sermon"]["bulletin_url"]
         == f"https://archive.example.org/assets/bulletins/{sha}.pdf"
     )
+
+
+# ----- embeddable latest-sermon widget and activity tracking -----------------
+
+
+def test_embed_objects_published_under_managed_embed_prefix(tmp_path: Path) -> None:
+    store = FakeS3()
+    publish_one(store, tmp_path)
+    latest_js = store.objects.get("embed/latest.js")
+    latest_html = store.objects.get("embed/latest.html")
+    assert latest_js is not None
+    assert latest_html is not None
+    assert is_managed_archive_key("embed/latest.js")
+    assert is_managed_archive_key("embed/latest.html")
+
+
+def test_embed_widget_inherits_host_typography_and_colors(tmp_path: Path) -> None:
+    store = FakeS3()
+    publish_one(store, tmp_path)
+    js = store.objects["embed/latest.js"].decode()
+    assert "font-family:inherit" in js
+    assert "color:inherit" in js
+    assert "line-height:inherit" in js
+    assert "background:transparent" in js
+    assert "color-mix(in srgb, currentColor 14%, transparent)" in js
+    assert "--georg-accent" in js
+    assert "--georg-surface" in js
+    assert "--georg-border" in js
+    assert "--georg-radius" in js
+    assert "data-variant" in js
+    assert "data-georg-latest" in js
+
+
+def test_embed_widget_xss_safe_dom_construction(tmp_path: Path) -> None:
+    store = FakeS3()
+    publish_one(store, tmp_path)
+    js = store.objects["embed/latest.js"].decode()
+    assert "innerHTML" not in js
+    assert "textContent" in js
+    assert "createElement" in js
+    assert "https://" in js and "http://" in js  # URL validation allows http(s)/root-relative
+    assert "data-georg-source" in js
+    assert "embed" in js
+
+
+def test_embed_widget_bakes_archive_base_and_fetches_latest_json(tmp_path: Path) -> None:
+    store = FakeS3()
+    publish_one(store, tmp_path)
+    js = store.objects["embed/latest.js"].decode()
+    assert '"https://sermons.example.org"' in js
+    assert "/latest.json" in js
+    assert "data-src" in js
+
+
+def test_embed_iframe_fallback_uses_archive_theme(tmp_path: Path) -> None:
+    store = FakeS3()
+    publish_one(store, tmp_path)
+    html = store.objects["embed/latest.html"].decode()
+    assert "../assets/theme/theme-" in html
+    assert 'src="latest.js"' in html
+    assert "data-georg-latest" in html
+    assert "variant" in html and "minimal" in html
+    assert "transparent" in html
+
+
+def test_default_configuration_emits_zero_analytics(tmp_path: Path) -> None:
+    store = FakeS3()
+    publish_one(store, tmp_path)
+    assert "assets/activity.js" not in store.objects
+    for key in list(store.list_keys("")):
+        if not key.endswith((".html", ".js")):
+            continue
+        content = store.get(key)
+        if content is None:
+            continue
+        text = content.decode(errors="replace")
+        assert "umami" not in text, key
+        assert "plausible" not in text, key
+        assert "sendBeacon" not in text, key
+    widget = store.objects["embed/latest.js"].decode()
+    assert "ACTIVITY_URL = null" in widget
+
+
+def test_sermon_page_player_carries_tracking_attributes(tmp_path: Path) -> None:
+    store = FakeS3()
+    publish_one(store, tmp_path)
+    page_key = next(key for key in store.list_keys("sermons/") if key.endswith("index.html"))
+    html = store.get(page_key).decode()  # type: ignore[union-attr]
+    assert 'data-georg-sermon-key="georg:test:service-1:archive"' in html
+    assert 'data-georg-sermon-title="Great Expectations"' in html
+    assert 'data-georg-sermon-date="2026-11-01"' in html
+    assert 'data-georg-source="archive"' in html
+
+
+def test_listing_play_buttons_carry_tracking_attributes(tmp_path: Path) -> None:
+    store = FakeS3()
+    publish_one(store, tmp_path)
+    html = store.objects["index.html"].decode()
+    assert "data-georg-sermon-key" in html
+    assert 'data-georg-source="archive"' in html
+    js_key = next(key for key in store.list_keys("assets/search/") if key.endswith(".js"))
+    search_js = store.get(js_key).decode()  # type: ignore[union-attr]
+    assert "data-georg-sermon-key" in search_js
+
+
+def test_umami_injects_provider_script_and_activity(tmp_path: Path) -> None:
+    store = FakeS3()
+    publish_one(store, tmp_path, analytics_provider="umami", analytics_site_id="uuid-1234")
+    html = store.objects["index.html"].decode()
+    assert "https://cloud.umami.is/script.js" in html
+    assert 'data-website-id="uuid-1234"' in html
+    assert "assets/activity.js" in html
+    activity = store.objects["assets/activity.js"].decode()
+    assert "umami" in activity
+    assert "window.umami.track" in activity
+    assert "sermon_play" in activity
+    assert "sermon_engaged" in activity
+    assert "sermon_milestone" in activity
+
+
+def test_umami_custom_host(tmp_path: Path) -> None:
+    store = FakeS3()
+    publish_one(
+        store,
+        tmp_path,
+        analytics_provider="umami",
+        analytics_site_id="uuid-1234",
+        analytics_endpoint_url="https://stats.example.org",
+    )
+    html = store.objects["index.html"].decode()
+    assert "https://stats.example.org/script.js" in html
+
+
+def test_plausible_injects_provider_script_and_activity(tmp_path: Path) -> None:
+    store = FakeS3()
+    publish_one(store, tmp_path, analytics_provider="plausible", analytics_site_id="example.org")
+    html = store.objects["index.html"].decode()
+    assert "https://plausible.io/js/script.js" in html
+    assert 'data-domain="example.org"' in html
+    activity = store.objects["assets/activity.js"].decode()
+    assert "window.plausible" in activity
+
+
+def test_beacon_uses_sendbeacon_without_external_script(tmp_path: Path) -> None:
+    store = FakeS3()
+    publish_one(
+        store,
+        tmp_path,
+        analytics_provider="beacon",
+        analytics_endpoint_url="https://analytics.example.org/collect",
+    )
+    html = store.objects["index.html"].decode()
+    assert "umami" not in html
+    assert "plausible" not in html
+    assert "assets/activity.js" in html
+    activity = store.objects["assets/activity.js"].decode()
+    assert "https://analytics.example.org/collect" in activity
+    assert "navigator.sendBeacon" in activity
+    assert "keepalive" in activity
+    assert "page_view" in activity
+    widget = store.objects["embed/latest.js"].decode()
+    assert "assets/activity.js" in widget
+
+
+def test_activity_tracker_engagement_measured_by_active_time(tmp_path: Path) -> None:
+    store = FakeS3()
+    publish_one(
+        store,
+        tmp_path,
+        analytics_provider="beacon",
+        analytics_endpoint_url="https://analytics.example.org/collect",
+    )
+    activity = store.objects["assets/activity.js"].decode()
+    assert "state.active += delta" in activity
+    assert "state.active >= 30" in activity
+    assert "element.seeking" in activity
+    # Progress is keyed per sermon (surviving shared-player sermon switches),
+    # engagement/milestones require a real first play, and beacon page URLs
+    # never carry query strings or fragments with visitor search terms.
+    assert "states[key]" in activity
+    assert "if (!state.played) return;" in activity
+    assert "window.location.origin + window.location.pathname" in activity
+    assert "window.location.href" not in activity
+    for percent in ("25", "50", "75", "100"):
+        assert percent in activity
+
+
+def test_analytics_validation_errors() -> None:
+    with pytest.raises(ConfigError):
+        make_output(FakeS3(), analytics_provider="beacon")
+    with pytest.raises(ConfigError):
+        make_output(FakeS3(), analytics_provider="umami")
+    with pytest.raises(ConfigError):
+        make_output(FakeS3(), analytics_provider="plausible")
+    with pytest.raises(ConfigError):
+        make_output(
+            FakeS3(),
+            analytics_provider="beacon",
+            analytics_endpoint_url="http://insecure.example.org/collect",
+        )
+    with pytest.raises(ConfigError):
+        make_output(
+            FakeS3(),
+            analytics_provider="beacon",
+            analytics_endpoint_url="https://user:pw@analytics.example.org/collect",
+        )
+    with pytest.raises(ConfigError):
+        make_output(FakeS3(), analytics_site_id="uuid-without-provider")
+
+
+def test_podcast_op3_prefix_rewrites_enclosures(tmp_path: Path) -> None:
+    store = FakeS3()
+    publish_one(store, tmp_path, podcast_op3_prefix=True)
+    feed = store.objects["feed.xml"].decode()
+    assert 'enclosure url="https://op3.dev/e/sermons.example.org/assets/media/' in feed
+    store2 = FakeS3()
+    publish_one(store2, tmp_path)
+    feed2 = store2.objects["feed.xml"].decode()
+    assert "op3.dev" not in feed2
+
+
+def test_embed_js_and_activity_js_are_mutable_short_ttl(tmp_path: Path) -> None:
+    store = FakeS3()
+    publish_one(
+        store,
+        tmp_path,
+        analytics_provider="beacon",
+        analytics_endpoint_url="https://analytics.example.org/collect",
+    )
+    assert "immutable" not in store.cache_control["embed/latest.js"]
+    assert "immutable" not in store.cache_control["assets/activity.js"]
+    assert "immutable" not in store.cache_control["embed/latest.html"]

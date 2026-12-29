@@ -528,6 +528,46 @@ def test_bulletin_toggle_enqueues_rebuild(env: tuple[TestClient, Engine, GeorgCo
     assert len(jobs) == 1
 
 
+def test_analytics_save_enqueues_rebuild(env: tuple[TestClient, Engine, GeorgConfig]) -> None:
+    client, engine, _ = env
+    _login(client, "root")
+    _create_archive(client)
+    mod = _module(engine)
+
+    page = client.get(f"/admin/inputs-outputs/{mod.id}/edit")
+    token = _csrf(page.text)
+    resp = client.post(
+        f"/admin/inputs-outputs/{mod.id}/edit",
+        data=_archive_form(
+            token,
+            opt_analytics_provider="beacon",
+            opt_analytics_endpoint_url="https://analytics.example.org/collect",
+        ),
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    jobs = [j for j in JobQueue(engine).list() if j.kind == REBUILD_OUTPUT]
+    assert len(jobs) == 1
+
+
+def test_op3_toggle_enqueues_rebuild(env: tuple[TestClient, Engine, GeorgConfig]) -> None:
+    client, engine, _ = env
+    _login(client, "root")
+    _create_archive(client)
+    mod = _module(engine)
+
+    page = client.get(f"/admin/inputs-outputs/{mod.id}/edit")
+    token = _csrf(page.text)
+    resp = client.post(
+        f"/admin/inputs-outputs/{mod.id}/edit",
+        data=_archive_form(token, opt_podcast_op3_prefix="on"),
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    jobs = [j for j in JobQueue(engine).list() if j.kind == REBUILD_OUTPUT]
+    assert len(jobs) == 1
+
+
 def test_unchanged_legacy_save_without_bulletin_key_enqueues_no_rebuild(
     env: tuple[TestClient, Engine, GeorgConfig],
 ) -> None:

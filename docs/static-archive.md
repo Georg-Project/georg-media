@@ -306,6 +306,93 @@ configuration to disable it.
 
 ## Embedding the latest sermon on your main website
 
+### The two-line embed snippet
+
+Every build publishes a ready-made widget at `embed/latest.js`. Add these two lines
+to any page on your main website — WordPress, Squarespace, Wix, Webflow, Framer, or
+plain HTML:
+
+```html
+<div data-georg-latest></div>
+<script src="https://sermons.example.org/embed/latest.js" defer></script>
+```
+
+The widget fetches the public `latest.json` at view time and renders the newest
+sermon: title (linked to the sermon page), date, preacher, occasion and Scripture
+references, an inline audio player, an optional bulletin PDF link, and a
+"More sermons →" link.
+
+The widget is **style-adaptive**: it inherits the host page's font family, text color,
+and line height (`font-family: inherit`, `color: inherit`), sits on a transparent
+background, and derives its subtle border and card shading from the host text color
+with `color-mix(in srgb, currentColor 14%, transparent)`. It blends into light and
+dark sites and serif or sans-serif designs without any configuration. If the page has
+no `[data-georg-latest]` container, the widget inserts itself right after its own
+`<script>` tag.
+
+Options on the container element:
+
+- `data-variant="card"` (default) renders a subtle bordered card;
+  `data-variant="minimal"` renders a borderless inline layout.
+- `data-src="https://sermons.example.org/latest.json"` overrides the JSON URL baked
+  in at build time (rarely needed).
+
+Themes can tune the widget without fighting `!important` by setting CSS custom
+properties anywhere above it:
+
+```css
+.georg-latest {
+  --georg-accent: #7a1f2b;     /* links and hover accents */
+  --georg-surface: #f7f3ea;    /* card background */
+  --georg-border: #ddd5c3;     /* card border */
+  --georg-radius: 12px;        /* card corner radius */
+}
+```
+
+### The iframe fallback
+
+Some site builders strip or sandbox `<script>` tags. For those, embed the
+self-contained iframe page instead:
+
+```html
+<iframe src="https://sermons.example.org/embed/latest.html"
+        style="width:100%;max-width:36rem;border:0" height="220"
+        title="Latest sermon"></iframe>
+```
+
+The iframe shell uses the archive's own discovered theme. Append query parameters to
+adapt it: `?variant=minimal` for the borderless layout and `&bg=transparent` for a
+transparent background over the host page.
+
+### Playback and download analytics (optional)
+
+The archive ships **zero** analytics by default: no cookies, no beacons, no third
+parties. Three optional privacy-first providers can be enabled in the output's
+settings; all of them only count aggregate playback milestones, never identify
+visitors:
+
+- **Umami** — enter your Umami website UUID as the site id. Self-hosted instances
+  set the endpoint URL to their Umami host; empty uses Umami Cloud.
+- **Plausible** — enter the registered domain as the site id; empty endpoint uses
+  plausible.io, or set it to a self-hosted Plausible host.
+- **Beacon** — posts events as JSON to your own HTTPS collector endpoint with
+  `navigator.sendBeacon` (falling back to `fetch` with `keepalive`). A `page_view`
+  event fires on load.
+
+When configured, sermon pages and the embed widget emit `sermon_play` (first play of
+a sermon per page view), `sermon_engaged` (30 cumulative seconds of active listening,
+measured from actual playback time so seeking ahead never counts), and
+`sermon_milestone` at 25%, 50%, 75%, and 100% (playback finished). Each event carries
+only the sermon key, title, date, and whether playback happened on the archive itself
+or inside the embed.
+
+For podcast download measurement, enable **OP3 prefix** to route feed enclosure URLs
+through [OP3](https://op3.dev), the open podcast analytics prefix
+(`https://op3.dev/e/<host>/<path>`). OP3 is privacy-first by design and requires the
+feed to be public. Leave it disabled unless you use OP3.
+
+### What `latest.json` carries
+
 Every build writes `latest.json` at the archive root with the newest published sermon:
 
 ```json
