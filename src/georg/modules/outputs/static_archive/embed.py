@@ -115,7 +115,10 @@ _ACTIVITY_JS_TEMPLATE = r"""/* Georg static archive privacy-first playback activ
 (function () {
   "use strict";
   var CONFIG = __GEORG_ACTIVITY_CONFIG__;
-  var states = typeof WeakMap === "function" ? new WeakMap() : null;
+  /* Progress is keyed by sermon, not by element: the shared listing player is one
+     element reused for many sermons, and returning to a sermon must continue its
+     own listening progress rather than restarting it. */
+  var states = {};
 
   function injectProviderScript() {
     if (!CONFIG.scriptUrl) return;
@@ -178,17 +181,12 @@ _ACTIVITY_JS_TEMPLATE = r"""/* Georg static archive privacy-first playback activ
   }
 
   function stateFor(element) {
-    if (!states) return null;
-    var state = states.get(element);
     var key = element.getAttribute("data-georg-sermon-key");
-    if (state && state.key !== key) {
-      /* A reused shared player now carries a different sermon: reset per-sermon
-         progress so play/engaged/milestones fire once per sermon, not per element. */
-      state = null;
-    }
+    if (!key) return null;
+    var state = states[key];
     if (!state) {
-      state = { key: key, played: false, engaged: false, active: 0, last: null, milestones: {} };
-      states.set(element, state);
+      state = { played: false, engaged: false, active: 0, last: null, milestones: {} };
+      states[key] = state;
     }
     return state;
   }
@@ -241,7 +239,7 @@ _ACTIVITY_JS_TEMPLATE = r"""/* Georg static archive privacy-first playback activ
       var state = stateFor(element);
       if (!state) return;
       var now = element.currentTime;
-      if (state.last !== null && !element.paused && !element.seeking) {
+      if (state.played && state.last !== null && !element.paused && !element.seeking) {
         var delta = now - state.last;
         /* Normal playback advances ~0.25s per timeupdate tick. Large positive
            jumps are seeks and never count toward engaged listening time. */
@@ -250,6 +248,7 @@ _ACTIVITY_JS_TEMPLATE = r"""/* Georg static archive privacy-first playback activ
         }
       }
       state.last = now;
+      if (!state.played) return;
       if (!state.engaged && state.active >= 30) {
         state.engaged = true;
         dispatch("sermon_engaged", payloadFor(element));
