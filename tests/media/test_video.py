@@ -622,3 +622,28 @@ def test_trim_rejects_unknown_profile(tmp_path: Path) -> None:
     src = make_tone_video(tmp_path / "src.mp4", 4)
     with pytest.raises(ValueError, match="unknown service archive profile"):
         trim_service_video([src], 500, 2000, tmp_path / "out.mp4", profile="ultra")
+
+
+def test_trim_copy_selects_checked_tracks(tmp_path: Path) -> None:
+    """Multi-track input: the copy must carry the first AAC track, never AC-3."""
+    src = tmp_path / "multi.mp4"
+    subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-y",
+         "-f", "lavfi", "-i", "testsrc2=duration=4:size=320x180:rate=30",
+         "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=4",
+         "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=44100:duration=4",
+         "-map", "0:v", "-map", "1:a", "-map", "2:a",
+         "-c:v", "libx264", "-pix_fmt", "yuv420p",
+         "-c:a:0", "aac", "-c:a:1", "ac3",
+         "-disposition:a:0", "0", "-disposition:a:1", "default",
+         str(src)],
+        check=True,
+    )  # fmt: skip
+    out = tmp_path / "out.mp4"
+    result = trim_service_video([src], 500, 2500, out, profile="compact")
+    assert result.used_stream_copy is True
+    data = ffprobe_streams(out)
+    audios = [s for s in data["streams"] if s["codec_type"] == "audio"]
+    videos = [s for s in data["streams"] if s["codec_type"] == "video"]
+    assert len(videos) == 1 and len(audios) == 1
+    assert audios[0]["codec_name"] == "aac"
