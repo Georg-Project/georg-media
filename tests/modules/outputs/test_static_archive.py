@@ -302,6 +302,7 @@ def test_publish_service_share_streams_private_attachment(
     assert store.content_types[relative_key] == "video/mp4"
     assert store.cache_control[relative_key] == "private, no-store"
     assert store.content_dispositions[relative_key] == 'attachment; filename="Funeral-Service.mp4"'
+    assert store.objects["robots.txt"] == b"User-agent: *\nDisallow: /_meta/\nDisallow: /share/\n"
 
 
 def test_service_share_survives_rebuild_and_stays_out_of_public_indexes(tmp_path: Path) -> None:

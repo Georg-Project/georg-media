@@ -401,6 +401,19 @@ class StaticArchiveOutput:
         ):
             raise ValueError(f"invalid private share key: {relative_key!r}")
 
+    def _ensure_share_robots(self) -> None:
+        """Publish the `/share/` crawler rule before the first private object exists."""
+        key = self._key("robots.txt")
+        desired = render.robots_txt()
+        if self._store.get(key) == desired:
+            return
+        self._store.put(
+            key,
+            desired,
+            content_type=CONTENT_TYPES[".txt"],
+            cache_control=MUTABLE_CACHE,
+        )
+
     def publish_service_share(
         self, mp4_path: Path, filename: str, *, token: str | None = None
     ) -> tuple[str, str]:
@@ -414,6 +427,7 @@ class StaticArchiveOutput:
         relative_key = f"share/{share_token}/{safe_name}"
         self._validate_share_key(relative_key)
         self._assert_first_write_ownership()
+        self._ensure_share_robots()
         self._store.put_file(
             self._key(relative_key),
             mp4_path,
