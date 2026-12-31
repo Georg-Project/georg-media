@@ -18,6 +18,7 @@ Metadata:
           - ManifestUrl
           - Provider
           - AuthTokenSsmParameterArn
+          - StreamTokenSecretSsmParameterArn
           - TenantsJsonSsmParameterArn
           - SecretsKmsKeyArns
 
@@ -64,6 +65,12 @@ Parameters:
     Type: String
     Default: ""
     Description: Optional ARN of an SSM SecureString parameter containing AUTH_TOKEN.
+  StreamTokenSecretSsmParameterArn:
+    Type: String
+    Default: ""
+    Description: >-
+      Optional ARN of an SSM SecureString parameter containing STREAM_TOKEN_SECRET
+      for single-tenant stream-token HMAC separation.
   TenantsJsonSsmParameterArn:
     Type: String
     Default: ""
@@ -79,10 +86,12 @@ Conditions:
   HasCertificate: !Not [!Equals [!Ref CertificateArn, ""]]
   UseSingleTenant: !Not [!Equals [!Ref ManifestUrl, ""]]
   UseAuthTokenSecret: !Not [!Equals [!Ref AuthTokenSsmParameterArn, ""]]
+  UseStreamTokenSecret: !Not [!Equals [!Ref StreamTokenSecretSsmParameterArn, ""]]
   UseTenantsJsonSecret: !Not [!Equals [!Ref TenantsJsonSsmParameterArn, ""]]
   UseAnySsmSecret:
     Fn::Or:
       - Condition: UseAuthTokenSecret
+      - Condition: UseStreamTokenSecret
       - Condition: UseTenantsJsonSecret
   UseSecretsKmsKeys: !Not [!Equals [!Join ["", !Ref SecretsKmsKeyArns], ""]]
 
@@ -118,6 +127,10 @@ Resources:
               - ssm:GetParameters
             Resource:
               - !If [UseAuthTokenSecret, !Ref AuthTokenSsmParameterArn, !Ref AWS::NoValue]
+              - !If
+                - UseStreamTokenSecret
+                - !Ref StreamTokenSecretSsmParameterArn
+                - !Ref AWS::NoValue
               - !If [UseTenantsJsonSecret, !Ref TenantsJsonSsmParameterArn, !Ref AWS::NoValue]
           - !If
             - UseSecretsKmsKeys
@@ -266,6 +279,11 @@ Resources:
               - UseAuthTokenSecret
               - Name: AUTH_TOKEN
                 ValueFrom: !Ref AuthTokenSsmParameterArn
+              - !Ref AWS::NoValue
+            - !If
+              - UseStreamTokenSecret
+              - Name: STREAM_TOKEN_SECRET
+                ValueFrom: !Ref StreamTokenSecretSsmParameterArn
               - !Ref AWS::NoValue
             - !If
               - UseTenantsJsonSecret

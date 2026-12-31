@@ -21,7 +21,7 @@ from typing import cast
 
 from .manifest import ManifestCache, ManifestItem, fetch_bytes, origin
 from .pcm import PCM_FETCH_BYTES, PCM_FRAME_BYTES, pcm16k_to_mulaw8k, seek_offset
-from .signatures import verify_request
+from .signatures import verify_request, verify_telnyx_signature
 from .webhook import Provider, handle_webhook
 
 TOKEN_TTL_SECONDS = 15 * 60
@@ -51,6 +51,11 @@ class TenantConfig:
     manifest_url: str
     provider: Provider
     auth_token: str
+    stream_token_secret: str | None = None
+
+    @property
+    def stream_token_key(self) -> str:
+        return self.stream_token_secret or self.auth_token
 
 
 @dataclass(frozen=True)
@@ -79,6 +84,7 @@ def tenant_from_mapping(slug: str, value: object) -> TenantConfig:
         raise ValueError(f"tenant slug {slug!r} is reserved")
     manifest_url = value.get("manifest_url")
     auth_token = value.get("auth_token")
+    stream_token_secret = value.get("stream_token_secret")
     provider = _provider(value.get("provider"))
     if not isinstance(manifest_url, str) or not manifest_url.startswith("https://"):
         raise ValueError(f"tenant {slug!r} requires an https manifest_url")
@@ -86,7 +92,11 @@ def tenant_from_mapping(slug: str, value: object) -> TenantConfig:
         raise ValueError(f"tenant {slug!r} requires auth_token")
     if provider is None:
         raise ValueError(f"tenant {slug!r} provider must be twilio, plivo, or telnyx")
-    return TenantConfig(slug, manifest_url, provider, auth_token)
+    if stream_token_secret is not None and (
+        not isinstance(stream_token_secret, str) or not stream_token_secret
+    ):
+        raise ValueError(f"tenant {slug!r} stream_token_secret must be a non-empty string")
+    return TenantConfig(slug, manifest_url, provider, auth_token, stream_token_secret)
 
 
 def load_tenants(env: Mapping[str, str]) -> dict[str, TenantConfig]:
@@ -110,19 +120,20 @@ def load_tenants(env: Mapping[str, str]) -> dict[str, TenantConfig]:
 
     manifest_url = env.get("MANIFEST_URL", "")
     auth_token = env.get("AUTH_TOKEN", "")
+    stream_token_secret = env.get("STREAM_TOKEN_SECRET", "") or None
     provider = _provider(env.get("PROVIDER", "twilio").lower())
     if not manifest_url or not auth_token or provider is None:
         return {}
     if not manifest_url.startswith("https://"):
         raise ValueError("MANIFEST_URL must use https")
-    tenant = TenantConfig("", manifest_url, provider, auth_token)
+    tenant = TenantConfig("", manifest_url, provider, auth_token, stream_token_secret)
     return {"": tenant}
 
 
 def load_config(env: Mapping[str, str] = os.environ) -> StreamServerConfig:
     base = env.get("STREAM_PUBLIC_BASE_URL", "").strip() or None
-    if base is not None and urllib.parse.urlsplit(base).scheme not in {"ws", "wss"}:
-        raise ValueError("STREAM_PUBLIC_BASE_URL must be a ws:// or wss:// URL")
+    if base is not None and urllib.parse.urlsplit(base).scheme not in {"ws", "wss", "https"}:
+        raise ValueError("STREAM_PUBLIC_BASE_URL must be a ws(s):// or https:// URL")
     return StreamServerConfig(
         tenants=load_tenants(env),
         stream_public_base_url=base,
@@ -176,6 +187,14 @@ def _tenant_path_slug(slug: str) -> str:
     return slug or SINGLE_TENANT_WS_SLUG
 
 
+def public_stream_scheme(scheme: str) -> str:
+    if scheme == "https":
+        return "wss"
+    if scheme == "http":
+        return "ws"
+    return scheme
+
+
 def build_stream_url(
     stream_public_base_url: str,
     provider: Provider,
@@ -186,7 +205,9 @@ def build_stream_url(
     now: float | None = None,
 ) -> str:
     expires = int(now if now is not None else time.time()) + token_ttl_seconds
-    token = sign_stream_token(tenant.auth_token, provider, tenant.slug, item_id, kind, expires)
+    token = sign_stream_token(
+        tenant.stream_token_key, provider, tenant.slug, item_id, kind, expires
+    )
     base = stream_public_base_url.rstrip("/")
     parts = [
         "ws",
@@ -198,9 +219,11 @@ def build_stream_url(
         urllib.parse.quote(kind, safe=""),
     ]
     path = "/" + "/".join(parts)
-    return urllib.parse.urlunsplit(
-        urllib.parse.urlsplit(base)._replace(path=path, query="", fragment="")
+    split = urllib.parse.urlsplit(base)
+    split = split._replace(
+        scheme=public_stream_scheme(split.scheme), path=path, query="", fragment=""
     )
+    return urllib.parse.urlunsplit(split)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -777,6 +800,17 @@ class DialStreamApplication:
         )
         return 200, xml.encode(), XML_CONTENT_TYPE
 
+    def upgrade_stream_url(self, request: HttpRequest) -> str | None:
+        if self.config.stream_public_base_url is None:
+            return None
+        base = urllib.parse.urlsplit(self.config.stream_public_base_url)
+        target = urllib.parse.urlsplit(request.target)
+        path = target.path or request.path
+        query = request.query
+        return urllib.parse.urlunsplit(
+            (public_stream_scheme(base.scheme), base.netloc, path, query, "")
+        )
+
     def websocket_target(
         self, request: HttpRequest
     ) -> tuple[TenantConfig, Provider, str, str] | None:
@@ -797,7 +831,7 @@ class DialStreamApplication:
         if tenant is None or tenant.provider != provider:
             return None
         if not verify_stream_token(
-            tenant.auth_token, provider, tenant.slug, item_id, kind, expires, token
+            tenant.stream_token_key, provider, tenant.slug, item_id, kind, expires, token
         ):
             return None
         return tenant, provider, item_id, kind
@@ -830,6 +864,18 @@ class DialStreamApplication:
             writer.close()
             return
         tenant, provider, item_id, kind = target
+        if provider == "telnyx":
+            stream_url = self.upgrade_stream_url(request)
+            if stream_url is None or not verify_telnyx_signature(
+                tenant.auth_token,
+                stream_url,
+                request.headers.get("telnyx-timestamp"),
+                request.headers.get("telnyx-signature-ed25519"),
+            ):
+                writer.write(http_response(403, b"Forbidden"))
+                await writer.drain()
+                writer.close()
+                return
         websocket = WebSocket(reader, writer)
         await websocket.accept(key)
         cache = self.caches[tenant.slug]

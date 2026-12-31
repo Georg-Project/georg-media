@@ -17,7 +17,7 @@ Do not deploy the ECS tier merely because it exists. Deploy it only after the pr
 
 The streamer is `python -m georg.dial_a_sermon.stream_server`, a standard-library-only asyncio HTTP/1.1 and RFC 6455 WebSocket server. `deploy/aws/dial-a-sermon-ecs.yaml` creates a 0.25 vCPU / 0.5 GB Fargate service behind an application load balancer, a `/healthz` target health check, and CloudWatch logs. The container is the normal `deploy/Dockerfile` image with command override `python -m georg.dial_a_sermon.stream_server`; no separate runtime dependencies are installed.
 
-Primary CloudFormation parameters are `ImageUri`, `VpcId`, `SubnetIds`, `StreamPublicBaseUrl`, either single-tenant `ManifestUrl`/`Provider` plus `AuthTokenSsmParameterArn`, or multi-tenant `TenantsJsonSsmParameterArn`; customer-managed SecureString encryption keys are supplied as comma-separated `SecretsKmsKeyArns`. `CertificateArn` is optional only for non-production HTTP testing; when present, port 80 redirects to HTTPS. The template keeps the load balancer idle timeout at one hour so paused WebSocket calls are not dropped at the default 60 seconds.
+Primary CloudFormation parameters are `ImageUri`, `VpcId`, `SubnetIds`, `StreamPublicBaseUrl`, either single-tenant `ManifestUrl`/`Provider` plus `AuthTokenSsmParameterArn`, or multi-tenant `TenantsJsonSsmParameterArn`; optional single-tenant `StreamTokenSecretSsmParameterArn` injects `STREAM_TOKEN_SECRET` from SSM SecureString. Customer-managed SecureString encryption keys are supplied as comma-separated `SecretsKmsKeyArns`. `CertificateArn` is optional only for non-production HTTP testing; when present, port 80 redirects to HTTPS. The template keeps the load balancer idle timeout at one hour so paused WebSocket calls are not dropped at the default 60 seconds.
 
 Archive preparation:
 
@@ -26,13 +26,14 @@ Archive preparation:
 3. Confirm `phone/manifest.json` contains `sermon_pcm_url` or `service_pcm_url` for the expected tracks. Keys are absent when the option is disabled or when a track has no phone audio representation.
 4. Confirm every PCM object is anonymously reachable over HTTPS and supports byte-range requests. The streamer probes one byte before choosing WebSocket XML and reads bounded ranges progressively; it never downloads an entire service into memory.
 
-Single-tenant configuration uses the same variable names as Lambda plus the public stream URL:
+Single-tenant streamer configuration uses:
 
 | Variable | Meaning |
 | --- | --- |
 | `MANIFEST_URL` | HTTPS URL of one tenant's `phone/manifest.json` |
 | `PROVIDER` | `twilio`, `plivo`, or `telnyx` |
-| `AUTH_TOKEN` | Twilio/Plivo auth token, or the base64 Telnyx Ed25519 public key, for webhook and stream-token validation |
+| `AUTH_TOKEN` | Twilio/Plivo auth token, or the base64 Telnyx Ed25519 public key, for webhook validation; it is also the backwards-compatible fallback stream-token HMAC key |
+| `STREAM_TOKEN_SECRET` | Optional separate HMAC secret for signing and verifying short-lived stream-upgrade tokens |
 | `STREAM_PUBLIC_BASE_URL` | Public `wss://` base URL of the stream service |
 | `PORT` | Container listen port, normally `8080` |
 
@@ -43,14 +44,17 @@ Multi-tenant configuration uses `TENANTS_JSON` or `TENANTS_FILE`. The JSON objec
   "example": {
     "manifest_url": "https://archive.example.org/phone/manifest.json",
     "provider": "twilio",
-    "auth_token": "paste-through-approved-secret-handoff"
+    "auth_token": "paste-through-approved-secret-handoff",
+    "stream_token_secret": "optional-separate-stream-hmac-secret"
   }
 }
 ```
 
 The example is structural only; never commit real tokens, phone numbers, hostnames, or church-identifying values. The CloudFormation template injects provider credentials only from SSM SecureString parameters, so plaintext tenant secrets never appear in ECS task-definition metadata. A slug must contain only lowercase letters, digits, `-`, and `_`.
 
-Webhook paths are `/twilio`, `/plivo`, and `/telnyx` for single-tenant mode, or `/<slug>/twilio`, `/<slug>/plivo`, and `/<slug>/telnyx` in multi-tenant mode. Configure the provider webhook to the HTTPS load-balancer or custom-domain URL with that path. The same `AUTH_TOKEN` value verifies normal provider webhook signatures and signs the short-lived WebSocket upgrade URLs generated in playback XML. Invalid or expired stream upgrade tokens receive HTTP 403 before a WebSocket handshake.
+Webhook paths are `/twilio`, `/plivo`, and `/telnyx` for single-tenant mode, or `/<slug>/twilio`, `/<slug>/plivo`, and `/<slug>/telnyx` in multi-tenant mode. Configure the provider webhook to the HTTPS load-balancer or custom-domain URL with that path. `AUTH_TOKEN` verifies normal provider webhook signatures. Short-lived WebSocket upgrade URLs generated in playback XML are HMAC-signed with `stream_token_secret`/`STREAM_TOKEN_SECRET` when configured, or with `AUTH_TOKEN` when omitted for backwards compatibility. Invalid or expired stream upgrade tokens receive HTTP 403 before a WebSocket handshake.
+
+Telnyx upgrades have a second mandatory boundary: before the handshake the streamer requires `telnyx-signature-ed25519` and `telnyx-timestamp` to verify against the exact `timestamp|wss-url` payload, where the URL is the exact public stream URL emitted in TeXML, including path and any query string. The public URL is reconstructed from configured `STREAM_PUBLIC_BASE_URL` rather than the internal load-balancer host, so TLS termination and multi-task ECS replicas verify the same value. Missing, malformed, wrong-URL, wrong-key, or expired Telnyx upgrade signatures receive HTTP 403. Because Telnyx signs with its private key, knowledge of the configured public key cannot forge an upgrade.
 
 When a selected track has an origin-locked PCM URL:
 
@@ -68,7 +72,7 @@ ECS deployment creates always-on AWS infrastructure and expands the public attac
 
 - **Who decides:** the project owner must approve the deployment and cost.
 - **Point of no return:** stack creation is reversible, but phone-number cutover is operationally hard to reverse once callers depend on it.
-- **Prerequisites:** PCM manifest fields and anonymous range requests are verified; the container image URI is correct; `STREAM_PUBLIC_BASE_URL` uses the exact public `wss://` host; tenant auth tokens are in approved secret storage.
+- **Prerequisites:** PCM manifest fields and anonymous range requests are verified; the container image URI is correct; `STREAM_PUBLIC_BASE_URL` uses the exact public `wss://` host; tenant auth tokens and optional stream-token secrets are in approved secret storage.
 - **Dependencies:** subnets have outbound HTTPS access to the archive (directly or through NAT), ACM certificate validation is complete when HTTPS is used, and the telephony provider account is coordinated.
 - **Alternatives:** remain on the $0 Lambda tier, or test with a spare number before cutover.
 - **Consequences:** an always-on load balancer and task incur cost even with no calls; a bad tenant secret returns 403; a missing PCM object falls back to chunked MP3 playback.
@@ -155,9 +159,9 @@ The function verifies `X-Plivo-Signature-V3` and `X-Plivo-Signature-V3-Nonce` us
 2. Create or edit a TeXML Application.
 3. Set the voice webhook URL to the CloudFormation `FunctionUrl` output with `/telnyx` appended, for example `https://lambda-id.lambda-url.example-region.on.aws/telnyx`, and use HTTP **POST**.
 4. Attach the TeXML Application to the phone number or SIP connection used for inbound calls.
-5. Save and place a test call. For the optional streaming tier, use the corresponding `/<slug>/telnyx` or `/telnyx` webhook on the stream service; playback TeXML automatically negotiates the bidirectional RTP/PCMU WebSocket when PCM is available.
+5. Save and place a test call. For the optional streaming tier, use the corresponding `/<slug>/telnyx` or `/telnyx` webhook on the stream service; playback TeXML automatically negotiates the bidirectional RTP/PCMU WebSocket when PCM is available. `STREAM_PUBLIC_BASE_URL` must be the exact public WebSocket base URL Telnyx reaches, because upgrade signatures cover the emitted URL exactly.
 
-The function verifies the `telnyx-signature-ed25519` and `telnyx-timestamp` headers with strict pure-Python RFC 8032 Ed25519 validation. The signed payload is the exact timestamp, a pipe character, and the exact raw request body. Timestamps more than five minutes in the past or future are rejected. Do not put a reverse proxy in front that rewrites the body, because even insignificant form-encoding changes invalidate the signature.
+The function verifies the `telnyx-signature-ed25519` and `telnyx-timestamp` headers with strict pure-Python RFC 8032 Ed25519 validation. The signed webhook payload is the exact timestamp, a pipe character, and the exact raw request body. Timestamps more than five minutes in the past or future are rejected. Do not put a reverse proxy in front that rewrites the body, because even insignificant form-encoding changes invalidate the signature. Media Streaming upgrades use the same headers over the exact timestamp, pipe, and emitted `wss://` stream URL; the streamer rejects missing, invalid, wrong-URL, or expired upgrade signatures before the WebSocket handshake.
 
 ## 6. Custom greeting MP3
 

@@ -12,6 +12,7 @@ import threading
 import time
 import urllib.error
 import urllib.parse
+import xml.etree.ElementTree as ET
 from typing import Any
 
 import pytest
@@ -72,12 +73,18 @@ def telnyx_signed_headers(body: bytes, timestamp: int, seed: int = 7) -> dict[st
     return {"telnyx-timestamp": str(timestamp), "telnyx-signature-ed25519": signature}
 
 
-def tenant(slug: str = "chapel", provider: str = "twilio", auth_token: str = TOKEN) -> TenantConfig:
+def tenant(
+    slug: str = "chapel",
+    provider: str = "twilio",
+    auth_token: str = TOKEN,
+    stream_token_secret: str | None = None,
+) -> TenantConfig:
     return TenantConfig(
         slug=slug,
         manifest_url=f"{ORIGIN}/phone/manifest.json",
         provider=provider,  # type: ignore[arg-type]
         auth_token=auth_token,
+        stream_token_secret=stream_token_secret,
     )
 
 
@@ -87,6 +94,7 @@ def app_for(
     tenant_slug: str = "chapel",
     provider: str = "twilio",
     auth_token: str = TOKEN,
+    stream_token_secret: str | None = None,
     frame_interval: float = 0,
     service_pcm: bool = True,
     availability_probe: Any = None,
@@ -99,7 +107,7 @@ def app_for(
         return pcm[offset : offset + length]
 
     config = StreamServerConfig(
-        tenants={tenant_slug: tenant(tenant_slug, provider, auth_token)},
+        tenants={tenant_slug: tenant(tenant_slug, provider, auth_token, stream_token_secret)},
         stream_public_base_url="wss://stream.example.org",
     )
     return (
@@ -174,6 +182,22 @@ def test_multi_tenant_json_and_single_tenant_env_loading(tmp_path: Any) -> None:
     )
     assert telnyx_tenants["delta"].provider == "telnyx"
 
+    secret_tenants = load_tenants(
+        {
+            "TENANTS_JSON": json.dumps(
+                {
+                    "epsilon": {
+                        "manifest_url": "https://epsilon.example.org/phone/manifest.json",
+                        "provider": "telnyx",
+                        "auth_token": "epsilon-key",
+                        "stream_token_secret": "epsilon-stream-secret",
+                    }
+                }
+            )
+        }
+    )
+    assert secret_tenants["epsilon"].stream_token_key == "epsilon-stream-secret"
+
     path = tmp_path / "tenants.json"
     path.write_text(
         json.dumps(
@@ -205,6 +229,32 @@ def test_multi_tenant_json_and_single_tenant_env_loading(tmp_path: Any) -> None:
         }
     )
     assert single_telnyx[""].provider == "telnyx"
+
+    single_secret = load_tenants(
+        {
+            "MANIFEST_URL": "https://one.example.org/phone/manifest.json",
+            "PROVIDER": "telnyx",
+            "AUTH_TOKEN": "one-key",
+            "STREAM_TOKEN_SECRET": "one-stream-secret",
+        }
+    )
+    assert single_secret[""].stream_token_key == "one-stream-secret"
+
+    with pytest.raises(ValueError, match="stream_token_secret"):
+        load_tenants(
+            {
+                "TENANTS_JSON": json.dumps(
+                    {
+                        "zeta": {
+                            "manifest_url": "https://zeta.example.org/phone/manifest.json",
+                            "provider": "twilio",
+                            "auth_token": "zeta-token",
+                            "stream_token_secret": "",
+                        }
+                    }
+                )
+            }
+        )
 
     for reserved in ("ws", "default"):
         with pytest.raises(ValueError, match="reserved"):
@@ -299,6 +349,39 @@ def test_build_stream_url_signs_multitenant_path() -> None:
         expires,
         token,
         now=101,
+    )
+
+
+def test_build_stream_url_normalizes_https_public_base_to_wss() -> None:
+    url = build_stream_url(
+        "https://stream.example.org",
+        "twilio",
+        tenant(),
+        "item-1",
+        "sermon",
+        now=100,
+    )
+    assert urllib.parse.urlsplit(url).scheme == "wss"
+
+
+def test_build_stream_url_uses_optional_stream_token_secret() -> None:
+    protected = tenant(stream_token_secret="stream-secret")
+    url = build_stream_url(
+        "wss://stream.example.org",
+        "twilio",
+        protected,
+        "item-1",
+        "sermon",
+        now=100,
+    )
+    parts = urllib.parse.urlsplit(url).path.strip("/").split("/")
+    expires = int(parts[3])
+    token = parts[4]
+    assert verify_stream_token(
+        "stream-secret", "twilio", "chapel", "item-1", "sermon", expires, token, now=101
+    )
+    assert not verify_stream_token(
+        TOKEN, "twilio", "chapel", "item-1", "sermon", expires, token, now=101
     )
 
 
@@ -817,9 +900,17 @@ def test_signed_multitenant_telnyx_webhook_and_texml_stream() -> None:
     asyncio.run(with_server(app, scenario))
 
 
-def telnyx_websocket_path(public_key: str, expires: int = 2_000_000_000) -> str:
-    token = sign_stream_token(public_key, "telnyx", "chapel", "item-1", "sermon", expires)
+def telnyx_websocket_path(signing_secret: str, expires: int = 2_000_000_000) -> str:
+    token = sign_stream_token(signing_secret, "telnyx", "chapel", "item-1", "sermon", expires)
     return f"/ws/chapel/telnyx/{expires}/{token}/item-1/sermon"
+
+
+def telnyx_upgrade_headers(
+    path: str, timestamp: int | None = None, seed: int = 7
+) -> dict[str, str]:
+    moment = int(time.time()) if timestamp is None else timestamp
+    stream_url = f"wss://stream.example.org{path}"
+    return telnyx_signed_headers(stream_url.encode(), moment, seed)
 
 
 def test_telnyx_websocket_start_media_dtmf_clear_and_stop_end_to_end() -> None:
@@ -830,14 +921,19 @@ def test_telnyx_websocket_start_media_dtmf_clear_and_stop_end_to_end() -> None:
     async def scenario(port: int) -> None:
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
         key = base64.b64encode(os.urandom(16)).decode()
+        path = telnyx_websocket_path(public_key)
+        upgrade_headers = telnyx_upgrade_headers(path)
         writer.write(
             (
-                f"GET {telnyx_websocket_path(public_key)} HTTP/1.1\r\n"
+                f"GET {path} HTTP/1.1\r\n"
                 "Host: stream.example.org\r\n"
                 "Upgrade: websocket\r\n"
                 "Connection: Upgrade\r\n"
                 f"Sec-WebSocket-Key: {key}\r\n"
-                "Sec-WebSocket-Version: 13\r\n\r\n"
+                "Sec-WebSocket-Version: 13\r\n"
+                f"Telnyx-Timestamp: {upgrade_headers['telnyx-timestamp']}\r\n"
+                "Telnyx-Signature-Ed25519: "
+                f"{upgrade_headers['telnyx-signature-ed25519']}\r\n\r\n"
             ).encode()
         )
         await writer.drain()
@@ -875,6 +971,193 @@ def test_telnyx_websocket_start_media_dtmf_clear_and_stop_end_to_end() -> None:
         assert stop_sent
         assert close_seen
         writer.close()
+
+    asyncio.run(with_server(app, scenario))
+
+
+def test_telnyx_websocket_upgrade_requires_valid_ed25519_stream_url_signature() -> None:
+    _private, public_key = telnyx_keypair()
+    app, _ranges = app_for(provider="telnyx", auth_token=public_key)
+
+    def request_for(path: str, headers: dict[str, str]) -> bytes:
+        signature_headers = "".join(
+            f"{name}: {value}\r\n" for name, value in headers.items()
+        ).encode()
+        return (
+            (
+                f"GET {path} HTTP/1.1\r\n"
+                "Host: stream.example.org\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                "Sec-WebSocket-Version: 13\r\n"
+            ).encode()
+            + signature_headers
+            + b"\r\n"
+        )
+
+    async def scenario(port: int) -> None:
+        path = telnyx_websocket_path(public_key)
+        now = int(time.time())
+
+        missing = request_for(path, {})
+        assert b"403 Forbidden" in await raw_http(port, missing)
+
+        wrong_key_headers = telnyx_upgrade_headers(path, seed=8)
+        invalid = request_for(
+            path,
+            {
+                "Telnyx-Timestamp": wrong_key_headers["telnyx-timestamp"],
+                "Telnyx-Signature-Ed25519": wrong_key_headers["telnyx-signature-ed25519"],
+            },
+        )
+        assert b"403 Forbidden" in await raw_http(port, invalid)
+
+        malformed = request_for(
+            path,
+            {
+                "Telnyx-Timestamp": str(now),
+                "Telnyx-Signature-Ed25519": "not-valid-base64!",
+            },
+        )
+        assert b"403 Forbidden" in await raw_http(port, malformed)
+
+        wrong_url_headers = telnyx_signed_headers(b"wss://stream.example.org/wrong-stream-url", now)
+        wrong_url = request_for(
+            path,
+            {
+                "Telnyx-Timestamp": wrong_url_headers["telnyx-timestamp"],
+                "Telnyx-Signature-Ed25519": wrong_url_headers["telnyx-signature-ed25519"],
+            },
+        )
+        assert b"403 Forbidden" in await raw_http(port, wrong_url)
+
+        expired_headers = telnyx_upgrade_headers(path, timestamp=now - 301)
+        expired = request_for(
+            path,
+            {
+                "Telnyx-Timestamp": expired_headers["telnyx-timestamp"],
+                "Telnyx-Signature-Ed25519": expired_headers["telnyx-signature-ed25519"],
+            },
+        )
+        assert b"403 Forbidden" in await raw_http(port, expired)
+
+    asyncio.run(with_server(app, scenario))
+
+
+def test_telnyx_upgrade_signature_matches_exact_emitted_texml_stream_url() -> None:
+    _private, public_key = telnyx_keypair()
+    app, _ranges = app_for(provider="telnyx", auth_token=public_key)
+
+    async def scenario(port: int) -> None:
+        body = urllib.parse.urlencode({"Digits": "1"}).encode()
+        webhook_headers = telnyx_signed_headers(body, int(time.time()))
+        webhook = (
+            b"POST /chapel/telnyx HTTP/1.1\r\n"
+            b"Host: phone.example.org\r\n"
+            + f"Content-Length: {len(body)}\r\n".encode()
+            + f"Telnyx-Timestamp: {webhook_headers['telnyx-timestamp']}\r\n".encode()
+            + b"Telnyx-Signature-Ed25519: "
+            + webhook_headers["telnyx-signature-ed25519"].encode()
+            + b"\r\n\r\n"
+            + body
+        )
+        response = await raw_http(port, webhook)
+        assert b"200 OK" in response
+        xml_body = response.split(b"\r\n\r\n", 1)[1]
+        stream = ET.fromstring(xml_body).find("./Connect/Stream")
+        assert stream is not None
+        emitted_url = stream.attrib["url"]
+        emitted = urllib.parse.urlsplit(emitted_url)
+        assert emitted.scheme == "wss"
+        assert emitted.netloc == "stream.example.org"
+        target = emitted.path + (f"?{emitted.query}" if emitted.query else "")
+
+        timestamp = int(time.time())
+        upgrade_headers = telnyx_signed_headers(emitted_url.encode(), timestamp)
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        key = base64.b64encode(os.urandom(16)).decode()
+        writer.write(
+            (
+                f"GET {target} HTTP/1.1\r\n"
+                "Host: internal-alb.example.org\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Key: {key}\r\n"
+                "Sec-WebSocket-Version: 13\r\n"
+                f"Telnyx-Timestamp: {upgrade_headers['telnyx-timestamp']}\r\n"
+                "Telnyx-Signature-Ed25519: "
+                f"{upgrade_headers['telnyx-signature-ed25519']}\r\n\r\n"
+            ).encode()
+        )
+        await writer.drain()
+        assert b"101 Switching Protocols" in await reader.readuntil(b"\r\n\r\n")
+        writer.close()
+        await writer.wait_closed()
+
+    asyncio.run(with_server(app, scenario))
+
+
+def test_telnyx_websocket_signature_includes_exact_query_string() -> None:
+    _private, public_key = telnyx_keypair()
+    app, _ranges = app_for(provider="telnyx", auth_token=public_key)
+
+    async def scenario(port: int) -> None:
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        path = f"{telnyx_websocket_path(public_key)}?caller=spare%20number"
+        headers = telnyx_upgrade_headers(path)
+        key = base64.b64encode(os.urandom(16)).decode()
+        writer.write(
+            (
+                f"GET {path} HTTP/1.1\r\n"
+                "Host: internal-alb.example.org\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Key: {key}\r\n"
+                "Sec-WebSocket-Version: 13\r\n"
+                f"Telnyx-Timestamp: {headers['telnyx-timestamp']}\r\n"
+                "Telnyx-Signature-Ed25519: "
+                f"{headers['telnyx-signature-ed25519']}\r\n\r\n"
+            ).encode()
+        )
+        await writer.drain()
+        assert b"101 Switching Protocols" in await reader.readuntil(b"\r\n\r\n")
+        writer.close()
+        await writer.wait_closed()
+
+    asyncio.run(with_server(app, scenario))
+
+
+def test_telnyx_websocket_accepts_optional_stream_token_secret() -> None:
+    _private, public_key = telnyx_keypair()
+    stream_secret = "separate-stream-secret"
+    app, _ranges = app_for(
+        provider="telnyx", auth_token=public_key, stream_token_secret=stream_secret
+    )
+
+    async def scenario(port: int) -> None:
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        path = telnyx_websocket_path(stream_secret)
+        headers = telnyx_upgrade_headers(path)
+        key = base64.b64encode(os.urandom(16)).decode()
+        writer.write(
+            (
+                f"GET {path} HTTP/1.1\r\n"
+                "Host: stream.example.org\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Key: {key}\r\n"
+                "Sec-WebSocket-Version: 13\r\n"
+                f"Telnyx-Timestamp: {headers['telnyx-timestamp']}\r\n"
+                "Telnyx-Signature-Ed25519: "
+                f"{headers['telnyx-signature-ed25519']}\r\n\r\n"
+            ).encode()
+        )
+        await writer.drain()
+        head = await reader.readuntil(b"\r\n\r\n")
+        assert b"101 Switching Protocols" in head
+        writer.close()
+        await writer.wait_closed()
 
     asyncio.run(with_server(app, scenario))
 
