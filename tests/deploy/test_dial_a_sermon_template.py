@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Offline structure checks for the Dial-a-Sermon deployment assets."""
 
+import subprocess
 import sys
 import zipfile
 from pathlib import Path
@@ -41,6 +42,8 @@ def template() -> dict[str, Any]:
 def test_dial_a_sermon_template_security_and_runtime() -> None:
     doc = template()
     params = doc["Parameters"]
+    assert params["Provider"]["AllowedValues"] == ["twilio", "plivo", "telnyx"]
+    assert "Telnyx Ed25519 Public Key" in params["AuthToken"]["Description"]
     assert params["AuthToken"]["NoEcho"] is True
     assert params["ManifestUrl"]["AllowedPattern"] == "^https://.+"
     function = doc["Resources"]["Function"]["Properties"]
@@ -74,3 +77,15 @@ def test_packaging_helper_builds_zero_dependency_zip(tmp_path: Path) -> None:
         assert not any(name.endswith(".dist-info/METADATA") for name in names)
         source = archive.read("georg/dial_a_sermon/lambda_handler.py").decode()
         compile(source, "lambda_handler.py", "exec")
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            "import sys; sys.path.insert(0, sys.argv[1]); "
+            "import georg.dial_a_sermon.lambda_handler; "
+            "import georg.dial_a_sermon.stream_server",
+            str(output),
+        ],
+        check=True,
+    )
