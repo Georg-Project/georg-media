@@ -526,10 +526,12 @@ class PlaybackSession:
         now = time.monotonic()
         if self.next_frame_at is None or now - self.next_frame_at > 0.5:
             self.next_frame_at = now
-        delay = self.next_frame_at - now
+        deadline = self.next_frame_at
+        delay = deadline - now
         if delay > 0:
             await asyncio.sleep(delay)
-        self.next_frame_at += self.frame_interval
+        if self.next_frame_at == deadline:
+            self.next_frame_at = deadline + self.frame_interval
 
     async def send_audio_frame(self, frame: bytes) -> None:
         if self.provider in {"twilio", "telnyx"}:

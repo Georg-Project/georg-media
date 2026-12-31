@@ -696,6 +696,27 @@ def test_plivo_frame_is_base64_640_byte_l16_and_clear_event() -> None:
     asyncio.run(scenario())
 
 
+def test_seek_during_paced_frame_does_not_close_playback() -> None:
+    async def scenario() -> None:
+        fake = FakeWebSocket()
+        session = PlaybackSession(
+            fake,  # type: ignore[arg-type]
+            "telnyx",
+            f"{ORIGIN}/sermon.pcm",
+            lambda url, offset, length: b"",
+            frame_interval=0.02,
+        )
+        session.next_frame_at = time.monotonic() + 0.02
+        paced = asyncio.create_task(session.pace_frame())
+        await asyncio.sleep(0)
+        session.next_frame_at = None
+        await paced
+        assert session.next_frame_at is None
+        assert not fake.closed
+
+    asyncio.run(scenario())
+
+
 def test_progressive_pump_uses_bounded_sequential_ranges_until_eof() -> None:
     async def scenario() -> None:
         pcm = bytes(PCM_FETCH_BYTES + PCM_FRAME_BYTES)
