@@ -9,11 +9,14 @@ import http.server
 import json
 import os
 import threading
+import time
 import urllib.error
 import urllib.parse
 from typing import Any
 
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from georg.dial_a_sermon.pcm import PCM_FETCH_BYTES, PCM_FRAME_BYTES
 from georg.dial_a_sermon.stream_server import (
@@ -54,12 +57,27 @@ def twilio_signature(url: str, params: dict[str, str], token: str = TOKEN) -> st
     return base64.b64encode(digest).decode()
 
 
-def tenant(slug: str = "chapel", provider: str = "twilio") -> TenantConfig:
+def telnyx_keypair(seed: int = 7) -> tuple[Ed25519PrivateKey, str]:
+    private = Ed25519PrivateKey.from_private_bytes(bytes([seed]) * 32)
+    public = private.public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw
+    )
+    return private, base64.b64encode(public).decode()
+
+
+def telnyx_signed_headers(body: bytes, timestamp: int, seed: int = 7) -> dict[str, str]:
+    private, _public = telnyx_keypair(seed)
+    signed = str(timestamp).encode() + b"|" + body
+    signature = base64.b64encode(private.sign(signed)).decode()
+    return {"telnyx-timestamp": str(timestamp), "telnyx-signature-ed25519": signature}
+
+
+def tenant(slug: str = "chapel", provider: str = "twilio", auth_token: str = TOKEN) -> TenantConfig:
     return TenantConfig(
         slug=slug,
         manifest_url=f"{ORIGIN}/phone/manifest.json",
         provider=provider,  # type: ignore[arg-type]
-        auth_token=TOKEN,
+        auth_token=auth_token,
     )
 
 
@@ -68,6 +86,7 @@ def app_for(
     *,
     tenant_slug: str = "chapel",
     provider: str = "twilio",
+    auth_token: str = TOKEN,
     frame_interval: float = 0,
     service_pcm: bool = True,
     availability_probe: Any = None,
@@ -80,7 +99,7 @@ def app_for(
         return pcm[offset : offset + length]
 
     config = StreamServerConfig(
-        tenants={tenant_slug: tenant(tenant_slug, provider)},
+        tenants={tenant_slug: tenant(tenant_slug, provider, auth_token)},
         stream_public_base_url="wss://stream.example.org",
     )
     return (
@@ -140,6 +159,21 @@ def test_multi_tenant_json_and_single_tenant_env_loading(tmp_path: Any) -> None:
     assert sorted(tenants) == ["alpha", "beta"]
     assert tenants["beta"].provider == "plivo"
 
+    telnyx_tenants = load_tenants(
+        {
+            "TENANTS_JSON": json.dumps(
+                {
+                    "delta": {
+                        "manifest_url": "https://delta.example.org/phone/manifest.json",
+                        "provider": "telnyx",
+                        "auth_token": "delta-key",
+                    }
+                }
+            )
+        }
+    )
+    assert telnyx_tenants["delta"].provider == "telnyx"
+
     path = tmp_path / "tenants.json"
     path.write_text(
         json.dumps(
@@ -162,6 +196,15 @@ def test_multi_tenant_json_and_single_tenant_env_loading(tmp_path: Any) -> None:
         }
     )
     assert single[""].provider == "plivo"
+
+    single_telnyx = load_tenants(
+        {
+            "MANIFEST_URL": "https://one.example.org/phone/manifest.json",
+            "PROVIDER": "telnyx",
+            "AUTH_TOKEN": "one-key",
+        }
+    )
+    assert single_telnyx[""].provider == "telnyx"
 
     for reserved in ("ws", "default"):
         with pytest.raises(ValueError, match="reserved"):
@@ -560,6 +603,40 @@ class FakeWebSocket:
         self.closed = True
 
 
+def test_telnyx_start_captures_top_level_and_nested_stream_ids() -> None:
+    class ScriptedWebSocket(FakeWebSocket):
+        def __init__(self, start_message: dict[str, object]) -> None:
+            super().__init__()
+            self.frames = [(1, json.dumps(start_message).encode()), (8, b"")]
+
+        async def read_frame(self) -> tuple[int, bytes] | None:
+            if self.frames:
+                return self.frames.pop(0)
+            return None
+
+    async def capture(start_message: dict[str, object]) -> PlaybackSession:
+        fake = ScriptedWebSocket(start_message)
+        session = PlaybackSession(
+            fake,  # type: ignore[arg-type]
+            "telnyx",
+            f"{ORIGIN}/sermon.pcm",
+            lambda url, offset, length: b"",
+        )
+        await session.read_events()
+        return session
+
+    async def scenario() -> None:
+        top_level = await capture({"event": "start", "stream_id": "top-level-id"})
+        assert top_level.provider_stream_id == "top-level-id"
+        assert top_level.started.is_set()
+
+        nested = await capture({"event": "start", "start": {"stream_id": "nested-id"}})
+        assert nested.provider_stream_id == "nested-id"
+        assert nested.started.is_set()
+
+    asyncio.run(scenario())
+
+
 def test_dtmf_tape_deck_offsets_pause_and_stop() -> None:
     async def scenario() -> None:
         fake = FakeWebSocket()
@@ -677,3 +754,129 @@ def test_nested_and_direct_dtmf_message_shapes() -> None:
     assert PlaybackSession._digit({"event": "dtmf", "digit": "6"}) == "6"
     assert PlaybackSession._digit({"event": "digit", "Digits": "0"}) == "0"
     assert PlaybackSession._digit({"event": "dtmf", "dtmf": {"digit": "12"}}) is None
+
+
+def test_signed_multitenant_telnyx_webhook_and_texml_stream() -> None:
+    _private, public_key = telnyx_keypair()
+    app, _ranges = app_for(provider="telnyx", auth_token=public_key)
+
+    async def scenario(port: int) -> None:
+        body = urllib.parse.urlencode({"Digits": "1"}).encode()
+        timestamp = int(time.time())
+        headers = telnyx_signed_headers(body, timestamp)
+        request = (
+            b"POST /chapel/telnyx HTTP/1.1\r\n"
+            b"Host: phone.example.org\r\n"
+            b"Content-Type: application/x-www-form-urlencoded\r\n"
+            + f"Content-Length: {len(body)}\r\n".encode()
+            + f"Telnyx-Timestamp: {headers['telnyx-timestamp']}\r\n".encode()
+            + b"Telnyx-Signature-Ed25519: "
+            + headers["telnyx-signature-ed25519"].encode()
+            + b"\r\n\r\n"
+            + body
+        )
+        response = await raw_http(port, request)
+        assert b"200 OK" in response
+        assert b'<Connect><Stream url="wss://stream.example.org/ws/chapel/telnyx/' in response
+        assert b'bidirectionalMode="rtp"' in response
+        assert b'bidirectionalCodec="PCMU"' in response
+        assert b'bidirectionalSamplingRate="8000"' in response
+
+        forged = request.replace(b"Digits=1", b"Digits=2")
+        assert b"403 Forbidden" in await raw_http(port, forged)
+        expired_headers = telnyx_signed_headers(body, timestamp - 301)
+        expired = request.replace(
+            headers["telnyx-timestamp"].encode(), expired_headers["telnyx-timestamp"].encode()
+        ).replace(
+            headers["telnyx-signature-ed25519"].encode(),
+            expired_headers["telnyx-signature-ed25519"].encode(),
+        )
+        assert b"403 Forbidden" in await raw_http(port, expired)
+
+    asyncio.run(with_server(app, scenario))
+
+
+def telnyx_websocket_path(public_key: str, expires: int = 2_000_000_000) -> str:
+    token = sign_stream_token(public_key, "telnyx", "chapel", "item-1", "sermon", expires)
+    return f"/ws/chapel/telnyx/{expires}/{token}/item-1/sermon"
+
+
+def test_telnyx_websocket_start_media_dtmf_clear_and_stop_end_to_end() -> None:
+    _private, public_key = telnyx_keypair()
+    pcm = bytes(index % 256 for index in range(PCM_FETCH_BYTES * 2))
+    app, _ranges = app_for(pcm, provider="telnyx", auth_token=public_key, frame_interval=0.001)
+
+    async def scenario(port: int) -> None:
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        key = base64.b64encode(os.urandom(16)).decode()
+        writer.write(
+            (
+                f"GET {telnyx_websocket_path(public_key)} HTTP/1.1\r\n"
+                "Host: stream.example.org\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Key: {key}\r\n"
+                "Sec-WebSocket-Version: 13\r\n\r\n"
+            ).encode()
+        )
+        await writer.drain()
+        head = await reader.readuntil(b"\r\n\r\n")
+        assert b"101 Switching Protocols" in head
+        start = {"event": "start", "stream_id": "telnyx-stream-1"}
+        writer.write(masked_client_frame(json.dumps(start).encode()))
+        dtmf = {"event": "dtmf", "dtmf": {"digit": "4"}}
+        writer.write(masked_client_frame(json.dumps(dtmf).encode()))
+        await writer.drain()
+
+        seen_media = False
+        seen_clear = False
+        close_seen = False
+        stop_sent = False
+        for _ in range(30):
+            opcode, payload = await asyncio.wait_for(read_server_frame(reader), 3)
+            if opcode == 8:
+                close_seen = True
+                break
+            assert opcode == 1
+            message = json.loads(payload)
+            if message.get("event") == "media":
+                seen_media = True
+                assert "streamSid" not in message
+                assert len(base64.b64decode(message["media"]["payload"])) == 160
+                if not stop_sent:
+                    writer.write(masked_client_frame(json.dumps({"event": "stop"}).encode()))
+                    await writer.drain()
+                    stop_sent = True
+            if message == {"event": "clear"}:
+                seen_clear = True
+        assert seen_media
+        assert seen_clear
+        assert stop_sent
+        assert close_seen
+        writer.close()
+
+    asyncio.run(with_server(app, scenario))
+
+
+def test_telnyx_frame_is_base64_mulaw_and_clear_event() -> None:
+    async def scenario() -> None:
+        fake = FakeWebSocket()
+        session = PlaybackSession(
+            fake,  # type: ignore[arg-type]
+            "telnyx",
+            f"{ORIGIN}/sermon.pcm",
+            lambda url, offset, length: b"",
+        )
+        frame = bytes(range(256)) + bytes(384)
+        assert len(frame) == PCM_FRAME_BYTES
+        await session.send_audio_frame(frame)
+        message = fake.messages[0]
+        assert message["event"] == "media"
+        assert set(message) == {"event", "media"}
+        media = message["media"]
+        assert isinstance(media, dict)
+        assert len(base64.b64decode(str(media["payload"]))) == 160
+        await session.clear_provider_buffer()
+        assert fake.messages[-1] == {"event": "clear"}
+
+    asyncio.run(scenario())

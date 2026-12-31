@@ -5,14 +5,20 @@ import base64
 import hashlib
 import hmac
 import json
+import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 from typing import Any
 
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
 from georg.dial_a_sermon import lambda_handler
 from georg.dial_a_sermon.manifest import parse_manifest
 from georg.dial_a_sermon.signatures import (
+    verify_ed25519,
     verify_plivo_signature,
+    verify_telnyx_signature,
     verify_twilio_signature,
 )
 
@@ -89,6 +95,132 @@ def test_plivo_valid_invalid_missing_and_multiple_signatures() -> None:
     assert not verify_plivo_signature(TOKEN, url, params, nonce, None)
     assert not verify_plivo_signature(TOKEN, url, params, None, signature)
     assert not verify_plivo_signature(TOKEN, url, params, nonce, signature[:-2] + "xx")
+
+
+def test_ed25519_matches_rfc_8032_test_vectors() -> None:
+    empty_public_key = bytes.fromhex(
+        "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+    )
+    empty_signature = bytes.fromhex(
+        "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
+        "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+    )
+    assert verify_ed25519(empty_public_key, b"", empty_signature)
+    assert not verify_ed25519(empty_public_key, b"x", empty_signature)
+
+    one_octet_public_key = bytes.fromhex(
+        "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
+    )
+    one_octet_signature = bytes.fromhex(
+        "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da"
+        "085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"
+    )
+    assert verify_ed25519(one_octet_public_key, bytes.fromhex("72"), one_octet_signature)
+    assert not verify_ed25519(one_octet_public_key, bytes.fromhex("73"), one_octet_signature)
+
+
+def telnyx_keypair(seed: int = 7) -> tuple[Ed25519PrivateKey, str]:
+    private = Ed25519PrivateKey.from_private_bytes(bytes([seed]) * 32)
+    public = private.public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw
+    )
+    return private, base64.b64encode(public).decode()
+
+
+def telnyx_signed_headers(
+    body: str, timestamp: int = 1_700_000_000, seed: int = 7
+) -> dict[str, str]:
+    private, _public = telnyx_keypair(seed)
+    signed = f"{timestamp}|{body}".encode()
+    signature = base64.b64encode(private.sign(signed)).decode()
+    return {"telnyx-timestamp": str(timestamp), "telnyx-signature-ed25519": signature}
+
+
+def test_ed25519_cross_check_with_cryptography_valid_and_tampered() -> None:
+    private, public_b64 = telnyx_keypair()
+    body = "Digits=1&CallControlId=call-1"
+    timestamp = 1_700_000_000
+    signed = f"{timestamp}|{body}".encode()
+    signature = private.sign(signed)
+    public_key = private.public_key().public_bytes(
+        serialization.Encoding.Raw, serialization.PublicFormat.Raw
+    )
+    private.public_key().verify(signature, signed)
+    assert verify_ed25519(public_key, signed, signature)
+    assert verify_telnyx_signature(
+        public_b64, body, str(timestamp), base64.b64encode(signature).decode(), now=timestamp
+    )
+    assert not verify_ed25519(public_key, signed + b" ", signature)
+    assert not verify_telnyx_signature(
+        public_b64,
+        body.replace("Digits=1", "Digits=2"),
+        str(timestamp),
+        base64.b64encode(signature).decode(),
+        now=timestamp,
+    )
+    assert not verify_telnyx_signature(
+        public_b64,
+        body,
+        str(timestamp + 1),
+        base64.b64encode(signature).decode(),
+        now=timestamp,
+    )
+
+
+def test_telnyx_rejects_expired_future_wrong_key_and_malformed_values() -> None:
+    private, public_b64 = telnyx_keypair()
+    timestamp = 1_700_000_000
+    body = "Digits=1"
+    signature = base64.b64encode(private.sign(f"{timestamp}|{body}".encode())).decode()
+    assert verify_telnyx_signature(public_b64, body, str(timestamp), signature, now=timestamp + 300)
+    assert not verify_telnyx_signature(
+        public_b64, body, str(timestamp), signature, now=timestamp + 301
+    )
+    assert not verify_telnyx_signature(
+        public_b64, body, str(timestamp), signature, now=timestamp - 301
+    )
+    assert not verify_telnyx_signature(
+        public_b64, body, str(timestamp + 301), signature, now=timestamp
+    )
+
+    _wrong_private, wrong_public = telnyx_keypair(8)
+    assert not verify_telnyx_signature(wrong_public, body, str(timestamp), signature, now=timestamp)
+    assert not verify_telnyx_signature(
+        "not-base64!", body, str(timestamp), signature, now=timestamp
+    )
+    assert not verify_telnyx_signature(
+        public_b64, body, str(timestamp), "not-base64!", now=timestamp
+    )
+    assert not verify_telnyx_signature(
+        base64.b64encode(b"short").decode(), body, str(timestamp), signature, now=timestamp
+    )
+    assert not verify_telnyx_signature(
+        public_b64, body, str(timestamp), base64.b64encode(b"short").decode(), now=timestamp
+    )
+    assert not verify_telnyx_signature(public_b64, body, "not-time", signature, now=timestamp)
+    assert not verify_telnyx_signature(public_b64, body, None, signature, now=timestamp)
+    assert not verify_telnyx_signature(public_b64, body, str(timestamp), None, now=timestamp)
+
+
+def test_telnyx_rejects_noncanonical_s_and_point_encoding() -> None:
+    private, public_b64 = telnyx_keypair()
+    timestamp = 1_700_000_000
+    body = "Digits=1"
+    signature = bytearray(private.sign(f"{timestamp}|{body}".encode()))
+    order = 2**252 + 27742317777372353535851937790883648493
+    signature[32:] = order.to_bytes(32, "little")
+    encoded = base64.b64encode(bytes(signature)).decode()
+    assert not verify_telnyx_signature(public_b64, body, str(timestamp), encoded, now=timestamp)
+
+    noncanonical_y = ((2**255 - 19) + (1 << 255)).to_bytes(32, "little")
+    bad_key = base64.b64encode(noncanonical_y).decode()
+    valid_signature = private.sign(f"{timestamp}|{body}".encode())
+    valid = base64.b64encode(valid_signature).decode()
+    assert not verify_telnyx_signature(bad_key, body, str(timestamp), valid, now=timestamp)
+
+    bad_r_signature = noncanonical_y + valid_signature[32:]
+    bad_r = base64.b64encode(bad_r_signature).decode()
+    assert not verify_telnyx_signature(public_b64, body, str(timestamp), bad_r, now=timestamp)
 
 
 def sample_manifest() -> object:
@@ -222,3 +354,61 @@ def test_lambda_signed_state_callback_preserves_query_string(monkeypatch: Any) -
     )
     assert result["statusCode"] == 200
     assert "Now playing" in result["body"]
+
+
+def test_lambda_telnyx_path_valid_signature_returns_texml(monkeypatch: Any) -> None:
+    install_manifest(monkeypatch)
+    _private, public_key = telnyx_keypair()
+    monkeypatch.setenv("AUTH_TOKEN", public_key)
+    timestamp = int(time.time())
+    body = urllib.parse.urlencode({"Digits": "1"})
+    result = lambda_handler.lambda_handler(
+        event(path="/telnyx", body=body, headers=telnyx_signed_headers(body, timestamp)),
+        None,
+    )
+    assert result["statusCode"] == 200
+    root = ET.fromstring(result["body"])
+    assert root.find("Gather") is not None
+    assert root.find("GetDigits") is None
+
+
+def test_lambda_telnyx_provider_environment_valid_signature(monkeypatch: Any) -> None:
+    install_manifest(monkeypatch)
+    _private, public_key = telnyx_keypair()
+    monkeypatch.setenv("AUTH_TOKEN", public_key)
+    monkeypatch.setenv("PROVIDER", "telnyx")
+    timestamp = int(time.time())
+    body = ""
+    result = lambda_handler.lambda_handler(
+        event(path="/", method="GET", headers=telnyx_signed_headers(body, timestamp)),
+        None,
+    )
+    assert result["statusCode"] == 200
+
+
+def test_lambda_telnyx_invalid_expired_and_missing_signatures_return_403(monkeypatch: Any) -> None:
+    install_manifest(monkeypatch)
+    _private, public_key = telnyx_keypair()
+    monkeypatch.setenv("AUTH_TOKEN", public_key)
+    timestamp = int(time.time())
+    body = urllib.parse.urlencode({"Digits": "1"})
+    valid_headers = telnyx_signed_headers(body, timestamp)
+    invalid = dict(valid_headers)
+    invalid["telnyx-signature-ed25519"] = valid_headers["telnyx-signature-ed25519"][:-2] + "AA"
+    assert (
+        lambda_handler.lambda_handler(event(path="/telnyx", body=body, headers=invalid), None)[
+            "statusCode"
+        ]
+        == 403
+    )
+
+    old_timestamp = timestamp - 301
+    old_headers = telnyx_signed_headers(body, old_timestamp)
+    assert (
+        lambda_handler.lambda_handler(event(path="/telnyx", body=body, headers=old_headers), None)[
+            "statusCode"
+        ]
+        == 403
+    )
+    missing = event(path="/telnyx", body=body)
+    assert lambda_handler.lambda_handler(missing, None)["statusCode"] == 403

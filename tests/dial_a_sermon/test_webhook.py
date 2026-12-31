@@ -372,3 +372,53 @@ def test_streaming_builder_none_falls_back_to_play_chunks() -> None:
     root = stream_xml("twilio", builder_returns_url=False)
     assert root.find("Connect") is None
     assert root.find("Gather/Play") is not None
+
+
+def test_telnyx_main_menu_and_browse_use_texml_verbs() -> None:
+    root = xml("telnyx")
+    gather = root.find("Gather")
+    assert gather is not None
+    assert gather.attrib["method"] == "POST"
+    assert gather.attrib["numDigits"] == "1"
+    assert gather.find("Say") is not None or gather.find("Play") is not None
+    assert root.find("GetDigits") is None
+    assert root.find("Speak") is None
+
+    browse = xml("telnyx", {"route": "menu", "Digits": "3"})
+    spoken = text(browse)
+    assert "Press 1 for Service 24" in spoken
+    assert "Press 9 for older sermons and services" in spoken
+    assert browse.find("Gather") is not None
+
+
+def test_telnyx_playback_and_dtmf_use_texml_verbs() -> None:
+    root = chunked_xml("telnyx", {"route": "play", "idx": "0", "kind": "sermon"})
+    gather = root.find("Gather")
+    assert gather is not None
+    assert gather.find("Say") is not None
+    assert gather.find("Play").text == f"{ORIGIN}/media/chunk-1.mp3"  # type: ignore[union-attr]
+
+    base = {"route": "play_input", "idx": "0", "kind": "sermon", "chunk": "1"}
+    back = chunked_xml("telnyx", {**base, "Digits": "4"})
+    assert back.find("Gather/Play").text == f"{ORIGIN}/media/chunk-1.mp3"  # type: ignore[union-attr]
+    forward = chunked_xml("telnyx", {**base, "Digits": "6"})
+    assert forward.find("Gather/Play").text == f"{ORIGIN}/media/chunk-3.mp3"  # type: ignore[union-attr]
+    menu = chunked_xml("telnyx", {**base, "Digits": "0"})
+    assert "Press 1 for the latest sermon" in text(menu)
+
+
+def test_telnyx_streaming_playback_uses_rtsp_pcmu_connect_stream() -> None:
+    root = stream_xml("telnyx")
+    stream = root.find("Connect/Stream")
+    assert stream is not None
+    assert stream.attrib == {
+        "url": "wss://stream.example.org/ws/x",
+        "bidirectionalMode": "rtp",
+        "bidirectionalCodec": "PCMU",
+        "bidirectionalSamplingRate": "8000",
+    }
+    redirect = root.find("Redirect")
+    assert redirect is not None and redirect.text
+    assert query_of(redirect.text)["route"] == "post"
+    assert root.find("Gather") is None
+    assert "rewind thirty seconds" in text(root)

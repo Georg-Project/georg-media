@@ -63,7 +63,7 @@ class StreamServerConfig:
 
 
 def _provider(value: object) -> Provider | None:
-    if value in {"twilio", "plivo"}:
+    if value in {"twilio", "plivo", "telnyx"}:
         return value
     return None
 
@@ -85,7 +85,7 @@ def tenant_from_mapping(slug: str, value: object) -> TenantConfig:
     if not isinstance(auth_token, str) or not auth_token:
         raise ValueError(f"tenant {slug!r} requires auth_token")
     if provider is None:
-        raise ValueError(f"tenant {slug!r} provider must be twilio or plivo")
+        raise ValueError(f"tenant {slug!r} provider must be twilio, plivo, or telnyx")
     return TenantConfig(slug, manifest_url, provider, auth_token)
 
 
@@ -489,6 +489,8 @@ class PlaybackSession:
     async def clear_provider_buffer(self) -> None:
         if self.provider == "twilio":
             await self.websocket.send_json({"event": "clear", "streamSid": self.stream_sid})
+        elif self.provider == "telnyx":
+            await self.websocket.send_json({"event": "clear"})
         else:
             await self.websocket.send_json(
                 {"event": "clearAudio", "streamId": self.provider_stream_id}
@@ -530,11 +532,12 @@ class PlaybackSession:
         self.next_frame_at += self.frame_interval
 
     async def send_audio_frame(self, frame: bytes) -> None:
-        if self.provider == "twilio":
+        if self.provider in {"twilio", "telnyx"}:
             payload = base64.b64encode(pcm16k_to_mulaw8k(frame)).decode()
-            await self.websocket.send_json(
-                {"event": "media", "streamSid": self.stream_sid, "media": {"payload": payload}}
-            )
+            message: dict[str, object] = {"event": "media", "media": {"payload": payload}}
+            if self.provider == "twilio":
+                message["streamSid"] = self.stream_sid
+            await self.websocket.send_json(message)
         else:
             payload = base64.b64encode(frame).decode()
             await self.websocket.send_json(
@@ -549,7 +552,7 @@ class PlaybackSession:
             )
 
     async def pump(self) -> None:
-        if self.provider == "twilio":
+        if self.provider in {"twilio", "telnyx"}:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self.started.wait(), timeout=2)
         while not self.stopped and not self.websocket.closed:
@@ -634,10 +637,14 @@ class PlaybackSession:
                         self.stream_sid = start["streamSid"]
                     if isinstance(start.get("streamId"), str):
                         self.provider_stream_id = start["streamId"]
+                    if isinstance(start.get("stream_id"), str):
+                        self.provider_stream_id = start["stream_id"]
                 if isinstance(message.get("streamSid"), str) and not self.stream_sid:
                     self.stream_sid = cast(str, message["streamSid"])
                 if isinstance(message.get("streamId"), str) and not self.provider_stream_id:
                     self.provider_stream_id = cast(str, message["streamId"])
+                if isinstance(message.get("stream_id"), str) and not self.provider_stream_id:
+                    self.provider_stream_id = cast(str, message["stream_id"])
                 self.started.set()
             if event in {"dtmf", "digit"}:
                 digit = self._digit(message)
@@ -738,6 +745,10 @@ class DialStreamApplication:
         if full_url is None:
             return 400, b"Bad Request", "text/plain; charset=utf-8"
         form = parse_form(request.body) if request.method == "POST" else {}
+        try:
+            raw_body = request.body.decode("utf-8")
+        except UnicodeDecodeError:
+            return 403, b"Forbidden", "text/plain; charset=utf-8"
         if not verify_request(
             provider,
             tenant.auth_token,
@@ -745,6 +756,7 @@ class DialStreamApplication:
             form,
             request.headers,
             request.method,
+            raw_body,
         ):
             return 403, b"Forbidden", "text/plain; charset=utf-8"
         cache = self.caches[tenant.slug]

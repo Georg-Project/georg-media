@@ -59,7 +59,7 @@ Parameters:
   Provider:
     Type: String
     Default: twilio
-    AllowedValues: [twilio, plivo]
+    AllowedValues: [twilio, plivo, telnyx]
   AuthTokenSsmParameterArn:
     Type: String
     Default: ""

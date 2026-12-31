@@ -68,6 +68,7 @@ def test_ecs_streamer_template_fargate_shape_and_health_checks() -> None:
 def test_ecs_streamer_template_secret_and_tenant_parameters() -> None:
     doc = template()
     params = doc["Parameters"]
+    assert params["Provider"]["AllowedValues"] == ["twilio", "plivo", "telnyx"]
     assert "AuthToken" not in params
     assert "TenantsJson" not in params
     assert params["StreamPublicBaseUrl"]["AllowedPattern"] == "^wss://.+"

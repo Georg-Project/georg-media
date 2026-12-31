@@ -24,15 +24,16 @@ Parameters:
   Provider:
     Type: String
     Default: twilio
-    AllowedValues: [twilio, plivo]
+    AllowedValues: [twilio, plivo, telnyx]
   AuthToken:
     Type: String
     NoEcho: true
     MinLength: 16
     Description: >-
-      Twilio Auth Token or Plivo Auth Token used only to verify inbound webhook
-      signatures. Supply it through the console or an operator-controlled secret
-      variable; operators may retrieve it from SSM Parameter Store when deploying.
+      Twilio Auth Token, Plivo Auth Token, or base64-encoded Telnyx Ed25519
+      Public Key used only to verify inbound webhook signatures. Supply it
+      through the console or an operator-controlled secret variable; operators
+      may retrieve it from SSM Parameter Store when deploying.
   DeploymentBucket:
     Type: String
     Description: S3 bucket containing the deployment zip produced by scripts/package_dial_a_sermon.py.
@@ -102,7 +103,7 @@ Conditions:
 
 Outputs:
   FunctionUrl:
-    Description: Configure this URL as the Twilio or Plivo voice webhook.
+    Description: Configure this URL as the Twilio, Plivo, or Telnyx voice webhook.
     Value: !GetAtt FunctionUrl.FunctionUrl
   Provider:
     Value: !Ref Provider

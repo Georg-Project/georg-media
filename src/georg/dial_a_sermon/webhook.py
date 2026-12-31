@@ -9,7 +9,7 @@ from typing import Literal
 
 from .manifest import ManifestItem, PhoneManifest, spoken_label
 
-Provider = Literal["twilio", "plivo"]
+Provider = Literal["twilio", "plivo", "telnyx"]
 PAGE_SIZE = 3
 StreamUrlBuilder = Callable[[ManifestItem, str], str | None]
 
@@ -23,7 +23,8 @@ class VoiceRenderer:
         return ET.Element("Response")
 
     def say(self, parent: ET.Element, text: str) -> None:
-        ET.SubElement(parent, "Say" if self.provider == "twilio" else "Speak").text = text
+        verb = "Say" if self.provider in {"twilio", "telnyx"} else "Speak"
+        ET.SubElement(parent, verb).text = text
 
     def play(self, parent: ET.Element, url: str) -> None:
         ET.SubElement(parent, "Play").text = url
@@ -35,7 +36,7 @@ class VoiceRenderer:
         ET.SubElement(parent, "Hangup")
 
     def gather(self, parent: ET.Element, action: str, timeout: int = 5) -> ET.Element:
-        if self.provider == "twilio":
+        if self.provider in {"twilio", "telnyx"}:
             return ET.SubElement(
                 parent,
                 "Gather",
@@ -139,6 +140,18 @@ def playback(
         if renderer.provider == "twilio":
             connect = ET.SubElement(response, "Connect")
             ET.SubElement(connect, "Stream", {"url": stream_url})
+        elif renderer.provider == "telnyx":
+            connect = ET.SubElement(response, "Connect")
+            ET.SubElement(
+                connect,
+                "Stream",
+                {
+                    "url": stream_url,
+                    "bidirectionalMode": "rtp",
+                    "bidirectionalCodec": "PCMU",
+                    "bidirectionalSamplingRate": "8000",
+                },
+            )
         else:
             ET.SubElement(
                 response,

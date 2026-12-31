@@ -54,8 +54,10 @@ def provider_for(event: dict[str, Any]) -> Provider:
         return "plivo"
     if path == "/twilio" or path.startswith("/twilio/"):
         return "twilio"
+    if path == "/telnyx" or path.startswith("/telnyx/"):
+        return "telnyx"
     provider = os.environ.get("PROVIDER", "twilio").lower()
-    return cast(Provider, provider) if provider in {"twilio", "plivo"} else "twilio"
+    return cast(Provider, provider) if provider in {"twilio", "plivo", "telnyx"} else "twilio"
 
 
 def parse_form(body: str) -> dict[str, str]:
@@ -80,7 +82,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     form_params = parse_form(raw_body) if method == "POST" else {}
     auth_token = os.environ.get("AUTH_TOKEN", "")
     headers = event.get("headers") or {}
-    if not verify_request(provider, auth_token, full_url, form_params, headers, method):
+    if not verify_request(provider, auth_token, full_url, form_params, headers, method, raw_body):
         return _response(403, "Forbidden", "text/plain; charset=utf-8")
 
     query_params = parse_form(str(event.get("rawQueryString") or ""))
