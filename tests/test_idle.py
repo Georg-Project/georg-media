@@ -344,6 +344,37 @@ def test_idle_status_disabled(engine: Engine, tmp_path: Path, clock: Clock) -> N
     assert '<meta name="georg-page-method" content="GET">' in html
 
 
+def test_healthz_reports_idle_safe_and_stays_exempt(
+    engine: Engine, tmp_path: Path, clock: Clock, queue: JobQueue
+) -> None:
+    disabled_app = create_app(_config(tmp_path / "off"), engine, secret_key="k" * 32)
+    disabled_resp = TestClient(disabled_app).get("/healthz")
+    assert disabled_resp.status_code == 200
+    assert disabled_resp.json() == {"status": "ok", "idle_safe": False}
+
+    marker = ActivityMarker.for_data_dir(tmp_path / "on" / "data", clock=clock)
+    enabled_app = create_app(
+        _config(tmp_path / "on", idle_shutdown_minutes=30),
+        engine,
+        secret_key="k" * 32,
+        activity=marker,
+    )
+    anonymous = TestClient(enabled_app)
+    resp = anonymous.get("/healthz")
+    assert resp.status_code == 200
+    assert resp.json() == {"status": "ok", "idle_safe": True}
+    assert marker.last() is None
+
+    queue.enqueue("process")
+    assert anonymous.get("/healthz").json() == {"status": "ok", "idle_safe": False}
+    job = queue.lease("w1")
+    assert job is not None
+    assert anonymous.get("/healthz").json() == {"status": "ok", "idle_safe": False}
+    queue.complete(job.id, "w1")
+    assert anonymous.get("/healthz").json() == {"status": "ok", "idle_safe": True}
+    assert marker.last() is None
+
+
 def test_before_shutdown_hook_canceling_shutdown(
     engine: Engine, marker: ActivityMarker, clock: Clock
 ) -> None:

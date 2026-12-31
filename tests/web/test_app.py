@@ -185,7 +185,7 @@ def _jobs(env: Env, kind: str) -> list[dict[str, object]]:
 def test_healthz_needs_no_login(env: Env) -> None:
     response = env.client.get("/healthz")
     assert response.status_code == 200
-    assert response.text == "ok"
+    assert response.json() == {"status": "ok", "idle_safe": False}
 
 
 @pytest.mark.parametrize("path", ["/", "/activity", "/sermons/1", "/artifacts/1"])

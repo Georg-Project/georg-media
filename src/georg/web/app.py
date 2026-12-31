@@ -629,9 +629,12 @@ def create_app(
 
     # --- health and auth -------------------------------------------------------------
 
-    @app.get("/healthz", response_class=PlainTextResponse)
-    def healthz() -> str:
-        return "ok"
+    @app.get("/healthz")
+    def healthz(session: DB) -> dict[str, Any]:
+        idle_safe = False
+        if config.idle_shutdown_minutes is not None:
+            idle_safe = not idle_state(session.connection(), activity, started).busy
+        return {"status": "ok", "idle_safe": idle_safe}
 
     @app.get("/source.tar.gz")
     def download_source() -> Response:
