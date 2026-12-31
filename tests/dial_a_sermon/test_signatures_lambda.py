@@ -412,3 +412,31 @@ def test_lambda_telnyx_invalid_expired_and_missing_signatures_return_403(monkeyp
     )
     missing = event(path="/telnyx", body=body)
     assert lambda_handler.lambda_handler(missing, None)["statusCode"] == 403
+
+
+def test_lambda_telnyx_deployment_rejects_twilio_hmac_with_public_key(monkeypatch: Any) -> None:
+    install_manifest(monkeypatch)
+    _private, public_key = telnyx_keypair()
+    monkeypatch.setenv("AUTH_TOKEN", public_key)
+    monkeypatch.setenv("PROVIDER", "telnyx")
+    params = {"Digits": "1"}
+    body = urllib.parse.urlencode(params)
+    url = "https://phone.example.org/twilio"
+    forged = twilio_signature(url, params)  # default test token, not the configured key
+    assert (
+        lambda_handler.lambda_handler(
+            event(path="/twilio", body=body, headers={"x-twilio-signature": forged}), None
+        )["statusCode"]
+        == 403
+    )
+
+    signing = url + "".join(key + params[key] for key in sorted(params))
+    digest = hmac.new(public_key.encode(), signing.encode(), hashlib.sha1).digest()
+    public_key_hmac = base64.b64encode(digest).decode()
+    assert (
+        lambda_handler.lambda_handler(
+            event(path="/twilio", body=body, headers={"x-twilio-signature": public_key_hmac}),
+            None,
+        )["statusCode"]
+        == 403
+    )

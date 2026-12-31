@@ -50,13 +50,15 @@ def request_url(event: dict[str, Any]) -> str:
 
 def provider_for(event: dict[str, Any]) -> Provider:
     path = str(event.get("rawPath") or "").lower()
+    provider = os.environ.get("PROVIDER", "twilio").lower()
+    if provider == "telnyx":
+        return "telnyx"
     if path == "/plivo" or path.startswith("/plivo/"):
         return "plivo"
     if path == "/twilio" or path.startswith("/twilio/"):
         return "twilio"
     if path == "/telnyx" or path.startswith("/telnyx/"):
         return "telnyx"
-    provider = os.environ.get("PROVIDER", "twilio").lower()
     return cast(Provider, provider) if provider in {"twilio", "plivo", "telnyx"} else "twilio"
 
 
